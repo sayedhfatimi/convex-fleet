@@ -56,6 +56,7 @@ import postFirewalls from "../../../test/fixtures/linode/postFirewalls.json";
 import postImage from "../../../test/fixtures/linode/postImage.json";
 import postLinodeInstance from "../../../test/fixtures/linode/postLinodeInstance.json";
 import postReservedIp from "../../../test/fixtures/linode/postReservedIp.json";
+import shutdownBusy from "../../../test/fixtures/linode/postShutdownLinodeInstance.busy.json";
 import putFirewall from "../../../test/fixtures/linode/putFirewall.json";
 import putFirewallRules from "../../../test/fixtures/linode/putFirewallRules.json";
 import putImage from "../../../test/fixtures/linode/putImage.json";
@@ -752,6 +753,28 @@ describe("servers", () => {
       "POST /linode/instances/123/reboot",
     ]);
     s.done();
+  });
+
+  // Recorded live (Task 19): a shutdown sent while a reboot runs. Linode
+  // answers 400 "Linode busy." for about 50 s after a reboot; it is
+  // `busy`, so the power call is retried instead of failed as validation.
+  test("400 Linode busy. is busy", async () => {
+    const s = stub([{ status: 400, json: shutdownBusy }]);
+    const e = await rejection(
+      linodeAdapter.servers.power?.(s.ctx, "123", "off") ?? Promise.resolve(),
+    );
+    expect(isProviderCallError(e) && e.status).toBe(400);
+    expect(isProviderCallError(e) && linodeAdapter.classify(e)).toBe("busy");
+    s.done();
+  });
+
+  test("another 400 stays validation", async () => {
+    expect(
+      linodeAdapter.classify({
+        status: 400,
+        message: "Linode busy with backups.",
+      }),
+    ).toBe("validation");
   });
 
   test("setCarrier replaces the carrier tags and keeps the others", async () => {

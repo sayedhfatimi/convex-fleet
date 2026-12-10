@@ -17,6 +17,15 @@ import {
  */
 const CODES: Readonly<Record<string, ErrorClass>> = {};
 
+/**
+ * Recorded live (Task 19, `linode/postShutdownLinodeInstance.busy.json`):
+ * an action sent while another runs (a shutdown during a reboot) is a 400
+ * whose only reason is exactly "Linode busy.", for about 50 s after a
+ * reboot. It is `busy`, so the call is retried.
+ */
+const BUSY_REASON = "Linode busy.";
+
 export function classify(e: ProviderHttpError): ErrorClass {
+  if (e.status === 400 && e.message.trim() === BUSY_REASON) return "busy";
   return classifyByCode(CODES, e);
 }

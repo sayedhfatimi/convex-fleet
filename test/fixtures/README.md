@@ -65,6 +65,12 @@ stay, with the fleet id and token of the test run.
 | --- | --- |
 | `aws/describeInstances.xml` | Documented: adapted from the EC2 API Reference example for `DescribeInstances`. Extended with a second reservation holding a stopped instance, written unindented with its elements in a different order (a `stateReason` before its `instanceState`); the fleet's carrier tags in the first instance's `tagSet`; and a `groupSet` per instance and per reservation. |
 
+### Recorded live (Task 19, 2026-12-10)
+
+| File | Recorded |
+| --- | --- |
+| `linode/postShutdownLinodeInstance.busy.json` | `POST /v4/linode/instances/{id}/shutdown` sent right after a reboot: status 400, this body byte for byte. Linode kept answering it for about 50 s. |
+
 ### Sources by provider
 
 | Provider | Documented source | Field evidence |
