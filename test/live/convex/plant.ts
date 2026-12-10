@@ -1,4 +1,6 @@
 import { v } from "convex/values";
+import { api as doApi } from "../../../src/providers/digitalocean/http.js";
+import { call as linodeCall } from "../../../src/providers/linode/http.js";
 import { adapterFor } from "../../../src/providers/registry.js";
 import type {
   AdapterContext,
@@ -404,6 +406,63 @@ export const powerOps = internalAction({
         out.push({ action, ok: true });
       } catch (e) {
         out.push({ action, ...failure(e, credentials, last()) });
+      }
+    }
+    return out;
+  },
+});
+
+/**
+ * Deletes leftover `convex-fleet-` tags, each only once the provider says
+ * no object carries it (deleting a tag strips it from every object that
+ * does). Any other tag is refused. DigitalOcean: `GET /v2/tags/{name}`'s
+ * resource count; Linode: `GET /tags/{label}` lists no objects.
+ */
+export const removeEmptyTags = internalAction({
+  args: {
+    account: v.union(v.literal("digitalocean"), v.literal("linode")),
+    names: v.array(v.string()),
+  },
+  handler: async (_ctx, a) => {
+    const decl = ACCOUNTS[a.account];
+    if (decl === undefined) throw new Error(`unknown account "${a.account}"`);
+    const credentials = credentialsOf(decl.provider);
+    const { actx, last } = recording(credentials);
+    const out: unknown[] = [];
+    for (const name of a.names) {
+      if (!name.startsWith("convex-fleet-")) {
+        out.push({ name, refused: "not a convex-fleet- tag" });
+        continue;
+      }
+      const path = `/tags/${encodeURIComponent(name)}`;
+      try {
+        if (a.account === "digitalocean") {
+          const got = await doApi<{ tag?: { resources?: { count?: number } } }>(
+            actx,
+            "GET",
+            path,
+          );
+          const count = got?.tag?.resources?.count;
+          if (count !== 0) {
+            out.push({ name, kept: `count ${String(count)}` });
+            continue;
+          }
+          await doApi(actx, "DELETE", path);
+        } else {
+          const got = await linodeCall<{ data?: unknown[]; results?: number }>(
+            actx,
+            "GET",
+            path,
+          );
+          if ((got.data?.length ?? 1) !== 0) {
+            out.push({ name, kept: `objects ${String(got.results)}` });
+            continue;
+          }
+          await linodeCall(actx, "DELETE", path);
+        }
+        out.push({ name, deleted: true });
+      } catch (e) {
+        out.push({ name, ...failure(e, credentials, last()) });
       }
     }
     return out;

@@ -21,7 +21,7 @@ import { components, internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
 
 /**
- * Task 19's live fleet: the five throwaway accounts, one each. Nothing is
+ * Task 19's live fleet: the throwaway accounts still under test, one each. Nothing is
  * created from here but by the driver (`test/live/run.ts`), one provider
  * at a time, and every create it sends carries an `expiresAt` of 30
  * minutes or less.
@@ -37,9 +37,9 @@ import { internalMutation, internalQuery } from "./_generated/server";
 const options = {
   fleetId: process.env.FLEET_ID ?? "",
   accounts: [
-    { id: "hetzner", provider: "hetzner" },
+    // Hetzner and Linode finished their runs; their tokens are revoked, so
+    // they are no longer declared and nothing (not even the tick) calls them.
     { id: "vultr", provider: "vultr" },
-    { id: "linode", provider: "linode" },
     { id: "digitalocean", provider: "digitalocean" },
     {
       id: "aws",
@@ -109,9 +109,7 @@ export const credentials = internalQuery({
   args: credentialsArgs,
   handler: envCredentials(
     {
-      hetzner: { token: "HETZNER_TOKEN" },
       vultr: { token: "VULTR_TOKEN" },
-      linode: { token: "LINODE_TOKEN" },
       digitalocean: { token: "DIGITALOCEAN_TOKEN" },
       aws: {
         accessKeyId: "AWS_ACCESS_KEY_ID",
