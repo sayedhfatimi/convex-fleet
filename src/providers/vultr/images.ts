@@ -6,14 +6,8 @@ import {
 } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type { FleetAdapter, ImageState, ProviderImage } from "../types.js";
-import {
-  call,
-  getOrNull,
-  listAll,
-  page,
-  textWithCarrier,
-  timeOf,
-} from "./http.js";
+import { call, getOrNull, listAll, page } from "./http.js";
+import { textWithCarrier, timeOf } from "./util.js";
 
 /**
  * A Vultr snapshot (create-, get-, list-snapshots). Snapshots are

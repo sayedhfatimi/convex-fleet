@@ -5,15 +5,9 @@ import {
 } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type { FleetAdapter, ProviderReservedIp } from "../types.js";
-import {
-  call,
-  getOrNull,
-  inLocation,
-  listAll,
-  page,
-  textWithCarrier,
-} from "./http.js";
+import { call, getOrNull, listAll, page } from "./http.js";
 import type { VultrInstance } from "./servers.js";
+import { inLocation, textWithCarrier } from "./util.js";
 
 /** A Vultr reserved IP (create-, get-, list-reserved-ips). No creation time is documented. */
 type VultrReservedIp = {

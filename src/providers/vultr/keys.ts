@@ -4,14 +4,8 @@ import {
   parseCarrier,
 } from "../../shared/tokens.js";
 import type { FleetAdapter, ProviderSshKey } from "../types.js";
-import {
-  call,
-  getOrNull,
-  listAll,
-  page,
-  textWithCarrier,
-  timeOf,
-} from "./http.js";
+import { call, getOrNull, listAll, page } from "./http.js";
+import { textWithCarrier, timeOf } from "./util.js";
 
 /** A Vultr SSH key (create-, get-, list-ssh-keys). Keys are account-wide; no fingerprint is given. */
 type VultrSshKey = {

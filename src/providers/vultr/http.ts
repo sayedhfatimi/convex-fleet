@@ -1,7 +1,6 @@
 import { isProviderCallError } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
 import { boundedPages } from "../../shared/paging.js";
-import { carrierToken, stripCarrier } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext, Page } from "../types.js";
 import { classify } from "./errors.js";
@@ -105,34 +104,12 @@ export async function listAll<T>(
 ): Promise<T[]> {
   const { items } = await boundedPages<T>(
     (cursor) => page<T>(ctx, path, key, cursor, query),
-    { cap: PAGE_CAP, onWarn: (m) => ctx.warn(`${path}: ${m}`) },
+    {
+      cap: PAGE_CAP,
+      // A full page with no cursor warns: paging metadata may be missing.
+      pageSize: PER_PAGE,
+      onWarn: (m) => ctx.warn(`${path}: ${m}`),
+    },
   );
   return items;
-}
-
-/** A provider time string as ms, or absent. */
-export function timeOf(text: string | undefined): number | undefined {
-  if (!text) return undefined;
-  const ms = Date.parse(text);
-  return Number.isFinite(ms) ? ms : undefined;
-}
-
-/**
- * Free provider text (a label or description that may not be an app name)
- * with this fleet's carrier at its end, replacing any carrier already there.
- * Used to put the carrier on an existing resource (adoption).
- */
-export function textWithCarrier(
-  text: string,
-  fleetId: string,
-  token: string,
-): string {
-  const carrier = carrierToken(fleetId, token);
-  const base = stripCarrier(text);
-  return base === "" ? carrier : `${base}-${carrier}`;
-}
-
-/** Whether a resource in `at` passes a `location` scope. */
-export function inLocation(at: string, location?: string): boolean {
-  return location === undefined || at === location;
 }

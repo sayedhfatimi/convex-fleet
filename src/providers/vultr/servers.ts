@@ -9,7 +9,8 @@ import {
 } from "../../shared/tokens.js";
 import { type Capabilities, FleetError } from "../../shared/types.js";
 import type { FleetAdapter, ProviderServer, ServerState } from "../types.js";
-import { call, getOrNull, inLocation, listAll, page, timeOf } from "./http.js";
+import { call, getOrNull, listAll, page } from "./http.js";
+import { inLocation, timeOf } from "./util.js";
 
 /** The fields of a Vultr instance this adapter reads (create-, get-, list-instances). */
 export type VultrInstance = {

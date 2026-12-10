@@ -17,15 +17,17 @@
 // - createFirewallGroup/getFirewallGroup/listFirewallGroups.json and
 //   createFirewallGroupRule/listFirewallGroupRules.json: the firewall
 //   operations;
-// - createSshKey/getSshKey/listSshKeys.json: the SSH key operations;
-// - createSnapshot/getSnapshot/listSnapshots.json: the snapshot operations;
+// - createSshKey/getSshKey/listSshKeys.json: the SSH key operations
+//   (`getSshKey.foreign`: another fleet's carrier in the name);
+// - createSnapshot/getSnapshot/listSnapshots.json: the snapshot operations
+//   (`getSnapshot.foreign`: another fleet's carrier in the description);
 // - listRegions, listPlans, listAvailablePlansRegion, listOs.json: as
 //   documented.
 // Error replies: the spec documents only that every 4xx body is JSON with an
 // `error` attribute; `status` beside it is the official govultr client's
 // `ErrorResponse`. The messages are field evidence (the audit), not docs:
 // `deleteInstance.locked` ("Server is currently locked", 500),
-// `listInstances.unauthorizedIp` ("Unauthorized IP address", 401),
+// `getInstance.unauthorizedIp` ("Unauthorized IP address", 401),
 // `createInstance.invalidPlan` ("Invalid plan chosen.", 400).
 import { describe, expect, test, vi } from "vitest";
 import {
@@ -35,6 +37,7 @@ import {
 import { FleetError } from "../../shared/types.js";
 import { deleteOwned } from "../guard.js";
 import type { AdapterContext, FleetAdapter } from "../types.js";
+import { ruleBodies } from "./firewalls.js";
 import {
   createVultrAdapter,
   VULTR_CAPABILITIES,
@@ -287,7 +290,7 @@ describe("classify", () => {
         method: "GET",
         path: "/instances/x",
         status: 401,
-        fixture: "listInstances.unauthorizedIp",
+        fixture: "getInstance.unauthorizedIp",
       },
     ]);
     const e = await caught(vultrAdapter.servers.get(context(s), "x"));
@@ -843,6 +846,31 @@ describe("reserved IPs", () => {
     expect(warn.mock.calls[0]?.[0]).toMatch(/20-page cap/);
   });
 
+  test("a full page with no paging metadata warns that the listing may be incomplete", async () => {
+    const full = Array.from({ length: 500 }, (_, n) => ({
+      id: `ip-${n}`,
+      region: "ewr",
+      ip_type: "v4",
+      subnet: "192.0.2.123",
+      subnet_size: 32,
+      label: `other-${n}`,
+      instance_id: "",
+    }));
+    const s = stub([
+      {
+        method: "GET",
+        path: "/reserved-ips",
+        query: { per_page: "500" },
+        json: { reserved_ips: full },
+      },
+    ]);
+    const warn = vi.fn();
+    expect(await ips.findByToken(context(s, warn), ROW)).toBeNull();
+    s.done();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toMatch(/full page \(500\) with no cursor/);
+  });
+
   test("list filters by location and passes the cursor", async () => {
     const s = stub([
       {
@@ -1123,6 +1151,123 @@ describe("firewalls", () => {
     expect(e.message).toBe("Invalid port");
   });
 
+  test("a failed rollback delete warns with the group id and the rule error still throws", async () => {
+    const s = stub([
+      {
+        method: "POST",
+        path: "/firewalls",
+        status: 201,
+        fixture: "createFirewallGroup",
+        body: { description: `web-fw-cf-${FLEET}-${ROW}` },
+      },
+      {
+        method: "POST",
+        path: `/firewalls/${FW}/rules`,
+        status: 400,
+        json: { error: "Invalid port", status: 400 },
+        body: {
+          ip_type: "v4",
+          protocol: "tcp",
+          port: "22",
+          subnet: "0.0.0.0",
+          subnet_size: 0,
+        },
+      },
+      {
+        method: "DELETE",
+        path: `/firewalls/${FW}`,
+        status: 500,
+        json: { error: "Internal Server Error", status: 500 },
+      },
+    ]);
+    const warn = vi.fn();
+    const e = await caught(
+      firewalls.create(context(s, warn), {
+        name: "web-fw",
+        inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+        fleetId: FLEET,
+        token: ROW,
+      }),
+    );
+    s.done();
+    if (!isProviderCallError(e)) throw e;
+    expect(e.message).toBe("Invalid port");
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn.mock.calls[0]?.[0]).toContain(FW);
+    expect(warn.mock.calls[0]?.[0]).not.toContain(TOKEN);
+  });
+
+  test("source CIDRs are sent as their network address", () => {
+    expect(
+      ruleBodies([
+        {
+          protocol: "tcp",
+          ports: "22",
+          sources: [
+            "192.0.2.5/24",
+            "2001:db8::1/32",
+            "2001:0DB8:0:0:1:0:0:1",
+            "203.0.113.9",
+          ],
+        },
+      ]).map((r) => `${r.subnet}/${r.subnet_size}`),
+    ).toEqual([
+      "192.0.2.0/24",
+      "2001:db8::/32",
+      "2001:db8::1:0:0:1/128",
+      "203.0.113.9/32",
+    ]);
+  });
+
+  test("malformed IPv6 sources are refused before any request", async () => {
+    const s = stub([]);
+    for (const source of [
+      ":",
+      "::::",
+      "1:2:3:4:5:6:7:8:9",
+      "2001:db8::1::2",
+      "12345::",
+      "2001:db8::/129",
+    ]) {
+      expect(
+        await fleetCode(
+          firewalls.create(context(s), {
+            name: "web-fw",
+            inbound: [{ protocol: "tcp", sources: [source] }],
+            fleetId: FLEET,
+            token: ROW,
+          }),
+        ),
+        source,
+      ).toBe("VALIDATION");
+    }
+    s.done();
+    expect(s.requests).toEqual([]);
+  });
+
+  test("detach does nothing when the instance has no group", async () => {
+    const s = stub([
+      { method: "GET", path: `/instances/${INSTANCE}`, fixture: "getInstance" },
+    ]);
+    await firewalls.detach(context(s), FW, INSTANCE);
+    s.done();
+  });
+
+  test("list passes the cursor", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/firewalls",
+        query: { per_page: "500", cursor: "abc" },
+        fixture: "listFirewallGroups",
+      },
+    ]);
+    const p = await firewalls.list(context(s), { cursor: "abc" });
+    expect(p.items.map((f) => f.providerId)).toEqual([FW]);
+    expect("cursor" in p).toBe(false);
+    s.done();
+  });
+
   test("update adds the missing rules first, then deletes the extra ones", async () => {
     const s = stub([
       {
@@ -1322,6 +1467,41 @@ describe("SSH keys", () => {
   });
 });
 
+describe("SSH keys, more", () => {
+  test("list passes the cursor", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/ssh-keys",
+        query: { per_page: "500", cursor: "abc" },
+        fixture: "listSshKeys",
+      },
+    ]);
+    const p = await keys.list(context(s), { cursor: "abc" });
+    expect(p.items.map((k) => k.carrier)).toEqual([
+      { fleetId: FLEET, token: ROW },
+    ]);
+    expect("cursor" in p).toBe(false);
+    s.done();
+  });
+
+  test("deleteOwned refuses another fleet's SSH key and sends no DELETE", async () => {
+    const s = stub([
+      { method: "GET", path: "/ssh-keys/k1", fixture: "getSshKey.foreign" },
+    ]);
+    expect(
+      await fleetCode(
+        deleteOwned(vultrAdapter, "sshKey", context(s), {
+          id: "k1",
+          fleetId: FLEET,
+        }),
+      ),
+    ).toBe("FOREIGN");
+    s.done();
+    expect(s.requests.map((r) => r.method)).toEqual(["GET"]);
+  });
+});
+
 describe("images", () => {
   const SNAP = "cb676a46-66fd-4dfb-b839-443f2e6c0b60";
 
@@ -1406,6 +1586,47 @@ describe("images", () => {
       await fleetCode(images.resolveBase(ctx, "Ubuntu 99.04", "ewr")),
     ).toBe("NOT_FOUND");
     s.done();
+  });
+});
+
+describe("images, more", () => {
+  const SNAP = "cb676a46-66fd-4dfb-b839-443f2e6c0b60";
+
+  test("list passes the cursor", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/snapshots",
+        query: { per_page: "500", cursor: "abc" },
+        fixture: "listSnapshots",
+      },
+    ]);
+    const p = await images.list(context(s), { cursor: "abc" });
+    expect(p.items.map((i) => [i.providerId, i.name, i.state])).toEqual([
+      [SNAP, "base", "available"],
+    ]);
+    expect("cursor" in p).toBe(false);
+    s.done();
+  });
+
+  test("deleteOwned refuses another fleet's snapshot and sends no DELETE", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: `/snapshots/${SNAP}`,
+        fixture: "getSnapshot.foreign",
+      },
+    ]);
+    expect(
+      await fleetCode(
+        deleteOwned(vultrAdapter, "image", context(s), {
+          id: SNAP,
+          fleetId: FLEET,
+        }),
+      ),
+    ).toBe("FOREIGN");
+    s.done();
+    expect(s.requests.map((r) => r.method)).toEqual(["GET"]);
   });
 });
 

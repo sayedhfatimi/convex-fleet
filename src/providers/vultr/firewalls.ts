@@ -10,15 +10,10 @@ import type {
   FleetAdapter,
   ProviderFirewall,
 } from "../types.js";
-import {
-  call,
-  getOrNull,
-  listAll,
-  page,
-  textWithCarrier,
-  timeOf,
-} from "./http.js";
+import { networkOf } from "./cidr.js";
+import { call, getOrNull, listAll, page } from "./http.js";
 import type { VultrInstance } from "./servers.js";
+import { textWithCarrier, timeOf } from "./util.js";
 
 /** A Vultr firewall group (create-, get-, list-firewall-groups). Groups are account-wide. */
 type VultrFirewallGroup = {
@@ -62,9 +57,6 @@ function toFirewall(g: VultrFirewallGroup): ProviderFirewall {
   return out;
 }
 
-const V4 =
-  /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/;
-const V6 = /^[0-9a-fA-F:.]*:[0-9a-fA-F:.]*$/;
 const PORTS = /^(\d{1,5})(?:-(\d{1,5}))?$/;
 
 function invalid(message: string): FleetError {
@@ -97,25 +89,16 @@ export function ruleBodies(rules: readonly FirewallRule[]): RuleBody[] {
       port = m[2] === undefined ? `${lo}` : `${lo}:${hi}`;
     }
     for (const source of rule.sources) {
-      const [address = "", size, ...rest] = source.split("/");
-      const v4 = V4.test(address);
-      const v6 = !v4 && V6.test(address);
-      const max = v4 ? 32 : 128;
-      const bits = size === undefined ? max : Number(size);
-      if (
-        (!v4 && !v6) ||
-        rest.length > 0 ||
-        (size !== undefined && !/^\d{1,3}$/.test(size)) ||
-        bits > max
-      ) {
+      const net = networkOf(source);
+      if (net === null) {
         throw invalid(`a source is an IPv4 or IPv6 CIDR: not ${source}`);
       }
       out.push({
-        ip_type: v4 ? "v4" : "v6",
+        ip_type: net.type,
         protocol: rule.protocol,
         ...(port === undefined ? {} : { port }),
-        subnet: address,
-        subnet_size: bits,
+        subnet: net.subnet,
+        subnet_size: net.size,
       });
     }
   }
@@ -166,9 +149,16 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
       try {
         for (const body of bodies) await addRule(ctx, group.id, body);
       } catch (e) {
-        // Rules are separate calls: a group left half-ruled is deleted (it
-        // carries our carrier, so the sweep would find it if this fails too).
-        await call(ctx, "DELETE", path(group.id)).catch(() => {});
+        // Rules are separate calls: a group left half-ruled is deleted. This
+        // is the one delete without a carrier check (deleteOwned): the id is
+        // the one our own create returned a moment ago. If the delete fails
+        // too, the group still carries our carrier, so the sweep finds it;
+        // the warning says so now.
+        await call(ctx, "DELETE", path(group.id)).catch(() => {
+          ctx.warn(
+            `firewall group ${group.id} was created but a rule failed, and deleting it failed too; the sweep will remove it`,
+          );
+        });
         throw e;
       }
       return toFirewall(group);
