@@ -27,8 +27,7 @@
  *   `listSshKeys`: `responses/sshKeys_all.yml`. Names carry the carrier.
  * - `getImage`: `resources/images/responses/existing_image.yml`;
  *   `listImages`, `getImage.snapshot|.foreign`: `examples.yml`
- *   `images_snapshots` (the first snapshot's name carries the carrier);
- *   `imageAction`: `post_image_action_response.yml`.
+ *   `images_snapshots` (the first snapshot's name carries the carrier).
  * - `listRegions`, `listSizes`: `resources/regions|sizes/responses/all_*.yml`
  *   (page 1 of a `per_page=1` listing, kept as documented).
  * - `getAccount`: `resources/account/models/account.yml` per-field examples,
@@ -189,7 +188,7 @@ describe("capabilities", () => {
       reservedIps: { attach: "afterReady", pinsLocation: true },
       firewalls: { attach: "selectorTag" },
       sshKeys: "object",
-      images: { regional: true, copy: true, snapshotReboots: false },
+      images: { regional: true, copy: false, snapshotReboots: false },
       power: true,
       stock: true,
       quotas: true,
@@ -264,6 +263,17 @@ describe("classify", () => {
     [e(400, "bad_request", "locked"), "validation"],
     // Prototype keys are never codes.
     [e(422, "constructor"), "validation"],
+    // Only the word "lock" or "locked" is busy, not "block", "unlock" or "clock".
+    [e(422, "unprocessable_entity", "the droplet is lock pending"), "busy"],
+    [
+      e(422, "unprocessable_entity", "block storage volume invalid"),
+      "validation",
+    ],
+    [
+      e(422, "unprocessable_entity", "cannot unlock this resource"),
+      "validation",
+    ],
+    [e(422, "unprocessable_entity", "clock skew detected"), "validation"],
   ])("%o is %s", (err, cls) => {
     expect(adapter.classify(err)).toBe(cls);
   });
@@ -289,6 +299,7 @@ describe("classify", () => {
     if (!isProviderCallError(err)) return;
     expect(err.status).toBe(status);
     expect(err.code).toBe((fx(name) as { id: string }).id);
+    expect(err.retryAfter).toBe(7);
     expect(adapter.classify(err)).toBe(cls);
   });
 });
@@ -629,13 +640,8 @@ describe("servers", () => {
         path: "/droplets/3164444",
         reply: "getDroplet.foreign",
       },
-      {
-        method: "DELETE",
-        path: `/tags/${fleetTag(OTHER)}/resources`,
-        body: {
-          resources: [{ resource_id: "3164444", resource_type: "droplet" }],
-        },
-      },
+      // The new tag goes on first, so the droplet always carries a carrier
+      // tag (ambiguous, hence FOREIGN, for a moment; never none at all).
       {
         method: "POST",
         path: "/tags",
@@ -650,8 +656,23 @@ describe("servers", () => {
           resources: [{ resource_id: "3164444", resource_type: "droplet" }],
         },
       },
+      {
+        method: "DELETE",
+        path: `/tags/${fleetTag(OTHER)}/resources`,
+        body: {
+          resources: [{ resource_id: "3164444", resource_type: "droplet" }],
+        },
+      },
     ]);
     // The foreign droplet already carries the token tag; only the fleet differs.
+    await adapter.servers.setCarrier?.(s.ctx, "3164444", FLEET, T_SRV);
+    s.done();
+  });
+
+  test("setCarrier on a droplet that already carries it writes nothing", async () => {
+    const s = stub([
+      { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
+    ]);
     await adapter.servers.setCarrier?.(s.ctx, "3164444", FLEET, T_SRV);
     s.done();
   });
@@ -734,7 +755,7 @@ describe("reserved IPs (carrier none)", () => {
     expect(s.seen).toEqual([]);
   });
 
-  test("attach assigns with an action after the droplet is ready; detach unassigns", async () => {
+  test("attach assigns with an action after the droplet is ready", async () => {
     const s = stub([
       {
         method: "POST",
@@ -743,6 +764,13 @@ describe("reserved IPs (carrier none)", () => {
         body: { type: "assign", droplet_id: 3164444 },
         reply: "reservedIpAction",
       },
+    ]);
+    await ips.attach?.(s.ctx, "45.55.96.47", "3164444");
+    s.done();
+  });
+
+  test("detach unassigns with an action", async () => {
+    const s = stub([
       {
         method: "POST",
         path: "/reserved_ips/45.55.96.47/actions",
@@ -751,9 +779,17 @@ describe("reserved IPs (carrier none)", () => {
         reply: "reservedIpAction",
       },
     ]);
-    await ips.attach?.(s.ctx, "45.55.96.47", "3164444");
     await ips.detach?.(s.ctx, "45.55.96.47");
     s.done();
+  });
+
+  test("attach refuses a non-numeric droplet id before any request", async () => {
+    const s = stub([]);
+    expect(
+      await fleetCode(
+        ips.attach?.(s.ctx, "45.55.96.47", "x1") ?? Promise.resolve(),
+      ),
+    ).toBe("VALIDATION");
   });
 
   test("delete unassigns an assigned IP first", async () => {
@@ -924,6 +960,30 @@ describe("firewalls (carrier name, selector tag)", () => {
       outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
       fleetId: FLEET,
       token: T_FW,
+    });
+    s.done();
+  });
+
+  test("list returns the page of firewalls", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/firewalls",
+        query: { page: "1", per_page: "200" },
+        reply: "listFirewalls",
+      },
+    ]);
+    const page = await fws.list(s.ctx, {});
+    expect(page).toEqual({
+      items: [
+        {
+          providerId: "fb6045f1-cf1d-4ca3-bfac-18832663025b",
+          name: `web-cf-${FLEET}-${T_FW}`,
+          carrier: { fleetId: FLEET, token: T_FW },
+          tags: [selector],
+          createdAt: Date.parse("2017-05-23T21:23:59Z"),
+        },
+      ],
     });
     s.done();
   });
@@ -1120,6 +1180,36 @@ describe("SSH keys (carrier name, fingerprint ids)", () => {
     s.done();
   });
 
+  test("list returns the page of keys, ids as fingerprints", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/account/keys",
+        query: { page: "2", per_page: "200" },
+        reply: "listSshKeys",
+      },
+    ]);
+    expect(await keys.list(s.ctx, { cursor: "2" })).toEqual({
+      items: [
+        {
+          providerId: "3b:16:e4:bf:8b:00:8b:b8:59:8c:a9:d3:f0:19:fa:45",
+          name: `deploy-cf-${FLEET}-${T_KEY}`,
+          fingerprint: "3b:16:e4:bf:8b:00:8b:b8:59:8c:a9:d3:f0:19:fa:45",
+          carrier: { fleetId: FLEET, token: T_KEY },
+        },
+      ],
+    });
+    s.done();
+  });
+
+  test("delete sends DELETE /account/keys/:fingerprint", async () => {
+    const s = stub([
+      { method: "DELETE", path: `/account/keys/${FINGERPRINT}` },
+    ]);
+    await keys.delete(s.ctx, FINGERPRINT);
+    s.done();
+  });
+
   test("findByToken pages the key list (rate-limited, so off the hot path)", async () => {
     const s = stub([
       {
@@ -1209,36 +1299,8 @@ describe("images (snapshots, carrier name, regional)", () => {
     expect(adapter.classify(err)).toBe("transient");
   });
 
-  test("copy transfers the image to another region", async () => {
-    const s = stub([
-      {
-        method: "GET",
-        path: "/images/7555620",
-        reply: "getImage.snapshot",
-      },
-      {
-        method: "POST",
-        path: "/images/7555620/actions",
-        status: 201,
-        body: { type: "transfer", region: "ams3" },
-        reply: "imageAction",
-      },
-    ]);
-    const copy = await images.copy?.(s.ctx, {
-      imageId: "7555620",
-      name: "base",
-      from: "nyc3",
-      to: "ams3",
-      fleetId: FLEET,
-      token: T_SRV,
-    });
-    expect(copy).toMatchObject({
-      providerId: "7555620",
-      location: "ams3",
-      state: "pending",
-      carrier: { fleetId: FLEET, token: T_IMG },
-    });
-    s.done();
+  test("images.copy is absent: a transfer keeps the image id, so no copy row", () => {
+    expect(images.copy).toBeUndefined();
   });
 
   test("get answers per region: a region the image is not in is null", async () => {
@@ -1285,15 +1347,65 @@ describe("images (snapshots, carrier name, regional)", () => {
     s.done();
   });
 
-  test("delete of one region's copy deletes only that copy; otherwise the image", async () => {
+  test("delete deletes the whole image where it is held in the row's region", async () => {
+    // Held in nyc2 and nyc3: still one DELETE of the image, never a
+    // region-only delete (which the original region refuses with a 422).
     const s = stub([
       { method: "GET", path: "/images/7555620", reply: "getImage.snapshot" },
-      { method: "DELETE", path: "/snapshots/7555620/regions/nyc3" },
+      { method: "DELETE", path: "/images/7555620" },
       { method: "DELETE", path: "/images/7555620" },
     ]);
     await images.delete(s.ctx, "7555620", "nyc3");
     await images.delete(s.ctx, "7555620");
     s.done();
+  });
+
+  test("delete in a region the image is not held in deletes nothing", async () => {
+    const s = stub([
+      { method: "GET", path: "/images/7555620", reply: "getImage.snapshot" },
+    ]);
+    await images.delete(s.ctx, "7555620", "sfo3");
+    s.done();
+  });
+
+  test("delete of an image already gone answers not-found", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/images/7555620",
+        status: 404,
+        reply: "error.notFound",
+      },
+      {
+        method: "DELETE",
+        path: "/images/7555620",
+        status: 404,
+        reply: "error.notFound",
+      },
+    ]);
+    const err = await caught(images.delete(s.ctx, "7555620", "nyc3"));
+    expect(isProviderCallError(err) && adapter.classify(err)).toBe("notFound");
+  });
+
+  test("a full last page of non-snapshot images still warns (filtered after paging)", async () => {
+    const one = (fx("listImages") as { images: { type: string }[] }).images[0];
+    const backups = Array.from({ length: 200 }, (_, n) => ({
+      ...one,
+      id: 9_000_000 + n,
+      name: "nightly",
+      type: "backup",
+    }));
+    const s = stub([
+      {
+        method: "GET",
+        path: "/images",
+        query: { private: "true", page: "1", per_page: "200" },
+        reply: { images: backups, links: {}, meta: { total: 200 } },
+      },
+    ]);
+    expect(await images.findByToken(s.ctx, T_IMG)).toBeNull();
+    expect(s.warnings).toHaveLength(1);
+    expect(s.warnings[0]).toMatch(/full page/);
   });
 
   test("deleteOwned refuses another fleet's snapshot and sends no DELETE", async () => {

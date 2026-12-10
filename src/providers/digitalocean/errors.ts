@@ -29,12 +29,15 @@ export const SNAPSHOT_PENDING = "snapshot_pending";
 /**
  * By code first, then: a 422 whose message mentions a lock is `busy` (a
  * locked droplet fails new actions with 422, per the audit; the exact
- * message is unverified, so the match is a case-insensitive "lock");
+ * message is unverified, so the match is the word "lock" or "locked",
+ * case-insensitive, never "block", "unlock" or "clock");
  * otherwise the common status classes (401/403 credentials, 404 notFound,
  * 409/423 busy, 429 rateLimited, 0/5xx transient, other 4xx validation).
  */
 export function classify(e: ProviderHttpError): ErrorClass {
   return classifyByCode(CODES, e, (e) =>
-    e.status === 422 && /lock/i.test(e.message) ? "busy" : defaultClassify(e),
+    e.status === 422 && /\block(ed)?\b/i.test(e.message)
+      ? "busy"
+      : defaultClassify(e),
   );
 }

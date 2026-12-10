@@ -176,7 +176,12 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
       return { ...page, items };
     },
 
-    /** Lists by the token tag (`?tag_name=`), then matches the carrier exactly. */
+    /**
+     * Lists by the token tag (`?tag_name=`), then matches the carrier
+     * exactly. `droplets_list` documents no 404, so a tag nobody has is
+     * taken to list nothing; if the API answers 404 instead, that is a
+     * `notFound` here (to be pinned in Task 19).
+     */
     async findByToken(ctx: AdapterContext, token: string, location?: string) {
       const tag = tokenTag(token);
       const all = await allPages(ctx, FIND_CAP, (cursor) =>
@@ -207,8 +212,12 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
 
     /**
      * Tags an existing droplet with the carrier in place (a tag write
-     * only): a stale fleet or token tag comes off first, so the carrier
-     * stays unambiguous. A tag is created before it is assigned.
+     * only). The new tags go on first and stale fleet or token tags come
+     * off after, so a failure between leaves the droplet with an ambiguous
+     * carrier (read as none, so FOREIGN, never deletable), never without
+     * one. A tag is created before it is assigned; whether creating an
+     * existing tag succeeds is unverified (Task 19). Whether adoption may
+     * replace another fleet's carrier is the caller's decision (Task 14).
      */
     async setCarrier(
       ctx: AdapterContext,
@@ -221,6 +230,13 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
       const have = droplet.tags ?? [];
       const want = [fleetTag(fleetId), tokenTag(token)];
       const resource = tagResources(String(droplet.id), "droplet");
+      for (const t of want) {
+        if (have.includes(t)) continue;
+        await api(ctx, "POST", "/tags", { body: { name: t } });
+        await api(ctx, "POST", `/tags/${seg(t)}/resources`, {
+          body: resource,
+        });
+      }
       for (const t of have) {
         const carrierTag =
           t.startsWith(TAG_FLEET_PREFIX) || t.startsWith(TAG_TOKEN_PREFIX);
@@ -229,13 +245,6 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
             body: resource,
           });
         }
-      }
-      for (const t of want) {
-        if (have.includes(t)) continue;
-        await api(ctx, "POST", "/tags", { body: { name: t } });
-        await api(ctx, "POST", `/tags/${seg(t)}/resources`, {
-          body: resource,
-        });
       }
     },
   };

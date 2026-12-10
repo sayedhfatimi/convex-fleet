@@ -1,13 +1,8 @@
 import { ProviderCallError } from "../../shared/classify.js";
-import {
-  carrierToken,
-  nameWithCarrier,
-  parseCarrier,
-} from "../../shared/tokens.js";
+import { nameWithCarrier, parseCarrier } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type {
   AdapterContext,
-  CopyImageInput,
   FleetAdapter,
   ImageState,
   ListFilter,
@@ -28,10 +23,14 @@ import {
 
 /**
  * Droplet snapshots, carrying the carrier in their name. A snapshot is
- * regional: it is held in each region of its `regions`, and a transfer
- * adds a region to the same image (same id, same name). So an image's
+ * regional: it is held in each region of its `regions`. An image's
  * location is the region asked about, and a region it isn't held in reads
  * as absent.
+ *
+ * There is no `copy`: a `transfer` image action adds a region to the same
+ * image (same id, same name), so a copy row would share the original's
+ * provider id and token, and deleting it would delete the original.
+ * Multi-region images are left for later (an owner question).
  */
 const FIND_CAP = 10;
 
@@ -77,16 +76,21 @@ function getRaw(
   return api(ctx, "GET", `/images/${seg(ref)}`);
 }
 
-/** The account's own images (`?private=true`) that are droplet snapshots. */
-async function snapshotsPage(
+/**
+ * One page of the account's own images (`?private=true`), unfiltered:
+ * callers keep the droplet snapshots after paging, so the paging's
+ * full-page check sees the page as the API sent it.
+ */
+function privatePage(
   ctx: AdapterContext,
   cursor?: string,
 ): Promise<Page<RawImage>> {
-  const page = await listPage<RawImage>(ctx, "/images", "images", cursor, {
+  return listPage<RawImage>(ctx, "/images", "images", cursor, {
     private: "true",
   });
-  return { ...page, items: page.items.filter((i) => i.type === "snapshot") };
 }
+
+const isSnapshot = (i: RawImage) => i.type === "snapshot";
 
 export const images: NonNullable<FleetAdapter["images"]> = {
   /**
@@ -119,19 +123,6 @@ export const images: NonNullable<FleetAdapter["images"]> = {
     });
   },
 
-  /**
-   * `POST /v2/images/{id}/actions` `{ type: "transfer", region }`: the
-   * same image (id and name, so the original's carrier) gains a region.
-   */
-  async copy(ctx: AdapterContext, i: CopyImageInput) {
-    carrierToken(i.fleetId, i.token);
-    const { image } = await getRaw(ctx, String(numericId(i.imageId, "image")));
-    await api(ctx, "POST", `/images/${image.id}/actions`, {
-      body: { type: "transfer", region: i.to },
-    });
-    return { ...toImage(image, i.to), state: "pending" };
-  },
-
   async get(ctx: AdapterContext, id: string, location?: string) {
     const got = await orNull(getRaw(ctx, String(numericId(id, "image"))));
     if (got === null) return null;
@@ -140,8 +131,9 @@ export const images: NonNullable<FleetAdapter["images"]> = {
   },
 
   async list(ctx: AdapterContext, f: ListFilter): Promise<Page<ProviderImage>> {
-    const page = await snapshotsPage(ctx, f.cursor);
+    const page = await privatePage(ctx, f.cursor);
     const items = page.items
+      .filter(isSnapshot)
       .filter((i) => f.location === undefined || heldIn(i, f.location))
       .map((i) => toImage(i, f.location));
     return { ...page, items };
@@ -149,10 +141,11 @@ export const images: NonNullable<FleetAdapter["images"]> = {
 
   async findByToken(ctx: AdapterContext, token: string, location?: string) {
     const all = await allPages(ctx, FIND_CAP, (cursor) =>
-      snapshotsPage(ctx, cursor),
+      privatePage(ctx, cursor),
     );
     const hit = all.find(
       (i) =>
+        isSnapshot(i) &&
         parseCarrier(i.name)?.token === token &&
         (location === undefined || heldIn(i, location)),
     );
@@ -160,22 +153,16 @@ export const images: NonNullable<FleetAdapter["images"]> = {
   },
 
   /**
-   * With a location, deletes only that region's copy where the image is
-   * held in others too (`DELETE /v2/snapshots/{id}/regions/{region}`; the
-   * original region's copy can't go alone, a 422); a region it isn't held
-   * in has nothing to delete. Otherwise deletes the image everywhere.
+   * Deletes the whole image (`DELETE /v2/images/{id}`). With a location,
+   * only where the image is held there: a region it isn't held in has
+   * nothing of this row's to delete. Never a region-only delete: the
+   * snapshot's original region refuses one with a 422.
    */
   async delete(ctx: AdapterContext, id: string, location?: string) {
     const n = numericId(id, "image");
     if (location !== undefined) {
       const got = await orNull(getRaw(ctx, String(n)));
-      if (got !== null) {
-        if (!heldIn(got.image, location)) return;
-        if ((got.image.regions ?? []).length > 1) {
-          await api(ctx, "DELETE", `/snapshots/${n}/regions/${seg(location)}`);
-          return;
-        }
-      }
+      if (got !== null && !heldIn(got.image, location)) return;
     }
     await api(ctx, "DELETE", `/images/${n}`);
   },

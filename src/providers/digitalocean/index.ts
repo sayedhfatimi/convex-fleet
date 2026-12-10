@@ -18,10 +18,11 @@ const capabilities: Capabilities = {
   // A firewall can't be named in a droplet create; it selects droplets by tag.
   firewalls: { attach: "selectorTag" },
   sshKeys: "object",
-  // Snapshots are held per region; a `transfer` image action copies one.
-  // A live snapshot doesn't reboot the droplet (product docs, "Snapshot
-  // Droplets": taken "without powering off your Droplet").
-  images: { regional: true, copy: true, snapshotReboots: false },
+  // Snapshots are held per region. No copy: a `transfer` keeps the image
+  // id, so a copy row would share the original's (multi-region images are
+  // left for later). A live snapshot doesn't reboot the droplet (product
+  // docs, "Snapshot Droplets": taken "without powering off your Droplet").
+  images: { regional: true, copy: false, snapshotReboots: false },
   power: true,
   // `available` on `/sizes` and `/regions`.
   stock: true,
