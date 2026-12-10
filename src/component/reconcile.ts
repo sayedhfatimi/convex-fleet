@@ -172,6 +172,12 @@ async function take(
           await recheckFirewall(ctx, row, config);
           return;
         case "server":
+          if (row.fleetId !== config.fleetId) {
+            // Another fleet's row (imported data): its boot is that fleet's
+            // business, so it raises no bootMissed here.
+            await ctx.db.patch(row._id, { nextCheckAt: undefined });
+            return;
+          }
           // Its boot deadline; nothing else is due on a created server.
           if (await bootDue(ctx, row, config, now)) return;
           await nothingDue(ctx, row);

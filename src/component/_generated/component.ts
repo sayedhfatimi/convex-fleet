@@ -27,7 +27,48 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       booted: FunctionReference<
         "mutation",
         "internal",
-        { tokenHash: string },
+        {
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+          tokenHash: string;
+        },
         boolean,
         Name
       >;

@@ -32,6 +32,8 @@ export const script: {
   bootCalls: BootCall[];
   render: (call: BootCall) => unknown;
   events: FleetEvent[];
+  /** What `hooks:onEventOther` received. */
+  otherEvents: FleetEvent[];
 } = {
   calls: [],
   respond: () => ({ token: TEST_TOKEN }),
@@ -39,6 +41,7 @@ export const script: {
   render: (call) =>
     `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST '${call.bootedUrl}'\n`,
   events: [],
+  otherEvents: [],
 };
 
 export function resetScript(): void {
@@ -48,4 +51,5 @@ export function resetScript(): void {
   script.render = (call) =>
     `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST '${call.bootedUrl}'\n`;
   script.events = [];
+  script.otherEvents = [];
 }

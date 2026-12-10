@@ -10,3 +10,12 @@ export const onEvent = internalMutationGeneric({
     return null;
   },
 });
+
+/** A second `onEvent` hook, for a config that changed its handler. */
+export const onEventOther = internalMutationGeneric({
+  args: onEventArgs,
+  handler: async (_ctx, { event }) => {
+    script.otherEvents.push(event);
+    return null;
+  },
+});

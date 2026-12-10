@@ -1,5 +1,7 @@
 /// <reference types="vite/client" />
+import { makeFunctionReference } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { MOUNTED_OPTIONS, mounted } from "../../test/app/http.js";
 import {
   type BootCall,
   resetScript,
@@ -30,6 +32,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
   resetScript();
+  mounted.options = MOUNTED_OPTIONS;
 });
 afterEach(() => {
   vi.useRealTimers();
@@ -458,5 +461,56 @@ describe("boot", () => {
     await advance(10 * MINUTE + 5 * SECOND);
     expect(eventsOf("bootMissed")).toEqual([]);
     expect(await row(id)).toMatchObject({ status: "booted" });
+  });
+
+  test("the booted event reaches the current config's onEvent", async () => {
+    const { t, created, row, settle, rows } = setup();
+    const id = await created();
+    // The deployment's config changes its onEvent before the server calls.
+    mounted.options = {
+      ...MOUNTED_OPTIONS,
+      onEvent: makeFunctionReference<"mutation">("hooks:onEventOther") as never,
+    };
+    expect((await post(t, urlOf())).status).toBe(204);
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "booted" });
+    expect(script.otherEvents).toEqual([
+      { type: "status", id, status: "booted", previous: "created" },
+      { type: "booted", id },
+    ]);
+    expect(eventsOf("booted")).toEqual([]);
+    // The handler's config was recorded, as every client call's is.
+    expect(await rows("config")).toHaveLength(2);
+  });
+
+  test("a tick raises no bootMissed for another fleet's row", async () => {
+    const { t, created, row, until, fleet, settle, inComponent, makeFleet } =
+      setup();
+    // Imported from prod: prod's row, and no scheduled functions.
+    const prod = makeFleet({ fleetId: "prod" });
+    const id = await created({}, prod);
+    const deadline = deadlineOf(await row(id)) as number;
+    expect(await cancelDeadlineChecks(inComponent)).toBe(1);
+    await until(deadline + MINUTE);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(eventsOf("bootMissed")).toEqual([]);
+    expect(await row(id)).toMatchObject({ status: "created" });
+    expect((await row(id))?.nextCheckAt).toBeUndefined();
+  });
+
+  test("the deadline follows the boot script of the config the row was created under", async () => {
+    const { t, fake, created, row, until, settle, makeFleet } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+    // The app drops its boot script; the server was given one all the same.
+    const now = makeFleet({ bootScript: undefined });
+    await until((await row(id))?.nextCheckAt as number);
+    await t.run((ctx) => now.tick(ctx));
+    await settle();
+    const found = await row(id);
+    expect(found).toMatchObject({ status: "created" });
+    expect(deadlineOf(found)).toBe((found?.madeAt as number) + 15 * MINUTE);
   });
 });

@@ -459,7 +459,8 @@ export class Fleet {
    * The token is read from the query string only. It answers `204` once,
    * moving the server to `booted` and raising `booted`; a spent, wrong or
    * expired token, or anything else, gets the same bodiless `404`. Only the
-   * token's SHA-256 leaves this handler.
+   * token's SHA-256 leaves this handler. The events go to the `onEvent` of
+   * this fleet's options as they are when the server calls.
    */
   bootedHandler(): PublicHttpAction {
     return httpActionGeneric(async (ctx, request) => {
@@ -469,6 +470,7 @@ export class Fleet {
           : null;
       if (token === null || !BOOT_TOKEN.test(token)) return notFound();
       const accepted = await ctx.runMutation(this.component.boot.booted, {
+        config: await this.config(),
         tokenHash: await sha256Hex(token),
       });
       return accepted ? new Response(null, { status: 204 }) : notFound();
