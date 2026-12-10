@@ -62,7 +62,7 @@ One reconciliation step, for a cron every minute. It works from a mutation or an
 
 **Behaviour:** each call takes the rows whose next check is due, at most 100 per mutation, scheduling itself for the rest:
 
-- an `unknown` row is looked up by its token, and becomes `created` when found carrying this deployment's fleet id, or `failed` once the sweep's grace has passed (a firewall or key row after a minute; an image row after 24 hours, or the grace if longer, since a snapshot may be listed only once it completes);
+- an `unknown` row is looked up by its token, and becomes `created` when found carrying this deployment's fleet id, or `failed` once the sweep's grace has passed (a firewall or key row after a minute; an image row after 24 hours, or the grace if longer, since a snapshot may be listed only once it completes). An `unknown` image is looked up every minute until it is 15 minutes old, every 5 minutes until 2 hours, then every 15 minutes;
 - a row stuck `creating` for 15 minutes becomes `unknown`;
 - a stuck delete is tried again every 15 minutes;
 - a pending image, or a copy still transferring, is read again every minute;

@@ -112,12 +112,17 @@ export const IMAGE_MISS_WINDOW_MS = 24 * 60 * 60_000;
  */
 export const NOT_FOUND_BY_TOKEN = "not found at the provider by its token";
 
-/** Whether a row failed because its token was never found, not because the provider refused it. */
-export function failedByMiss(row: Pick<Row, "status" | "failure">): boolean {
-  return (
-    row.status === "failed" &&
-    row.failure?.startsWith(NOT_FOUND_BY_TOKEN) === true
-  );
+/**
+ * Whether a row failed because its token was never found, not because the
+ * provider refused it: its `failedBy`, or for a row written before that
+ * field existed, its `failure` text.
+ */
+export function failedByMiss(
+  row: Pick<Row, "status" | "failure" | "failedBy">,
+): boolean {
+  if (row.status !== "failed") return false;
+  if (row.failedBy !== undefined) return row.failedBy === "miss";
+  return row.failure?.startsWith(NOT_FOUND_BY_TOKEN) === true;
 }
 
 /** A pending image (or a `sameObject` copy still transferring) is read again this often. */
@@ -727,6 +732,7 @@ export const failOver = internalMutation({
       {
         status: "failed",
         failure: `${reason}; ${then.note}`,
+        failedBy: "refused",
         nextCheckAt: undefined,
       },
       config,
@@ -1033,7 +1039,12 @@ export const markFailed = internalMutation({
     await transition(
       ctx,
       row,
-      { status: "failed", failure: reason, nextCheckAt: undefined },
+      {
+        status: "failed",
+        failure: reason,
+        failedBy: "refused",
+        nextCheckAt: undefined,
+      },
       await configByHash(ctx, configHash),
     );
     return null;

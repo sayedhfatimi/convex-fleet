@@ -125,6 +125,24 @@ async function runTick(ctx: MutationCtx, config: FleetConfig): Promise<void> {
   }
 }
 
+/**
+ * How soon an `unknown` row is looked up again. An image (a snapshot may
+ * be listed only once it completes, hours later, and the lookup lists the
+ * account's images) backs off with its age: every minute until 15 minutes
+ * old, every 5 until 2 hours, then every 15. Its miss window
+ * (`IMAGE_MISS_WINDOW_MS`) still decides when it is failed.
+ */
+export function unknownRecheckMs(
+  row: Pick<Doc<"resources">, "kind" | "createdAt">,
+  now: number,
+): number {
+  if (row.kind !== "image") return UNKNOWN_RECHECK_MS;
+  const age = now - row.createdAt;
+  if (age < 15 * 60_000) return UNKNOWN_RECHECK_MS;
+  if (age < 2 * 60 * 60_000) return 5 * 60_000;
+  return 15 * 60_000;
+}
+
 async function take(
   ctx: MutationCtx,
   row: Doc<"resources">,
@@ -150,7 +168,7 @@ async function take(
       await transition(
         ctx,
         row,
-        { nextCheckAt: now + UNKNOWN_RECHECK_MS },
+        { nextCheckAt: now + unknownRecheckMs(row, now) },
         config,
       );
       await enqueueResolve(ctx, row.provider, job);
@@ -408,6 +426,7 @@ export const missed = internalMutation({
               ? `${Math.round(wait / 3_600_000)} h`
               : (config.sweep?.grace ?? DEFAULT_SWEEP_GRACE)
         } of the create`,
+        failedBy: "miss",
         nextCheckAt: undefined,
       },
       config,

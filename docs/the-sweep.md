@@ -45,7 +45,7 @@ Everything else of interest is reported, as a finding on the run and a `sweepRep
 | `missing`     | a live row whose resource the provider no longer lists                                                    |
 | `refused`     | a delete the provider or the fleet-id check refused, or whose retries ran out                             |
 
-Reports repeat on every sweep while their condition holds. To quiet an `unlabelled` resource you mean to keep, [adopt](adoption.md) it: a live adopted row is silent.
+Reports repeat on every sweep while their condition holds. To quiet an `unlabelled` resource you mean to keep, [adopt](adoption.md) it: a live adopted row is silent. A `late` image is quieted the same way: adopt it to keep it, or delete it at the provider.
 
 A live row whose resource is missing gets `observed.missing` and `missingSince`, the time it was first found missing, which [usage](usage.md#how-time-is-counted) stops counting at. The missing check runs only after a complete listing, and skips rows made within the last minute. A row is never deleted for being missing: your app decides.
 

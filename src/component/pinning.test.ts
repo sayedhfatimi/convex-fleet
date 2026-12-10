@@ -14,6 +14,7 @@ import {
   pinsFor,
   unsupported,
 } from "./pinning.js";
+import { failedByMiss } from "./resources.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -519,6 +520,37 @@ describe("slow snapshots", () => {
     }
   }
 
+  test("an unknown image is looked up less often as it ages", async () => {
+    const s = setup(DO);
+    slowSnapshots(s);
+    const imageId = await snapshotted(s);
+    const born = (await s.row(imageId))?.createdAt as number;
+    /** The recheck `tick` sets on the row at an age. */
+    const recheckAt = async (age: number) => {
+      await s.until(born + age);
+      const at = Date.now();
+      await s.t.run((ctx) => s.fleet.tick(ctx));
+      await s.settle();
+      expect(await s.row(imageId)).toMatchObject({ status: "unknown" });
+      const gap = ((await s.row(imageId))?.nextCheckAt as number) - at;
+      // Rounded to the second: the mutation's clock may be a tick later.
+      return Math.round(gap / 1000) * 1000;
+    };
+    // Every minute until 15 min old, every 5 until 2 h, then every 15.
+    expect(await recheckAt(5 * MINUTE)).toBe(MINUTE);
+    expect(await recheckAt(30 * MINUTE)).toBe(5 * MINUTE);
+    expect(await recheckAt(3 * HOUR)).toBe(15 * MINUTE);
+    // The deadline still holds: failed at the first look past 24 h.
+    expect(await recheckAt(23 * HOUR + 50 * MINUTE)).toBe(15 * MINUTE);
+    await s.until(born + 24 * HOUR + 16 * MINUTE);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect(await s.row(imageId)).toMatchObject({
+      status: "failed",
+      failedBy: "miss",
+    });
+  });
+
   test("a snapshot listed after 3 h resolves to created and is not swept", async () => {
     const s = setup(DO);
     const slow = slowSnapshots(s);
@@ -527,8 +559,9 @@ describe("slow snapshots", () => {
     await ticks(s, 3 * HOUR, 10 * MINUTE);
     expect(await s.row(imageId)).toMatchObject({ status: "unknown" });
 
+    // Found at the next look: every 15 min at this age.
     slow.appear();
-    await ticks(s, MINUTE, MINUTE);
+    await ticks(s, 15 * MINUTE, 5 * MINUTE);
     expect(await s.row(imageId)).toMatchObject({ status: "created" });
     await s.t.run((ctx) => s.fleet.sweep(ctx));
     await s.settle();
@@ -544,8 +577,12 @@ describe("slow snapshots", () => {
     expect(await s.row(imageId)).toMatchObject({ status: "unknown" });
     await ticks(s, 2 * HOUR, HOUR);
     const r = await s.row(imageId);
-    expect(r).toMatchObject({ status: "failed" });
+    expect(r).toMatchObject({ status: "failed", failedBy: "miss" });
     expect(r?.failure).toMatch(/^not found at the provider by its token/);
+    // The guard keys on the field, not the text: rewording can't undo it.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(imageId, { failure: "reworded: never listed" }),
+    );
 
     // It completes after all: ours, with only a failed row, but the row
     // failed by a miss, not a refusal, so the sweep reports it.
@@ -563,4 +600,29 @@ describe("slow snapshots", () => {
       }),
     );
   }, 120_000);
+});
+
+describe("failedByMiss", () => {
+  test("keys on failedBy, and on the text only for rows written before it", () => {
+    expect(
+      failedByMiss({ status: "failed", failedBy: "miss", failure: "x" }),
+    ).toBe(true);
+    expect(
+      failedByMiss({
+        status: "failed",
+        failedBy: "refused",
+        failure: "not found at the provider by its token within 1h",
+      }),
+    ).toBe(false);
+    expect(
+      failedByMiss({
+        status: "failed",
+        failure: "not found at the provider by its token within 1h",
+      }),
+    ).toBe(true);
+    expect(failedByMiss({ status: "failed", failure: "capacity: none" })).toBe(
+      false,
+    );
+    expect(failedByMiss({ status: "unknown", failedBy: "miss" })).toBe(false);
+  });
 });

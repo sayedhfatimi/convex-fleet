@@ -126,6 +126,13 @@ export default defineSchema({
     deletedAt: v.optional(v.number()),
     /** Scrubbed. */
     failure: v.optional(v.string()),
+    /**
+     * Why a `failed` row failed: `miss`, its token was never found at the
+     * provider (the resource may yet appear); `refused`, the provider (or
+     * the adapter) refused it. Unset on rows failed otherwise, or before
+     * the field existed.
+     */
+    failedBy: v.optional(v.union(v.literal("miss"), v.literal("refused"))),
     nextCheckAt: v.optional(v.number()),
     /**
      * When a sweep last saw this row's resource listed (live rows only): a
