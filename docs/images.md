@@ -23,7 +23,7 @@ export const capture = internalMutation({
 
 - On AWS, taking an image reboots the instance unless you pass `noReboot: true` (`images.snapshotReboots`). Hetzner, Vultr, Linode and DigitalOcean don't reboot it; Hetzner recommends shutting a server down first for a consistent disk.
 - The image's row is `created` once the provider has accepted it; its `observed.state` is the provider's (`pending`, then `available`). [`tick`](reference/background.md#tick) reads a pending image every minute until it is available.
-- On DigitalOcean a snapshot is taken in the background and the image is listed only once it completes, so its row is `unknown` until `tick` finds the image by its token.
+- On DigitalOcean a snapshot is taken in the background and the image is listed only once it completes, so its row is `unknown` until `tick` finds the image by its token. One not found within the sweep's grace (an hour by default) is marked `failed`, like any lost create, and the image, once it appears, is then a failed row's resource, which the sweep deletes. Give a fleet that snapshots large DigitalOcean disks a longer `sweep.grace`.
 - The image's tenant defaults to the server's.
 
 ## Creating from an image
