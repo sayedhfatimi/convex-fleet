@@ -1311,6 +1311,7 @@ describe("images (snapshots, carrier name, regional)", () => {
     held.image.id = 7938269;
     held.image.regions = ["nyc2"];
     const s = stub([
+      { method: "GET", path: "/images/7938269", reply: held },
       {
         method: "POST",
         path: "/images/7938269/actions",
@@ -1318,7 +1319,6 @@ describe("images (snapshots, carrier name, regional)", () => {
         body: { type: "transfer", region: "nyc3" },
         reply: "imageAction",
       },
-      { method: "GET", path: "/images/7938269", reply: held },
     ]);
     const copied = await images.copy?.(s.ctx, {
       imageId: "7938269",
@@ -1342,15 +1342,8 @@ describe("images (snapshots, carrier name, regional)", () => {
     });
   });
 
-  test("copy of a region the image already holds is asked again and stays available", async () => {
+  test("copy of a region the image already holds reads it, makes no transfer, and returns it as it is", async () => {
     const s = stub([
-      {
-        method: "POST",
-        path: "/images/7555620/actions",
-        status: 201,
-        body: { type: "transfer", region: "nyc3" },
-        reply: "imageAction",
-      },
       { method: "GET", path: "/images/7555620", reply: "getImage.snapshot" },
     ]);
     const copied = await images.copy?.(s.ctx, {
@@ -1366,8 +1359,14 @@ describe("images (snapshots, carrier name, regional)", () => {
     expect(copied?.state).toBe("available");
   });
 
-  test("a copy that the provider refuses throws and reads nothing", async () => {
+  test("a copy that the provider refuses throws after reading the image", async () => {
+    const held = fx("getImage.snapshot") as {
+      image: { id: number; regions: string[] };
+    };
+    held.image.id = 7938269;
+    held.image.regions = ["nyc2"];
     const s = stub([
+      { method: "GET", path: "/images/7938269", reply: held },
       {
         method: "POST",
         path: "/images/7938269/actions",

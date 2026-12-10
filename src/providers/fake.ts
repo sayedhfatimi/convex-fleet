@@ -806,9 +806,14 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
 
   // --- firewalls ---------------------------------------------------------------
 
-  /** Outbound rules where the provider declares none are `CAPABILITY`. */
+  /** Outbound rules (a non-empty list, as Vultr) where none are declared are `CAPABILITY`. */
   const needOutbound = (outbound: FirewallRule[] | undefined) => {
-    if (outbound !== undefined && caps.firewalls && !caps.firewalls.outbound) {
+    if (
+      outbound !== undefined &&
+      outbound.length > 0 &&
+      caps.firewalls &&
+      !caps.firewalls.outbound
+    ) {
       throw capability("firewalls.outbound");
     }
   };

@@ -169,24 +169,23 @@ export const images: NonNullable<FleetAdapter["images"]> = {
   },
 
   /**
-   * `POST /v2/images/{id}/actions` `{ type: "transfer", region }`, run
-   * again for each region, then the image read back: the same id, with
-   * `to` added to its `locations`. The action is asynchronous, so the image
-   * is `pending` until it holds `to`; `get(id, to)` answers once it does.
-   * Asking for a region it already holds changes nothing.
+   * Reads the image, then, only if it does not hold `to`, runs
+   * `POST /v2/images/{id}/actions` `{ type: "transfer", region }`. Returns
+   * the same id with `to` added to its `locations`, `pending` until the
+   * asynchronous transfer lands (`get(id, to)` answers once it does). An
+   * image that already holds `to` is returned as it is, with no request:
+   * a retried copy never repeats a transfer. `from` is not checked.
    */
   async copy(ctx: AdapterContext, i: CopyImageInput): Promise<ProviderImage> {
     const n = numericId(i.imageId, "image");
+    const { image } = await getRaw(ctx, String(n));
+    const out = toImage(image, i.to);
+    if (heldIn(image, i.to)) return out;
     await api(ctx, "POST", `/images/${n}/actions`, {
       body: { type: "transfer", region: i.to },
     });
-    const { image } = await getRaw(ctx, String(n));
-    const held = heldIn(image, i.to);
-    const out = toImage(image, i.to);
-    out.locations = held
-      ? [...(image.regions ?? [])]
-      : [...(image.regions ?? []), i.to];
-    if (!held) out.state = "pending";
+    out.locations = [...(image.regions ?? []), i.to];
+    out.state = "pending";
     return out;
   },
 

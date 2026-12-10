@@ -11,7 +11,11 @@ import {
   LABEL_TOKEN,
   tokenTag,
 } from "../shared/tokens.js";
-import { FleetError, type ResourceKind } from "../shared/types.js";
+import {
+  type FirewallRule,
+  FleetError,
+  type ResourceKind,
+} from "../shared/types.js";
 import {
   createFakeAdapter,
   FAKE_CAPABILITIES,
@@ -558,7 +562,7 @@ describe("locations and pinning", () => {
     expect(fake.resources("image")).toHaveLength(0);
   });
 
-  test("outbound rules are CAPABILITY where firewalls.outbound is not declared", async () => {
+  test("outbound rules are CAPABILITY where firewalls.outbound is not declared; an empty list is not", async () => {
     const fake = createFakeAdapter({
       capabilities: { firewalls: { attach: "atCreate", outbound: false } },
     });
@@ -569,19 +573,26 @@ describe("locations and pinning", () => {
       fleetId: "dev",
       token: "iiiiiiiiiiiiiiii",
     };
+    const rule: FirewallRule = {
+      protocol: "tcp",
+      ports: "443",
+      sources: ["0.0.0.0/0"],
+    };
     const e = await fw
-      .create(ctx, { ...input, outbound: [] })
+      .create(ctx, { ...input, outbound: [rule] })
       .catch((x: unknown) => x);
     expect(e).toMatchObject({
       data: { code: "CAPABILITY", capability: "firewalls.outbound" },
     });
-    const made = await fw.create(ctx, input);
+    // As Vultr: only a non-empty list is refused.
+    const made = await fw.create(ctx, { ...input, outbound: [] });
+    await fw.update(ctx, made.providerId, { inbound: [], outbound: [] });
     await expect(
-      fw.update(ctx, made.providerId, { inbound: [], outbound: [] }),
+      fw.update(ctx, made.providerId, { inbound: [], outbound: [rule] }),
     ).rejects.toMatchObject({ data: { code: "CAPABILITY" } });
     expect(
       fake.calls.filter((c) => c.method === "firewalls.update"),
-    ).toHaveLength(0);
+    ).toHaveLength(1);
   });
 
   test("copy false declares no copy", () => {
