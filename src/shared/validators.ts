@@ -195,12 +195,31 @@ export const vResourceInfo = v.object({
   reservedIp: v.optional(v.string()),
   ip: v.optional(v.string()),
   expiresAt: v.optional(v.number()),
+  imageLocations: v.optional(v.array(v.string())),
+  pendingLocations: v.optional(v.array(v.string())),
   costAtCreation: v.optional(vCost),
   createdAt: v.number(),
   bootedAt: v.optional(v.number()),
   deletedAt: v.optional(v.number()),
   failure: v.optional(v.string()),
   observed: v.optional(vObserved),
+});
+
+export const vUsageLine = v.object({
+  tenant: v.optional(v.string()),
+  account: v.string(),
+  kind: vResourceKind,
+  currency: v.optional(v.string()),
+  resources: v.number(),
+  hours: v.number(),
+  cost: v.optional(v.string()),
+});
+
+export const vUsageReport = v.object({
+  from: v.number(),
+  to: v.number(),
+  lines: v.array(vUsageLine),
+  unpriced: v.array(v.string()),
 });
 
 export const vSweepFinding = v.object({

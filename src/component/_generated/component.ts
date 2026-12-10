@@ -607,11 +607,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           group?: string;
           id: string;
           image?: string;
+          imageLocations?: Array<string>;
           ip?: string;
           kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
           location?: string;
           name: string;
           observed?: { at: number; missing?: true; state: string };
+          pendingLocations?: Array<string>;
           protected: boolean;
           provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
           providerId?: string;
@@ -636,6 +638,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "internal",
         {
           account?: string;
+          group?: string;
           kind?: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
           paginationOpts: {
             cursor: string | null;
@@ -645,6 +648,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             maximumRowsRead?: number;
             numItems: number;
           };
+          region?: string;
           status?:
             | "requested"
             | "creating"
@@ -678,11 +682,13 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             group?: string;
             id: string;
             image?: string;
+            imageLocations?: Array<string>;
             ip?: string;
             kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
             location?: string;
             name: string;
             observed?: { at: number; missing?: true; state: string };
+            pendingLocations?: Array<string>;
             protected: boolean;
             provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
             providerId?: string;
@@ -888,6 +894,39 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
         },
         Array<string>,
+        Name
+      >;
+    };
+    usage: {
+      page: FunctionReference<
+        "query",
+        "internal",
+        {
+          cursor: {
+            kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+            page: string | null;
+          } | null;
+          from: number;
+          kind?: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+          tenant?: string;
+          to: number;
+        },
+        {
+          next: {
+            kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+            page: string | null;
+          } | null;
+          parts: Array<{
+            account: string;
+            currency?: string;
+            kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+            ms: number;
+            resources: number;
+            tenant?: string;
+            units?: string;
+          }>;
+          unpriced: Array<string>;
+        },
         Name
       >;
     };

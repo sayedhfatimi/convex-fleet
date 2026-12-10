@@ -374,6 +374,10 @@ export type ResourceInfo = {
   reservedIp?: string;
   ip?: string;
   expiresAt?: number;
+  /** An image's locations, where one image id is held in several (a copy keeps its id). */
+  imageLocations?: string[];
+  /** The locations such an image is still being copied to. */
+  pendingLocations?: string[];
   costAtCreation?: Cost;
   createdAt: number;
   bootedAt?: number;
@@ -422,6 +426,52 @@ export type SweepReport = {
 
 /** The most findings one `sweepReport` returns. */
 export const MAX_REPORT_FINDINGS = 1000;
+
+// ---------------------------------------------------------------------------
+// Usage
+// ---------------------------------------------------------------------------
+
+/**
+ * What `usage` counts: rows that overlap `[from, to)` (ms since the epoch),
+ * of one tenant (absent: every tenant) and one kind (absent: every kind).
+ */
+export type UsageQuery = {
+  tenant?: string;
+  from: number;
+  to: number;
+  kind?: ResourceKind;
+};
+
+/**
+ * Usage of one tenant's rows of one kind in one account, in one currency:
+ * `resources` rows that ran in the period, for `hours` resource-hours in
+ * all, costing `cost` (a decimal string in `currency`, rounded half up to
+ * six places). Rows whose cost is unknown have a line of their own, with
+ * neither `currency` nor `cost` (never a zero cost).
+ */
+export type UsageLine = {
+  /** Absent for rows with no tenant. */
+  tenant?: string;
+  account: string;
+  kind: ResourceKind;
+  currency?: string;
+  resources: number;
+  hours: number;
+  cost?: string;
+};
+
+/**
+ * What `usage` returns: the lines, ordered by tenant (rows with none
+ * first), account, kind and currency (unpriced first), and the ids of the
+ * rows counted in hours with an unknown cost. `to` is the period's end as
+ * counted: the one asked for, or the time of the read if that is earlier.
+ */
+export type UsageReport = {
+  from: number;
+  to: number;
+  lines: UsageLine[];
+  unpriced: string[];
+};
 
 // ---------------------------------------------------------------------------
 // The catalog, as read

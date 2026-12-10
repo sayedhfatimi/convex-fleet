@@ -38,9 +38,13 @@ import {
   type ResourceKind,
   type ResourceStatus,
   type SweepReport,
+  type UsageLine,
+  type UsageQuery,
+  type UsageReport,
 } from "../shared/types.js";
-import { parseDuration } from "../shared/units.js";
+import { formatCostUnits, parseDuration } from "../shared/units.js";
 
+export type { CatalogLocation, CatalogType } from "../providers/types.js";
 export type {
   AccountDecl,
   AdoptFinding,
@@ -69,6 +73,7 @@ export type {
   OnEventArgs,
   ProviderCredentials,
   ProviderName,
+  QueryOrAction,
   QuotaHeadroom,
   RegionCandidate,
   RegionDecl,
@@ -77,8 +82,18 @@ export type {
   ResourceStatus,
   SweepFinding,
   SweepReport,
+  UsageLine,
+  UsageQuery,
+  UsageReport,
 } from "../shared/types.js";
-export { FleetError } from "../shared/types.js";
+export {
+  DEFAULT_BOOT_DEADLINE,
+  DEFAULT_SWEEP_GRACE,
+  FleetError,
+  MAX_ADOPT_IDS,
+  MAX_CATALOG_READ,
+  MAX_REPORT_FINDINGS,
+} from "../shared/types.js";
 export {
   bootScriptArgs,
   credentialsArgs,
@@ -89,6 +104,7 @@ export {
   vFleetEvent,
   vResourceInfo,
   vSweepReport,
+  vUsageReport,
 } from "../shared/validators.js";
 
 /** What every `createServer` takes, wherever it goes. */
@@ -195,14 +211,38 @@ export type AdoptInput = {
   cost?: Omit<Cost, "source">;
 };
 
+/**
+ * What `list` takes. One index serves each call, chosen by the first of
+ * these given: `region` (with `status`; its rows are servers), `group` (with
+ * `kind`, needed, and `account`), `account` (with `kind`, needed, and
+ * `status`), `tenant` (with `kind`), `kind`. A filter the chosen index can't
+ * honour is refused (`VALIDATION`), never ignored.
+ */
 export type ListInput = {
   tenant?: string;
   /** Needs `kind`. */
   account?: string;
   kind?: ResourceKind;
-  /** Needs `account` and `kind`. */
+  /** Needs `region`, or `account` and `kind`. */
   status?: ResourceStatus;
+  /**
+   * A declared firewall's or key set's name, or the first image's id for an
+   * image and its copies; needs `kind`.
+   */
+  group?: string;
+  /** A declared region's name: the servers its creates made, every attempt. */
+  region?: string;
   paginationOpts: PaginationOptions;
+};
+
+/**
+ * A page of `list`, in the order of the index it was read through,
+ * descending (newest first among rows whose keys are equal).
+ */
+export type ListResult = {
+  page: ResourceInfo[];
+  isDone: boolean;
+  continueCursor: string;
 };
 
 type QueryCtx = Pick<GenericQueryCtx<GenericDataModel>, "runQuery">;
@@ -504,12 +544,107 @@ export class Fleet {
     });
   }
 
+  /**
+   * A resource as registered (reactive), or `null` for no such id. For the
+   * id a region create returned, its latest attempt (`attemptOf` names the
+   * first).
+   */
   async get(ctx: RunQueryCtx, id: string): Promise<ResourceInfo | null> {
     return await asQuery(ctx).runQuery(this.component.resources.get, { id });
   }
 
-  async list(ctx: RunQueryCtx, input: ListInput) {
+  /**
+   * A page of resources (reactive), by region, group, account, tenant or
+   * kind (see `ListInput`), each attempt of a region create its own row.
+   */
+  async list(ctx: RunQueryCtx, input: ListInput): Promise<ListResult> {
     return await asQuery(ctx).runQuery(this.component.resources.list, input);
+  }
+
+  /**
+   * Resource-hours and cost over `[from, to)` (ms since the epoch), by
+   * tenant, account, kind and currency, for one tenant (or every tenant)
+   * and one kind (or every kind).
+   *
+   * A row counts from its `createdAt` to its `deletedAt`, or to `to` while
+   * it lives, at its `costAtCreation`: the `hourly` figure where there is
+   * one, else `monthly / 730` per hour, with no monthly cap. Costs are
+   * summed exactly and rounded half up to six places once, per line. A row
+   * whose cost is unknown counts in hours on a line with no cost, and is
+   * listed in `unpriced`, never costed at zero. A row the provider never
+   * made (refused or failed) counts nothing; an `unknown` one counts, from
+   * its `createdAt`, once reconciliation finds its resource; an adopted one
+   * counts from its adoption. A period ending after now is
+   * counted up to now, never projected. `VALIDATION` unless `from` is no
+   * later than `to`.
+   *
+   * It reads every row of its scope created before `to`, a page at a time,
+   * including rows deleted long before `from`: the cost grows with the
+   * register's history. Called from an action, each page is its own
+   * transaction; from a query or mutation, every page counts against that
+   * one function's read limits.
+   */
+  async usage(ctx: RunQueryCtx, input: UsageQuery): Promise<UsageReport> {
+    const { tenant, kind, from } = input;
+    if (
+      !(Number.isFinite(from) && Number.isFinite(input.to) && from <= input.to)
+    ) {
+      invalid("a usage period needs finite times, from no later than to");
+    }
+    const to = Math.max(from, Math.min(input.to, Date.now()));
+    type Sum = Omit<UsageLine, "hours" | "cost"> & {
+      ms: number;
+      units?: bigint;
+    };
+    const sums = new Map<string, Sum>();
+    const unpriced: string[] = [];
+    type Cursor = { kind: ResourceKind; page: string | null } | null;
+    let cursor: Cursor = null;
+    do {
+      const page: {
+        parts: (Omit<Sum, "units"> & { units?: string })[];
+        unpriced: string[];
+        next: Cursor;
+      } = await asQuery(ctx).runQuery(
+        this.component.usage.page,
+        defined({ tenant, kind, from, to, cursor }),
+      );
+      for (const { units, ...part } of page.parts) {
+        const key = JSON.stringify([
+          part.tenant ?? null,
+          part.account,
+          part.kind,
+          part.currency ?? null,
+        ]);
+        const sum = sums.get(key) ?? { ...part, resources: 0, ms: 0 };
+        sum.resources += part.resources;
+        sum.ms += part.ms;
+        if (units !== undefined) sum.units = (sum.units ?? 0n) + BigInt(units);
+        sums.set(key, sum);
+      }
+      unpriced.push(...page.unpriced);
+      cursor = page.next;
+    } while (cursor !== null);
+    const rank = (l: Sum) => [
+      l.tenant === undefined ? "0" : `1${l.tenant}`,
+      l.account,
+      l.kind,
+      l.currency === undefined ? "0" : `1${l.currency}`,
+    ];
+    const lines = [...sums.values()]
+      .sort((a, b) => {
+        const [x, y] = [rank(a), rank(b)];
+        const i = x.findIndex((part, n) => part !== y[n]);
+        return i < 0 ? 0 : (x[i] as string) < (y[i] as string) ? -1 : 1;
+      })
+      .map(({ ms, units, ...line }) =>
+        defined({
+          ...line,
+          hours: ms / 3_600_000,
+          cost: units === undefined ? undefined : formatCostUnits(units),
+        }),
+      );
+    return { from, to, lines, unpriced };
   }
 
   /**
@@ -715,8 +850,8 @@ export type EnvCredentialsMap = Record<
  *   args: credentialsArgs,
  *   handler: envCredentials(
  *     {
- *       hetzner: { token: "HETZNER_TOKEN" },
- *       aws: { accessKeyId: "AWS_KEY_ID", secretAccessKey: "AWS_SECRET" },
+ *       main: { token: "MAIN_TOKEN" },
+ *       backup: { accessKeyId: "BACKUP_KEY_ID", secretAccessKey: "BACKUP_SECRET" },
  *     },
  *     { fleetId: "FLEET_ID" },
  *   ),

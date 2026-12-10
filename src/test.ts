@@ -5,6 +5,24 @@ import type { TestConvex } from "convex-test";
 import type { ComponentApi } from "./component/_generated/component.js";
 import schema from "./component/schema.js";
 
+/**
+ * The scriptable in-memory provider, for a consumer's `convex-test` suite:
+ * `registerAdapter(provider, createFakeAdapter({ provider }))` makes every
+ * call the component makes for that provider go to the fake (this module
+ * shares its adapter registry with the component modules `register` loads);
+ * `resetAdapters()` puts the built-in adapters back.
+ */
+export {
+  createFakeAdapter,
+  FAKE_ERRORS,
+  type FakeAdapter,
+  type FakeAdapterOptions,
+  type FakeCall,
+  type FakeCapabilities,
+  type FakeMethod,
+} from "./providers/fake.js";
+export { registerAdapter, resetAdapters } from "./providers/registry.js";
+
 const modules = import.meta.glob("./component/**/*.ts");
 
 /**

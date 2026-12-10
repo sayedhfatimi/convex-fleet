@@ -191,6 +191,8 @@ export function toInfo(row: Row): ResourceInfo {
     reservedIp: row.reservedIp,
     ip: row.ip,
     expiresAt: row.expiresAt,
+    imageLocations: row.imageLocations,
+    pendingLocations: row.pendingLocations,
     costAtCreation: row.costAtCreation,
     createdAt: row.createdAt,
     bootedAt: row.boot?.bootedAt,
@@ -1748,9 +1750,18 @@ export const get = query({
 });
 
 /**
- * Rows, newest first, through one index each: by `account` and `kind`
- * (and `status`), else by `tenant` (and `kind`), else by `kind`, else all.
- * `status` needs `account` and `kind`.
+ * Rows through one index each, in its order descending (newest first
+ * among rows whose keys are equal):
+ * - `region` (and `status`): a region's servers (`by_region`); `kind`, if
+ *   given, must be `"server"`;
+ * - `group` and `kind` (and `account`): a declared firewall's or key set's
+ *   rows, or an image and its copies (`by_group`);
+ * - `account` and `kind` (and `status`): `by_account_kind_status`;
+ * - `tenant` (and `kind`): `by_tenant`;
+ * - `kind`: `by_kind_created`; nothing: every row.
+ *
+ * A filter the chosen index can't honour is refused (`VALIDATION`), never
+ * ignored.
  */
 export const list = query({
   args: {
@@ -1758,6 +1769,8 @@ export const list = query({
     account: v.optional(v.string()),
     kind: v.optional(vResourceKind),
     status: v.optional(vResourceStatus),
+    group: v.optional(v.string()),
+    region: v.optional(v.string()),
     paginationOpts: paginationOptsValidator,
   },
   returns: v.object({
@@ -1766,36 +1779,69 @@ export const list = query({
     continueCursor: v.string(),
   }),
   handler: async (ctx, a) => {
-    if (
-      a.status !== undefined &&
-      (a.account === undefined || a.kind === undefined)
-    ) {
-      throw new FleetError(
-        "VALIDATION",
-        "listing by status needs account and kind",
-      );
-    }
-    if (a.account !== undefined && a.kind === undefined) {
-      throw new FleetError("VALIDATION", "listing by account needs kind");
-    }
+    const { account, kind, tenant, status, group, region } = a;
+    const refuse = (message: string): never => {
+      throw new FleetError("VALIDATION", `list: ${message}`);
+    };
+    const only = (by: string, allowed: string[]) => {
+      const given = Object.entries({
+        tenant,
+        account,
+        kind,
+        status,
+        group,
+        region,
+      })
+        .filter(([key, value]) => value !== undefined && !allowed.includes(key))
+        .map(([key]) => key);
+      if (given.length > 0) {
+        refuse(`listing by ${by} takes no ${given.join(" or ")}`);
+      }
+    };
     const table = ctx.db.query("resources");
-    const { account, kind, tenant, status } = a;
-    const ordered =
-      account !== undefined && kind !== undefined
-        ? table.withIndex("by_account_kind_status", (q) => {
-            const k = q.eq("account", account).eq("kind", kind);
-            return status === undefined ? k : k.eq("status", status);
-          })
-        : tenant !== undefined
-          ? table.withIndex("by_tenant", (q) =>
-              kind === undefined
-                ? q.eq("tenant", tenant)
-                : q.eq("tenant", tenant).eq("kind", kind),
-            )
-          : kind !== undefined
-            ? table.withIndex("by_kind_created", (q) => q.eq("kind", kind))
-            : table;
-    const page = await ordered.order("desc").paginate(a.paginationOpts);
+    const ordered = () => {
+      if (region !== undefined) {
+        only("region", ["region", "kind", "status"]);
+        if (kind !== undefined && kind !== "server") {
+          refuse("only servers have a region");
+        }
+        return table.withIndex("by_region", (q) => {
+          const r = q.eq("kind", "server").eq("region", region);
+          return status === undefined ? r : r.eq("status", status);
+        });
+      }
+      if (group !== undefined) {
+        only("group", ["group", "kind", "account"]);
+        const k = kind ?? refuse("listing by group needs kind");
+        return table.withIndex("by_group", (q) => {
+          const g = q.eq("kind", k).eq("group", group);
+          return account === undefined ? g : g.eq("account", account);
+        });
+      }
+      if (account !== undefined) {
+        only("account", ["account", "kind", "status"]);
+        const k = kind ?? refuse("listing by account needs kind");
+        return table.withIndex("by_account_kind_status", (q) => {
+          const r = q.eq("account", account).eq("kind", k);
+          return status === undefined ? r : r.eq("status", status);
+        });
+      }
+      if (status !== undefined) {
+        return refuse("listing by status needs region, or account and kind");
+      }
+      if (tenant !== undefined) {
+        return table.withIndex("by_tenant", (q) =>
+          kind === undefined
+            ? q.eq("tenant", tenant)
+            : q.eq("tenant", tenant).eq("kind", kind),
+        );
+      }
+      if (kind !== undefined) {
+        return table.withIndex("by_kind_created", (q) => q.eq("kind", kind));
+      }
+      return table;
+    };
+    const page = await ordered().order("desc").paginate(a.paginationOpts);
     return {
       page: page.page.map(toInfo),
       isDone: page.isDone,

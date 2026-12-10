@@ -1,6 +1,23 @@
-import { afterEach, describe, expect, test } from "vitest";
-import { credentialsQuery } from "../../test/harness.js";
+/// <reference types="vite/client" />
+import { convexTest } from "convex-test";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import appSchema from "../../test/app/schema.js";
+import { resetScript, script } from "../../test/app/script.js";
+import {
+  BOOT_URL_BASE,
+  credentialsQuery,
+  HOUR,
+  NOW,
+  setup,
+} from "../../test/harness.js";
 import type { ComponentApi } from "../component/_generated/component.js";
+import {
+  createFakeAdapter,
+  register,
+  registerAdapter,
+  resetAdapters,
+} from "../test.js";
+import * as client from "./index.js";
 import {
   credentialsArgs,
   envCredentials,
@@ -324,5 +341,192 @@ describe("envCredentials", () => {
       "purpose",
       "fleetId",
     ]);
+  });
+});
+
+describe("the client against the component", () => {
+  // Each test drives whole pools through fake time.
+  vi.setConfig({ testTimeout: 60_000 });
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.setSystemTime(NOW);
+    resetScript();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    resetAdapters();
+  });
+
+  test("consumer test can drive the fake through the client", async () => {
+    // As a consumer's suite would: its own app (here the test app), the
+    // component registered through the `./test` entry point, and the fake
+    // standing in for a provider through `registerAdapter`.
+    const t = convexTest(appSchema, import.meta.glob("../../test/app/**/*.*s"));
+    const component = register(t);
+    const fake = createFakeAdapter();
+    registerAdapter("hetzner", fake);
+    const fleet = new Fleet(component, {
+      fleetId: "dev",
+      accounts: [{ id: "main", provider: "hetzner" }],
+      credentials: { query: credentialsQuery },
+      bootUrlBase: BOOT_URL_BASE,
+    });
+
+    const id = await t.run((ctx) =>
+      fleet.createServer(ctx, {
+        account: "main",
+        location: "loc-a",
+        serverType: "small",
+        image: "debian-12",
+        name: "web-1",
+        tenant: "acme",
+        cost: { hourly: "0.0100", currency: "EUR" },
+      }),
+    );
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+
+    // The fake made it, with the token the app's handle gave.
+    const [made] = fake.resources("server");
+    expect(made).toMatchObject({ location: "loc-a", serverType: "small" });
+    expect(
+      fake.calls.filter((c) => c.method === "servers.create"),
+    ).toHaveLength(1);
+    expect(script.calls.map((c) => c.account)).toContain("main");
+    const info = await t.run((ctx) => fleet.get(ctx, id));
+    expect(info).toMatchObject({
+      id,
+      kind: "server",
+      status: "created",
+      providerId: made?.providerId,
+      tenant: "acme",
+    });
+    const listed = await t.run((ctx) =>
+      fleet.list(ctx, {
+        tenant: "acme",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    expect(listed.page.map((r) => r.id)).toEqual([id]);
+
+    vi.setSystemTime(NOW + HOUR);
+    const used = await t.run((ctx) =>
+      fleet.usage(ctx, { tenant: "acme", from: NOW, to: NOW + HOUR }),
+    );
+    expect(used.lines).toEqual([
+      {
+        tenant: "acme",
+        account: "main",
+        kind: "server",
+        currency: "EUR",
+        resources: 1,
+        hours: 1,
+        cost: "0.01",
+      },
+    ]);
+
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(fake.resources("server")).toEqual([]);
+    expect((await t.run((ctx) => fleet.get(ctx, id)))?.status).toBe("deleted");
+  });
+
+  test("list by region and by group", async () => {
+    const s = setup({
+      options: {
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+            ],
+          },
+        ],
+        firewalls: [{ name: "web", inbound: [] }],
+      },
+    });
+    const inEu = await s.t.run((ctx) =>
+      s.fleet.createServer(ctx, {
+        region: "eu",
+        image: "debian-12",
+        name: "eu-1",
+        firewalls: ["web"],
+      }),
+    );
+    const direct = await s.create({ name: "direct-1" });
+    await s.settle();
+    const page = { numItems: 10, cursor: null };
+    const ids = async (
+      input: Omit<Parameters<Fleet["list"]>[1], "paginationOpts">,
+    ) =>
+      (
+        await s.t.run((ctx) =>
+          s.fleet.list(ctx, { ...input, paginationOpts: page }),
+        )
+      ).page.map((r) => r.id);
+
+    // A region's rows are servers.
+    expect(await ids({ region: "eu" })).toEqual([inEu]);
+    expect(await ids({ region: "eu", status: "created" })).toEqual([inEu]);
+    expect(await ids({ region: "eu", status: "deleted" })).toEqual([]);
+    expect(await ids({ kind: "server" })).toEqual([direct, inEu]);
+    const [firewall] = (await s.rows("resources")).filter(
+      (r) => r.kind === "firewall",
+    );
+    expect(await ids({ kind: "firewall", group: "web" })).toEqual([
+      firewall?._id,
+    ]);
+    expect(
+      await ids({ kind: "firewall", group: "web", account: "main" }),
+    ).toEqual([firewall?._id]);
+    expect(await ids({ kind: "firewall", group: "db" })).toEqual([]);
+  });
+
+  test("list refuses filters its index can't honour", async () => {
+    const s = setup();
+    const page = { numItems: 10, cursor: null };
+    const list = (
+      input: Omit<Parameters<Fleet["list"]>[1], "paginationOpts">,
+    ) =>
+      s.t.run((ctx) => s.fleet.list(ctx, { ...input, paginationOpts: page }));
+    for (const input of [
+      { group: "web" },
+      { status: "created" as const },
+      { kind: "server" as const, status: "created" as const },
+      { account: "main" },
+      { tenant: "acme", account: "main", kind: "server" as const },
+      { tenant: "acme", region: "eu" },
+      { region: "eu", kind: "firewall" as const },
+      { kind: "firewall" as const, group: "web", status: "created" as const },
+      { region: "eu", group: "web" },
+    ]) {
+      await expect(list(input), JSON.stringify(input)).rejects.toThrow(/list/);
+    }
+  });
+});
+
+describe("the client's exports", () => {
+  test("runtime exports are the client, its helpers, validators and constants", () => {
+    expect(Object.keys(client).sort()).toEqual(
+      [
+        "DEFAULT_BOOT_DEADLINE",
+        "DEFAULT_SWEEP_GRACE",
+        "Fleet",
+        "FleetError",
+        "MAX_ADOPT_IDS",
+        "MAX_CATALOG_READ",
+        "MAX_REPORT_FINDINGS",
+        "bootScriptArgs",
+        "credentialsArgs",
+        "envCredentials",
+        "onEventArgs",
+        "vAdoptReport",
+        "vAvailability",
+        "vCatalogView",
+        "vFleetEvent",
+        "vResourceInfo",
+        "vSweepReport",
+        "vUsageReport",
+      ].sort(),
+    );
   });
 });

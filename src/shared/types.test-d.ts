@@ -33,6 +33,7 @@ import type {
   ResourceKind,
   ResourceStatus,
   SweepReport,
+  UsageReport,
 } from "./types.js";
 import {
   bootScriptArgs,
@@ -48,6 +49,7 @@ import {
   type vFleetEvent,
   type vResourceInfo,
   type vSweepReport,
+  type vUsageReport,
 } from "./validators.js";
 
 declare const adapter: FleetAdapter;
@@ -253,6 +255,7 @@ describe("validators mirror the types", () => {
     expectTypeOf<Infer<typeof vResourceInfo>>().toEqualTypeOf<ResourceInfo>();
     expectTypeOf<Infer<typeof vSweepReport>>().toEqualTypeOf<SweepReport>();
     expectTypeOf<Infer<typeof vAdoptReport>>().toEqualTypeOf<AdoptReport>();
+    expectTypeOf<Infer<typeof vUsageReport>>().toEqualTypeOf<UsageReport>();
     expectTypeOf<Infer<typeof vAppCost>>().toEqualTypeOf<
       Omit<Cost, "source">
     >();
