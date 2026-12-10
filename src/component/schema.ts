@@ -75,6 +75,13 @@ export default defineSchema({
     /** The first row of the failover chain, on every later attempt. */
     attemptOf: v.optional(v.id("resources")),
     createdAt: v.number(),
+    /**
+     * When the provider was last known to make it: the create call's start
+     * (at `creating`), then the `created` transition. A provider may not list
+     * a resource for a while after making it, so a miss within 60 s of this is
+     * never taken as gone.
+     */
+    madeAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
     /** Scrubbed. */
     failure: v.optional(v.string()),

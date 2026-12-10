@@ -12,34 +12,24 @@ import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 
 /**
  * Records the config the app passed, keyed by its hash (the client's SHA-256
- * of the canonical JSON, handle kinds included). A known hash that is
- * already the newest costs one read; a known older one is touched so it
- * becomes the newest again; only a new hash inserts a row.
+ * of the canonical JSON, handle kinds included). It writes only when the
+ * hash is new, so two configs in use on one deployment never contend on
+ * these rows; a known hash costs one indexed read.
  */
 export async function recordConfig(
   ctx: MutationCtx,
   config: FleetConfig,
 ): Promise<void> {
-  const newest = await ctx.db
-    .query("config")
-    .withIndex("by_updatedAt")
-    .order("desc")
-    .first();
-  if (newest?.hash === config.hash) return;
-  const now = Date.now();
   const known = await ctx.db
     .query("config")
     .withIndex("by_hash", (q) => q.eq("hash", config.hash))
     .first();
-  if (known) {
-    await ctx.db.patch(known._id, { updatedAt: now });
-  } else {
-    await ctx.db.insert("config", {
-      hash: config.hash,
-      config,
-      updatedAt: now,
-    });
-  }
+  if (known) return;
+  await ctx.db.insert("config", {
+    hash: config.hash,
+    config,
+    updatedAt: Date.now(),
+  });
 }
 
 /** A recorded config by its hash; `null` if it was never recorded. */

@@ -1,7 +1,10 @@
 import { v } from "convex/values";
 import { kindOps } from "../providers/guard.js";
 import { adapterFor } from "../providers/registry.js";
+import type { AdapterContext, FleetAdapter } from "../providers/types.js";
 import { isProviderCallError, RETRY_BEHAVIOR } from "../shared/classify.js";
+import type { Carrier } from "../shared/tokens.js";
+import { assertFleetId } from "../shared/tokens.js";
 import {
   DEFAULT_SWEEP_GRACE,
   type FleetConfig,
@@ -21,6 +24,7 @@ import {
 } from "./_generated/server.js";
 import {
   adapterContext,
+  CONSISTENCY_WINDOW_MS,
   enqueueDelete,
   type Job,
   poolFor,
@@ -65,6 +69,7 @@ export const tick = mutation({
   args: { config: vFleetConfig },
   returns: v.null(),
   handler: async (ctx, { config }) => {
+    assertFleetId(config.fleetId);
     await recordConfig(ctx, config);
     await runTick(ctx, config);
     return null;
@@ -157,6 +162,67 @@ async function enqueueResolve(
   });
 }
 
+/** What a token lookup found, whatever the kind. */
+type Found = {
+  providerId: string;
+  carrier: Carrier | null;
+  ip?: string;
+  state: string;
+};
+
+/** The resource carrying the row's token, read through the kind's own group. */
+async function lookUp(
+  adapter: FleetAdapter,
+  row: Doc<"resources">,
+  actx: AdapterContext,
+): Promise<Found | null> {
+  const at = row.location;
+  if (row.kind === "server") {
+    const s = await adapter.servers.findByToken(actx, row.token, at);
+    return s === null
+      ? null
+      : {
+          providerId: s.providerId,
+          carrier: s.carrier,
+          ...(s.ipv4 === undefined ? {} : { ip: s.ipv4 }),
+          state: s.state,
+        };
+  }
+  if (row.kind === "reservedIp" && adapter.reservedIps) {
+    const ip = await adapter.reservedIps.findByToken(actx, row.token, at);
+    return ip === null
+      ? null
+      : {
+          providerId: ip.providerId,
+          carrier: ip.carrier,
+          ip: ip.ip,
+          state: ip.serverId === undefined ? "unattached" : "attached",
+        };
+  }
+  if (row.kind === "image" && adapter.images) {
+    const image = await adapter.images.findByToken(actx, row.token, at);
+    return image === null
+      ? null
+      : {
+          providerId: image.providerId,
+          carrier: image.carrier,
+          state: image.state,
+        };
+  }
+  const other = await kindOps(adapter, row.kind).findByToken(
+    actx,
+    row.token,
+    at,
+  );
+  return other === null
+    ? null
+    : {
+        providerId: other.providerId,
+        carrier: other.carrier,
+        state: "present",
+      };
+}
+
 /**
  * Looks an `unknown` row up at the provider by its token. Found, carrying
  * the row's own fleet id: `created`, with what the provider reports. Not
@@ -174,8 +240,14 @@ export const resolve = internalAction({
     if (loaded === null || loaded.row.status !== "unknown") return null;
     const { row, config } = loaded;
     const adapter = adapterFor(row.provider);
-    const requeue = (runAfter: number) =>
-      enqueueResolve(ctx, row.provider, job, runAfter);
+    const requeue = async (runAfter: number) => {
+      await ctx.runMutation(internal.resources.deferCheck, {
+        ...job,
+        status: "unknown",
+        runAfter,
+      });
+      await enqueueResolve(ctx, row.provider, job, runAfter);
+    };
     const note = (reason: string) =>
       ctx.runMutation(internal.resources.noteFailure, { ...job, reason });
     await withLease(
@@ -192,13 +264,13 @@ export const resolve = internalAction({
           return;
         }
         const secrets = credentialSecrets(credentials);
-        let found: Record<string, unknown> | null;
+        let found: Found | null;
         try {
-          found = (await kindOps(adapter, row.kind).findByToken(
+          found = await lookUp(
+            adapter,
+            row,
             adapterContext(credentials, secrets),
-            row.token,
-            row.location,
-          )) as Record<string, unknown> | null;
+          );
         } catch (e) {
           if (fleetErrorData(e)) {
             await note(describeError(e, secrets));
@@ -215,17 +287,12 @@ export const resolve = internalAction({
           if (failure !== "requeued") await note(failure);
           return;
         }
-        const carrier = found?.carrier as
-          | { fleetId?: string }
-          | null
-          | undefined;
-        if (found !== null && carrier?.fleetId === row.fleetId) {
-          const ip = found.ipv4 ?? found.ip;
+        if (found !== null && found.carrier?.fleetId === row.fleetId) {
           await ctx.runMutation(internal.resources.markCreated, {
             ...job,
-            providerId: found.providerId as string,
-            ...(typeof ip === "string" ? { ip } : {}),
-            state: typeof found.state === "string" ? found.state : "present",
+            providerId: found.providerId,
+            ...(found.ip === undefined ? {} : { ip: found.ip }),
+            state: found.state,
           });
           return;
         }
@@ -236,7 +303,11 @@ export const resolve = internalAction({
   },
 });
 
-/** An `unknown` row its token didn't find: `failed` once the grace has passed since it was created. */
+/**
+ * An `unknown` row its token didn't find: `failed` once the grace (at
+ * least `CONSISTENCY_WINDOW_MS`) has passed since it was created, and that
+ * window since the create call went out.
+ */
 export const missed = internalMutation({
   args: vJob,
   returns: v.null(),
@@ -245,8 +316,17 @@ export const missed = internalMutation({
     if (row?.status !== "unknown") return null;
     const config = await configByHash(ctx, configHash);
     if (config === null) return null;
-    const grace = graceMs(config);
-    if (Date.now() < row.createdAt + grace) return null;
+    // Never within the consistency window of the call, whatever the grace.
+    const now = Date.now();
+    if (
+      now <
+      row.createdAt + Math.max(graceMs(config), CONSISTENCY_WINDOW_MS)
+    ) {
+      return null;
+    }
+    if (row.madeAt !== undefined && now < row.madeAt + CONSISTENCY_WINDOW_MS) {
+      return null;
+    }
     await transition(
       ctx,
       row,

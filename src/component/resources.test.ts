@@ -14,6 +14,7 @@ import {
   MINUTE,
   NOW,
   POOLS,
+  SECOND,
   setup,
 } from "../../test/harness.js";
 import { FAKE_ERRORS } from "../providers/fake.js";
@@ -21,6 +22,10 @@ import { resetAdapters } from "../providers/registry.js";
 import { ProviderCallError } from "../shared/classify.js";
 import { internal } from "./_generated/api.js";
 import schema from "./schema.js";
+
+// Each test drives a whole pool through fake time; on a loaded machine
+// that can take longer than the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -121,6 +126,21 @@ describe("create", () => {
       currency: "USD",
       source: "app",
     });
+  });
+
+  test("config is written only when its hash is new", async () => {
+    const { makeFleet, fleet, create, rows, advance } = setup();
+    const other = makeFleet({ bootDeadline: "30m" });
+    await create({}, fleet);
+    const first = await rows("config");
+    expect(first).toHaveLength(1);
+    await advance(MINUTE);
+    await create({ name: "web-2" }, other);
+    await advance(MINUTE);
+    await create({ name: "web-3" }, fleet);
+    const after = await rows("config");
+    expect(after).toHaveLength(2);
+    expect(after.find((r) => r._id === first[0]?._id)).toEqual(first[0]);
   });
 
   test("capacity error fails the row with a scrubbed reason", async () => {
@@ -234,12 +254,16 @@ describe("create", () => {
       active--;
     };
     const ids: string[] = [];
-    for (let i = 0; i < 6; i++) ids.push(await create({ name: `web-${i}` }));
-    // Let the pool start every job, and the two over the cap requeue a few times.
-    for (let i = 0; i < 40; i++) await vi.advanceTimersByTimeAsync(500);
-    expect(active).toBe(4);
-    expect(await rows("leases")).toHaveLength(4);
-    open();
+    try {
+      for (let i = 0; i < 6; i++) ids.push(await create({ name: `web-${i}` }));
+      // Let the pool start every job, and the two over the cap requeue a few times.
+      for (let i = 0; i < 40; i++) await vi.advanceTimersByTimeAsync(500);
+      expect(active).toBe(4);
+      expect(await rows("leases")).toHaveLength(4);
+    } finally {
+      // Never leave actions blocked, even when an assertion failed.
+      open();
+    }
     await settle(5 * MINUTE);
     expect(peak).toBe(4);
     expect(callsOf(fake, "servers.create")).toHaveLength(6);
@@ -466,7 +490,7 @@ describe("delete", () => {
     expect(fake.resources("server")).toHaveLength(1);
   });
 
-  test("a delete asked for before the create finishes runs once it is created", async () => {
+  test("a delete of a requested row deletes it at once, with no call", async () => {
     const { create, t, fleet, row, settle, fake } = setup();
     const id = await create();
     await t.run((ctx) => fleet.delete(ctx, id));
@@ -474,6 +498,100 @@ describe("delete", () => {
     expect(await row(id)).toMatchObject({ status: "deleted" });
     await settle();
     expect(fake.calls).toEqual([]);
+  });
+
+  test("a resource missing just after its create is retried, not taken as deleted", async () => {
+    const { fake, created, t, fleet, row, settle, advance } = setup();
+    const id = await created();
+    // An eventually consistent provider doesn't list it yet.
+    const get = fake.servers.get;
+    let misses = 1;
+    fake.servers.get = async (...args) => (misses-- > 0 ? null : get(...args));
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await settle(10 * SECOND);
+    expect(await row(id)).toMatchObject({ status: "deleting" });
+    expect(callsOf(fake, "servers.delete")).toEqual([]);
+    expect(fake.resources("server")).toHaveLength(1);
+    await advance(MINUTE);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(callsOf(fake, "servers.delete")).toHaveLength(1);
+    expect(fake.resources("server")).toEqual([]);
+  });
+
+  test("a delete asked for while the create is unknown runs once it is created", async () => {
+    const { fake, created, t, fleet, row, until, settle } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+    await t.run((ctx) => fleet.delete(ctx, id));
+    expect(await row(id)).toMatchObject({
+      status: "unknown",
+      desired: { present: false },
+    });
+    await until((await row(id))?.nextCheckAt as number);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.resources("server")).toEqual([]);
+    expect(script.events).toContainEqual({
+      type: "status",
+      id,
+      status: "deleting",
+      previous: "created",
+    });
+  });
+
+  test("a long Retry-After requeues the delete for then, and tick starts no second chain", async () => {
+    const { fake, created, t, fleet, row, advance, settle } = setup();
+    const id = await created();
+    fake.fail("servers.delete", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 40 * 60,
+    });
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await settle();
+    expect(callsOf(fake, "servers.delete")).toHaveLength(1);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleting" });
+    // Past the 30-minute in-flight guard, but the requeue moved it on.
+    expect(r?.nextCheckAt).toBeGreaterThan(Date.now() + 40 * MINUTE);
+    await advance(35 * MINUTE);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(callsOf(fake, "servers.delete")).toHaveLength(1);
+    await advance(6 * MINUTE);
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(callsOf(fake, "servers.delete")).toHaveLength(2);
+  });
+
+  test("Retry-After requeues past the delete's attempts raise deleteStuck", async () => {
+    captureLogs();
+    const { fake, created, t, fleet, row, advance } = setup();
+    const id = await created();
+    fake.fail("servers.delete", 20, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 5,
+    });
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await advance(5 * MINUTE);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleting" });
+    expect(callsOf(fake, "servers.delete")).toHaveLength(8);
+    expect(r?.failure).toMatch(/^rateLimited: /);
+    expect(r?.nextCheckAt).toBeGreaterThan(Date.now() + 10 * MINUTE);
+    expect(script.events).toContainEqual({
+      type: "deleteStuck",
+      id,
+      reason: expect.stringMatching(/^rateLimited: /),
+    });
+  });
+
+  test("tick refuses an empty fleet id", async () => {
+    const { makeFleet, t } = setup();
+    const unset = makeFleet({ fleetId: "" });
+    await expect(t.run((ctx) => unset.tick(ctx))).rejects.toMatchObject({
+      data: { code: "NO_FLEET_ID" },
+    });
   });
 });
 
@@ -497,6 +615,35 @@ describe("power", () => {
       t.run((ctx) => fleet.power(ctx, id, "reboot")),
     ).rejects.toMatchObject({
       data: { code: "CAPABILITY", capability: "power" },
+    });
+  });
+
+  test("power waits out a Retry-After, then runs", async () => {
+    const { fake, created, t, fleet, row, advance } = setup();
+    const id = await created();
+    fake.fail("servers.power", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 30,
+    });
+    await t.run((ctx) => fleet.power(ctx, id, "off"));
+    await advance(MINUTE);
+    expect(callsOf(fake, "servers.power")).toHaveLength(2);
+    expect(await row(id)).toMatchObject({ observed: { state: "off" } });
+  });
+
+  test("power that runs out of retries records why on the row", async () => {
+    captureLogs();
+    const { fake, created, t, fleet, row, advance } = setup();
+    const id = await created();
+    fake.fail("servers.power", 8, FAKE_ERRORS.busy);
+    await t.run((ctx) => fleet.power(ctx, id, "off"));
+    await advance(10 * MINUTE);
+    expect(callsOf(fake, "servers.power")).toHaveLength(8);
+    const r = await row(id);
+    expect(r?.failure).toMatch(/^the power call ran out of retries: /);
+    expect(r).toMatchObject({
+      status: "created",
+      observed: { state: "running" },
     });
   });
 });

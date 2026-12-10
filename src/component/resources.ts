@@ -257,6 +257,7 @@ export const markCreating = internalMutation({
         status: "creating",
         boot: { ...row.boot, tokenHash },
         nextCheckAt: now + CREATING_STUCK_MS,
+        madeAt: now,
       },
       await configByHash(ctx, configHash),
     );
@@ -313,6 +314,7 @@ export const markCreated = internalMutation({
       providerId,
       ip,
       observed: { state, at: now },
+      madeAt: now,
       costAtCreation: await costAtCreation(ctx, row),
       nextCheckAt: undefined,
       failure: undefined,
@@ -649,6 +651,47 @@ export const power = mutation({
 });
 
 /** What the provider reported of a row's resource, now. */
+/**
+ * A job that queued itself again (its account's slots all held, or the
+ * provider asked it to wait) moves the row's `nextCheckAt` past when it
+ * runs (by the status's usual recheck), so `reconcile.tick` starts no
+ * second chain for the same row.
+ */
+export const deferCheck = internalMutation({
+  args: { ...vJob, status: vResourceStatus, runAfter: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { rowId, status, runAfter }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== status) return null;
+    const until =
+      Date.now() +
+      runAfter +
+      (status === "deleting" ? DELETE_GUARD_MS : UNKNOWN_RECHECK_MS);
+    if ((row.nextCheckAt ?? 0) < until) {
+      await ctx.db.patch(rowId, { nextCheckAt: until });
+    }
+    return null;
+  },
+});
+
+/** The pool's verdict on a power call: retries that ran out are recorded on the row, never lost. */
+export const powerDone = internalMutation({
+  args: vOnCompleteArgs(v.object(vJob)),
+  returns: v.null(),
+  handler: async (ctx, { context, result }) => {
+    if (result.kind === "success") return null;
+    const row = await ctx.db.get(context.rowId);
+    if (row === null) return null;
+    await ctx.db.patch(row._id, {
+      failure:
+        result.kind === "failed"
+          ? `the power call ran out of retries: ${result.error}`.slice(0, 1000)
+          : "the power call was canceled",
+    });
+    return null;
+  },
+});
+
 export const setObserved = internalMutation({
   args: { ...vJob, state: v.string() },
   returns: v.null(),

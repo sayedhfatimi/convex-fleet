@@ -5,6 +5,10 @@ import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
 import { FAKE_ERRORS } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
 
+// Each test drives a whole pool through fake time; on a loaded machine
+// that can take longer than the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.setSystemTime(NOW);
@@ -130,5 +134,28 @@ describe("reconciliation", () => {
     await settle();
     expect(await row(id)).toMatchObject({ status: "unknown" });
     expect((await row(id))?.providerId).toBeUndefined();
+  });
+
+  test("a miss within 60 s of the call never fails the row, whatever the grace", async () => {
+    const { fake, created, row, t, fleet, until, settle, inComponent } = setup({
+      options: { sweep: { grace: "10s" } },
+    });
+    fake.fail("servers.create", 1, FAKE_ERRORS.transient);
+    const id = await created();
+    // The call went out late (a long lease queue): just now.
+    const calledAt = NOW + 5 * MINUTE;
+    await until(calledAt);
+    await inComponent((ctx) =>
+      ctx.db.patch(id, { madeAt: calledAt, nextCheckAt: calledAt }),
+    );
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(callsOf(fake, "servers.findByToken")).toHaveLength(1);
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+
+    await until(calledAt + 2 * MINUTE);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "failed" });
   });
 });

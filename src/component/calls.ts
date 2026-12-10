@@ -7,6 +7,7 @@ import {
   isProviderCallError,
   ProviderCallError,
   RETRY_BEHAVIOR,
+  type RetryBehavior,
   type RetryOp,
   retryPolicy,
   settle,
@@ -60,6 +61,24 @@ export function poolFor(provider: ProviderName): Workpool {
 export const vJob = { rowId: v.id("resources"), configHash: v.string() };
 export type Job = { rowId: Id<"resources">; configHash: string };
 
+/**
+ * A delete job also counts the times it queued itself again because the
+ * provider asked it to wait (or listed a just-made resource as missing):
+ * past the delete's `maxAttempts` it is stuck, as when the pool's own
+ * retries run out.
+ */
+export const vDeleteJob = { ...vJob, requeues: v.optional(v.number()) };
+export type DeleteJob = Job & { requeues?: number };
+
+/**
+ * A provider may not list a resource for a while after making it (AWS's
+ * `InvalidInstanceID.NotFound`): within this long of the row's `madeAt`, a
+ * miss is retried, never taken as gone.
+ */
+export const CONSISTENCY_WINDOW_MS = 60_000;
+
+const DELETE_ATTEMPTS = (RETRY_BEHAVIOR.delete as RetryBehavior).maxAttempts;
+
 type EnqueueCtx = MutationCtx | ActionCtx;
 
 /** A create: never retried by the pool (its outcome may be ambiguous). */
@@ -81,13 +100,13 @@ export async function enqueueCreate(
 export async function enqueueDelete(
   ctx: EnqueueCtx,
   provider: ProviderName,
-  job: Job,
+  job: DeleteJob,
   runAfter?: number,
 ): Promise<void> {
   await poolFor(provider).enqueueAction(ctx, internal.calls.delete, job, {
     retry: RETRY_BEHAVIOR.delete,
     onComplete: internal.resources.deleteDone,
-    context: job,
+    context: { rowId: job.rowId, configHash: job.configHash },
     ...(runAfter === undefined ? {} : { runAfter }),
   });
 }
@@ -111,6 +130,8 @@ export async function enqueuePower(
 ): Promise<void> {
   await poolFor(provider).enqueueAction(ctx, internal.calls.power, job, {
     retry: RETRY_BEHAVIOR.delete,
+    onComplete: internal.resources.powerDone,
+    context: { rowId: job.rowId, configHash: job.configHash },
     ...(runAfter === undefined ? {} : { runAfter }),
   });
 }
@@ -180,7 +201,8 @@ function scrubbed(e: ProviderCallError, secrets: string[]): ProviderCallError {
 /**
  * A provider error in a retried job (`op`): a retryable class asking to
  * wait longer than the pool's first backoff is queued again for then and
- * gives `"requeued"`; any other retryable class is thrown (scrubbed) for the
+ * gives `"requeued"` (`requeue` gets the wait and the failure, for a job
+ * that counts its requeues); any other retryable class is thrown (scrubbed) for the
  * pool to retry; anything else is returned as text to record.
  */
 export async function providerFailure(
@@ -188,7 +210,7 @@ export async function providerFailure(
   adapter: FleetAdapter,
   op: Exclude<RetryOp, "create">,
   secrets: string[],
-  requeue: (runAfter: number) => Promise<void>,
+  requeue: (runAfter: number, reason: string) => Promise<void>,
 ): Promise<string | "requeued"> {
   const err = scrubbed(e, secrets);
   const cls = adapter.classify(err);
@@ -198,7 +220,7 @@ export async function providerFailure(
     err.retryAfter !== undefined &&
     err.retryAfter * 1000 > policy.initialBackoffMs
   ) {
-    await requeue(err.retryAfter * 1000);
+    await requeue(err.retryAfter * 1000, `${cls}: ${err.message}`);
     return "requeued";
   }
   const failure = settle(err, cls, op);
@@ -356,23 +378,44 @@ async function create(
  * rechecked slowly by `reconcile.tick`.
  */
 const deleteResource = internalAction({
-  args: vJob,
+  args: vDeleteJob,
   returns: v.null(),
-  handler: async (ctx, job) => {
+  handler: async (ctx, { requeues = 0, ...job }) => {
     const loaded = await ctx.runQuery(internal.resources.load, job);
     if (loaded === null || loaded.row.status !== "deleting") return null;
     const { row, config } = loaded;
     const adapter = adapterFor(row.provider);
-    const requeue = (runAfter: number) =>
-      enqueueDelete(ctx, row.provider, job, runAfter);
+    const stuck = (reason: string) =>
+      ctx.runMutation(internal.resources.deleteStuck, { ...job, reason });
+    /**
+     * Queues this delete again for `runAfter`, moving `nextCheckAt` past it.
+     * A wait the provider asked for (`reason`) counts as an attempt: past
+     * `DELETE_ATTEMPTS` the delete is stuck instead. A full lease doesn't.
+     */
+    const again = async (runAfter: number, reason?: string) => {
+      const counted = reason === undefined ? 0 : 1;
+      if (reason !== undefined && requeues + 1 >= DELETE_ATTEMPTS) {
+        await stuck(reason);
+        return;
+      }
+      await ctx.runMutation(internal.resources.deferCheck, {
+        ...job,
+        status: "deleting",
+        runAfter,
+      });
+      await enqueueDelete(
+        ctx,
+        row.provider,
+        { ...job, requeues: requeues + counted },
+        runAfter,
+      );
+    };
     await withLease(
       ctx,
       config,
       row,
-      () => requeue(requeueDelay()),
+      () => again(requeueDelay()),
       async () => {
-        const stuck = (reason: string) =>
-          ctx.runMutation(internal.resources.deleteStuck, { ...job, reason });
         let credentials: ProviderCredentials;
         try {
           credentials = await forAccount(ctx, config, row.account, "delete");
@@ -381,9 +424,10 @@ const deleteResource = internalAction({
           return;
         }
         const secrets = credentialSecrets(credentials);
+        let outcome: "deleted" | "missing" = "missing";
         try {
           if (row.providerId !== undefined) {
-            await deleteOwned(
+            outcome = await deleteOwned(
               adapter,
               row.kind,
               adapterContext(credentials, secrets),
@@ -411,9 +455,21 @@ const deleteResource = internalAction({
             adapter,
             "delete",
             secrets,
-            requeue,
+            again,
           );
           if (failure !== "requeued") await stuck(failure);
+          return;
+        }
+        // Missing just after the provider made it may only be not listed yet.
+        const wait =
+          outcome === "missing" && row.madeAt !== undefined
+            ? row.madeAt + CONSISTENCY_WINDOW_MS - Date.now()
+            : 0;
+        if (wait > 0) {
+          await again(
+            wait,
+            "notFound: the provider did not list it yet, just after making it",
+          );
           return;
         }
         await ctx.runMutation(internal.resources.markDeleted, job);
