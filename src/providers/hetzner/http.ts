@@ -62,7 +62,17 @@ export async function call(
   });
   const text = await res.text();
   if (text.trim() === "") return undefined;
-  const json: unknown = JSON.parse(text);
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    // A 2xx the API did not answer in JSON: it may have acted, so the
+    // outcome is unknown (status 0, transient), never a trusted failure.
+    throw new ProviderCallError({
+      status: 0,
+      message: `${method} ${path}: a 2xx reply that is not JSON`,
+    });
+  }
   return isObject(json) ? json : undefined;
 }
 
@@ -84,7 +94,8 @@ export async function getOrNull(
  * any request when it is anything else (it goes into paths and bodies).
  */
 export function numericId(id: string, what: string): number {
-  if (!/^[1-9]\d{0,15}$/.test(id)) {
+  // The reference's ids are int64 up to 2^53-1; past it `Number` rounds.
+  if (!/^[1-9]\d{0,15}$/.test(id) || Number(id) > Number.MAX_SAFE_INTEGER) {
     throw new FleetError(
       "VALIDATION",
       `${JSON.stringify(id)} is not a ${what} id`,

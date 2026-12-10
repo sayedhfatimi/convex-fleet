@@ -1,4 +1,4 @@
-import { carrierFromLabels } from "../../shared/tokens.js";
+import { carrierFromLabels, nameWithCarrier } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type {
   FirewallRule,
@@ -72,7 +72,9 @@ const serverRef = (serverId: string) => [
 export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   async create(ctx, i) {
     const body = {
-      name: i.name,
+      // Names are unique per project: the carrier makes a retried create's
+      // 409 answerable by token, and keeps fleets sharing a project apart.
+      name: nameWithCarrier(i.name, i.fleetId, i.token),
       labels: carrierLabels(i.fleetId, i.token),
       rules: toRules(i),
     };

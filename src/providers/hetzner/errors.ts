@@ -12,8 +12,9 @@ import {
 const CODES: Readonly<Record<string, ErrorClass>> = {
   // 412: "not available for order" in that location.
   resource_unavailable: "capacity",
-  // 422 "error during placement". Not in the reference's table; its
-  // meaning is unverified (audit), classed as capacity: prove in Task 19.
+  // 422 "An error during the placement occurred": one of POST /servers'
+  // own errors (not in the general table). That it means capacity is
+  // unverified (audit): prove in Task 19.
   placement_error: "capacity",
   // 403: "exceeding the maximum quantity of a resource for an account".
   resource_limit_exceeded: "quota",
@@ -29,6 +30,12 @@ const CODES: Readonly<Record<string, ErrorClass>> = {
   // 422 on DELETE /firewalls/{id}: still applied to a resource, which
   // clears once its servers are deleted.
   resource_in_use: "busy",
+  // 422 on DELETE /primary_ips: still assigned. A server being deleted
+  // detaches its IPs as it goes, and an unassign is an action that may
+  // still run, so this clears with time: busy, retried. An IP on a running
+  // server never clears; its delete runs out of retries (deleteStuck)
+  // rather than failing outright.
+  must_be_unassigned: "busy",
   // 409 on a create: the create path answers it by token; anywhere else
   // retrying does not help.
   uniqueness_error: "validation",

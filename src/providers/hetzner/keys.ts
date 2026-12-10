@@ -1,4 +1,6 @@
-import { carrierFromLabels } from "../../shared/tokens.js";
+import { isProviderCallError } from "../../shared/classify.js";
+import { carrierFromLabels, nameWithCarrier } from "../../shared/tokens.js";
+import { FleetError } from "../../shared/types.js";
 import type { FleetAdapter, ProviderSshKey } from "../types.js";
 import {
   call,
@@ -36,22 +38,40 @@ const kind = labelledKind({
 });
 
 /**
- * A key's fingerprint is unique per project too: registering a key another
- * fleet already registered there is `409 uniqueness_error`, which no token
- * of ours answers, so it is thrown.
+ * Names carry the carrier (unique per project, like servers'), so a retried
+ * create's `409 uniqueness_error` is answered by token. A key's fingerprint
+ * is unique per project too: a public key already registered there (by
+ * another fleet, or by hand) is a 409 no token of ours answers, refused as
+ * `VALIDATION`.
  */
 export const sshKeys: NonNullable<FleetAdapter["sshKeys"]> = {
   async create(ctx, i) {
     const body = {
-      name: i.name,
+      name: nameWithCarrier(i.name, i.fleetId, i.token),
       public_key: i.publicKey,
       labels: carrierLabels(i.fleetId, i.token),
     };
-    return kind.createOnce(ctx, i.fleetId, i.token, async () =>
-      mapSshKey(
-        objectIn(await call(ctx, "POST", "/ssh_keys", { body }), "ssh_key"),
-      ),
-    );
+    try {
+      return await kind.createOnce(ctx, i.fleetId, i.token, async () =>
+        mapSshKey(
+          objectIn(await call(ctx, "POST", "/ssh_keys", { body }), "ssh_key"),
+        ),
+      );
+    } catch (e) {
+      if (
+        isProviderCallError(e) &&
+        e.status === 409 &&
+        e.code === "uniqueness_error"
+      ) {
+        throw new FleetError(
+          "VALIDATION",
+          "this public key already exists in this project, possibly under another fleet; use a distinct key per fleet, or one project per fleet",
+          undefined,
+          { providerCode: "uniqueness_error", status: 409 },
+        );
+      }
+      throw e;
+    }
   },
   get: kind.get,
   list: kind.list,

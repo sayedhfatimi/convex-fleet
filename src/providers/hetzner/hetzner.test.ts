@@ -20,14 +20,17 @@
 // `nbg1` location entry copied from the create_server example's
 // server_type. Error bodies follow the reference's "Errors" section shape
 // (`{ error: { code, message } }`), with its documented codes; the
-// uniqueness_error body is its documented example. The generator script is
+// uniqueness_error body is its documented example. createServer's
+// `root_password` is null, as Hetzner returns it for a create with SSH
+// keys (the example shows a placeholder password). The generator script is
 // not committed; the adaptations above are all it did.
-import { describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { ProviderCallError } from "../../shared/classify.js";
 import { LABEL_FLEET, LABEL_TOKEN } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import { deleteOwned } from "../guard.js";
 import type { AdapterContext, CreateServerInput } from "../types.js";
+import { locationExtras } from "./catalog.js";
 import { HETZNER_CAPABILITIES, hetznerAdapter as hz } from "./index.js";
 
 const FIXTURES = import.meta.glob<unknown>(
@@ -61,34 +64,58 @@ type Expected = {
   body?: unknown;
   status?: number;
   reply?: unknown;
+  /** A reply body sent as it is, not as JSON. */
+  rawReply?: string;
 };
+
+/**
+ * Every request the stub could not match, recorded here as well as thrown:
+ * `providerFetch` turns a throw inside `fetch` into a status-0 error, which
+ * a rejection test could otherwise mistake for the error it expects. Every
+ * test ends asserting this is empty.
+ */
+let mismatches: string[] = [];
+beforeEach(() => {
+  mismatches = [];
+});
+afterEach(() => {
+  expect(mismatches).toEqual([]);
+});
 
 function stub(expected: Expected[]) {
   const queue = [...expected];
   const warn = vi.fn();
   const fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = input instanceof Request ? input : new Request(input, init);
-    const next = queue.shift();
-    if (next === undefined) {
-      throw new Error(`unexpected request ${req.method} ${req.url}`);
+    try {
+      const next = queue.shift();
+      if (next === undefined) {
+        throw new Error(`unexpected request ${req.method} ${req.url}`);
+      }
+      const url = new URL(req.url);
+      expect(`${req.method} ${url.pathname}`).toBe(
+        `${next.method} /v1${next.path}`,
+      );
+      expect(Object.fromEntries(url.searchParams)).toEqual(next.query ?? {});
+      expect(req.headers.get("authorization")).toBe(`Bearer ${API_TOKEN}`);
+      const text = await req.text();
+      if (next.body === undefined) expect(text).toBe("");
+      else {
+        expect(req.headers.get("content-type")).toBe("application/json");
+        expect(JSON.parse(text)).toEqual(next.body);
+      }
+      const status = next.status ?? 200;
+      const body =
+        next.rawReply ??
+        (next.reply === undefined ? null : JSON.stringify(next.reply));
+      return new Response(body, {
+        status,
+        headers: { "content-type": "application/json" },
+      });
+    } catch (e) {
+      mismatches.push(e instanceof Error ? e.message : String(e));
+      throw e;
     }
-    const url = new URL(req.url);
-    expect(`${req.method} ${url.pathname}`).toBe(
-      `${next.method} /v1${next.path}`,
-    );
-    expect(Object.fromEntries(url.searchParams)).toEqual(next.query ?? {});
-    expect(req.headers.get("authorization")).toBe(`Bearer ${API_TOKEN}`);
-    const text = await req.text();
-    if (next.body === undefined) expect(text).toBe("");
-    else {
-      expect(req.headers.get("content-type")).toBe("application/json");
-      expect(JSON.parse(text)).toEqual(next.body);
-    }
-    const status = next.status ?? 200;
-    return new Response(
-      next.reply === undefined ? null : JSON.stringify(next.reply),
-      { status, headers: { "content-type": "application/json" } },
-    );
   };
   const ctx: AdapterContext = {
     credentials: { token: API_TOKEN },
@@ -183,7 +210,7 @@ describe("classify", () => {
     [429, "rate_limit_exceeded", "rateLimited"],
     [404, "not_found", "notFound"],
     [422, "invalid_input", "validation"],
-    [422, "must_be_unassigned", "validation"],
+    [422, "must_be_unassigned", "busy"],
     [503, "unavailable", "transient"],
     [0, undefined, "transient"],
     [422, "constructor", "validation"],
@@ -213,6 +240,40 @@ describe("credentials", () => {
     const { ctx } = stub([]);
     const e = await thrown(servers.get(ctx, "../ssh_keys"));
     expect((e as FleetError).data.code).toBe("VALIDATION");
+  });
+
+  test("an id past 2^53-1 is refused before any request; 2^53-1 is sent", async () => {
+    const { ctx, left } = stub([
+      {
+        method: "GET",
+        path: "/servers/9007199254740991",
+        status: 404,
+        reply: errorBody("not_found", "not found"),
+      },
+    ]);
+    const e = await thrown(servers.get(ctx, "9007199254740992"));
+    expect((e as FleetError).data.code).toBe("VALIDATION");
+    expect(await servers.get(ctx, "9007199254740991")).toBeNull();
+    expect(left()).toBe(0);
+  });
+
+  test("a 2xx reply that is not JSON leaves the outcome unknown (status 0)", async () => {
+    const { ctx, left } = stub([
+      {
+        method: "POST",
+        path: "/servers",
+        body: expect.anything(),
+        status: 201,
+        rawReply: "<html>gateway hiccup</html>",
+      },
+    ]);
+    const e = (await thrown(
+      servers.create(ctx, serverInput()),
+    )) as ProviderCallError;
+    expect(left()).toBe(0);
+    expect(e).toBeInstanceOf(ProviderCallError);
+    expect(e.status).toBe(0);
+    expect(hz.classify(e)).toBe("transient");
   });
 });
 
@@ -723,7 +784,54 @@ describe("reserved IPs (Primary IPs)", () => {
     expect(left()).toBe(0);
   });
 
-  test("delete leaves an IP on a running server assigned, and the provider's refusal stands", async () => {
+  test("delete while the server is still deleting: must_be_unassigned is busy (retried)", async () => {
+    const deleting = fx("getServer");
+    deleting.server.status = "deleting";
+    const { ctx, left } = stub([
+      { method: "GET", path: "/primary_ips/42", reply: fx("getPrimaryIp") },
+      { method: "GET", path: "/servers/17", reply: deleting },
+      {
+        method: "DELETE",
+        path: "/primary_ips/42",
+        status: 422,
+        reply: errorBody(
+          "must_be_unassigned",
+          "Error when IP is still assigned to a Resource",
+        ),
+      },
+    ]);
+    const e = (await thrown(ips.delete(ctx, "42"))) as ProviderCallError;
+    expect(left()).toBe(0);
+    expect(e.code).toBe("must_be_unassigned");
+    expect(hz.classify(e)).toBe("busy");
+  });
+
+  test("delete right after its own unassign: must_be_unassigned is busy (retried)", async () => {
+    const { ctx, left } = stub([
+      { method: "GET", path: "/primary_ips/42", reply: fx("getPrimaryIp") },
+      { method: "GET", path: "/servers/17", reply: fx("getServer.off") },
+      {
+        method: "POST",
+        path: "/primary_ips/42/actions/unassign",
+        status: 201,
+        reply: fx("unassignPrimaryIp"),
+      },
+      {
+        method: "DELETE",
+        path: "/primary_ips/42",
+        status: 422,
+        reply: errorBody(
+          "must_be_unassigned",
+          "Error when IP is still assigned to a Resource",
+        ),
+      },
+    ]);
+    const e = (await thrown(ips.delete(ctx, "42"))) as ProviderCallError;
+    expect(left()).toBe(0);
+    expect(hz.classify(e)).toBe("busy");
+  });
+
+  test("delete leaves an IP on a running server assigned; the refusal is busy, so it ends deleteStuck, not failed", async () => {
     const { ctx, left } = stub([
       { method: "GET", path: "/primary_ips/42", reply: fx("getPrimaryIp") },
       { method: "GET", path: "/servers/17", reply: fx("getServer") },
@@ -739,7 +847,7 @@ describe("reserved IPs (Primary IPs)", () => {
     ]);
     const e = (await thrown(ips.delete(ctx, "42"))) as ProviderCallError;
     expect(left()).toBe(0);
-    expect(hz.classify(e)).toBe("validation");
+    expect(hz.classify(e)).toBe("busy");
   });
 
   test("deleteOwned refuses FOREIGN for another fleet's IP and sends no DELETE", async () => {
@@ -777,13 +885,13 @@ describe("reserved IPs (Primary IPs)", () => {
 // ---------------------------------------------------------------------------
 
 describe("firewalls", () => {
-  test("create maps the rules and carries the carrier in labels", async () => {
+  test("create maps the rules and carries the carrier in labels and name", async () => {
     const { ctx, left } = stub([
       {
         method: "POST",
         path: "/firewalls",
         body: {
-          name: "web",
+          name: `web-cf-${FLEET}-${TOKEN}`,
           labels: CARRIER,
           rules: [
             {
@@ -831,11 +939,37 @@ describe("firewalls", () => {
     expect(left()).toBe(0);
     expect(fw).toEqual({
       providerId: "42",
-      name: "web",
+      name: `web-cf-${FLEET}-${TOKEN}`,
       carrier: { fleetId: FLEET, token: TOKEN },
       labels: CARRIER,
       createdAt: Date.parse("2016-01-30T23:55:00Z"),
     });
+  });
+
+  test("a 409 uniqueness_error on create returns the firewall found by token", async () => {
+    const { ctx, left } = stub([
+      {
+        method: "POST",
+        path: "/firewalls",
+        body: expect.anything(),
+        status: 409,
+        reply: errorBody("uniqueness_error", "name is already used"),
+      },
+      {
+        method: "GET",
+        path: "/firewalls",
+        query: BY_TOKEN,
+        reply: fx("listFirewalls.byToken"),
+      },
+    ]);
+    const fw = await firewalls.create(ctx, {
+      name: "web",
+      inbound: [],
+      fleetId: FLEET,
+      token: TOKEN,
+    });
+    expect(left()).toBe(0);
+    expect(fw.providerId).toBe("42");
   });
 
   test("an icmp rule with ports is refused before any request", async () => {
@@ -940,13 +1074,13 @@ describe("firewalls", () => {
 // ---------------------------------------------------------------------------
 
 describe("SSH keys", () => {
-  test("create carries the carrier in labels", async () => {
+  test("create carries the carrier in labels and name", async () => {
     const { ctx, left } = stub([
       {
         method: "POST",
         path: "/ssh_keys",
         body: {
-          name: "deploy",
+          name: `deploy-cf-${FLEET}-${TOKEN}`,
           public_key: "ssh-rsa AAAjjk76kgf...Xt",
           labels: CARRIER,
         },
@@ -963,7 +1097,7 @@ describe("SSH keys", () => {
     expect(left()).toBe(0);
     expect(key).toEqual({
       providerId: "42",
-      name: "deploy",
+      name: `deploy-cf-${FLEET}-${TOKEN}`,
       fingerprint: "b7:2f:30:a0:2f:6c:58:6c:21:04:58:61:ba:06:3b:2f",
       carrier: { fleetId: FLEET, token: TOKEN },
       labels: CARRIER,
@@ -971,22 +1105,44 @@ describe("SSH keys", () => {
     });
   });
 
-  test("a duplicate fingerprint carrying no token of ours is thrown", async () => {
-    const { ctx, left } = stub([
-      {
-        method: "POST",
-        path: "/ssh_keys",
-        body: expect.anything(),
-        status: 409,
-        // The reference's documented uniqueness_error example.
-        reply: {
-          error: {
-            code: "uniqueness_error",
-            message: "SSH key with the same fingerprint already exists",
-            details: { fields: [{ name: "public_key" }] },
-          },
-        },
+  const duplicateKey = {
+    method: "POST",
+    path: "/ssh_keys",
+    body: expect.anything(),
+    status: 409,
+    // The reference's documented uniqueness_error example.
+    reply: {
+      error: {
+        code: "uniqueness_error",
+        message: "SSH key with the same fingerprint already exists",
+        details: { fields: [{ name: "public_key" }] },
       },
+    },
+  } satisfies Expected;
+  const keyInput = {
+    name: "deploy",
+    publicKey: "ssh-rsa AAAjjk76kgf...Xt",
+    fleetId: FLEET,
+    token: TOKEN,
+  };
+
+  test("a 409 answered by our token returns the key (a retried create)", async () => {
+    const { ctx, left } = stub([
+      duplicateKey,
+      {
+        method: "GET",
+        path: "/ssh_keys",
+        query: BY_TOKEN,
+        reply: fx("listSshKeys.byToken"),
+      },
+    ]);
+    expect((await keys.create(ctx, keyInput)).providerId).toBe("42");
+    expect(left()).toBe(0);
+  });
+
+  test("a public key already in the project under no token of ours is VALIDATION, naming no ids or tokens", async () => {
+    const { ctx, left } = stub([
+      duplicateKey,
       {
         method: "GET",
         path: "/ssh_keys",
@@ -994,16 +1150,15 @@ describe("SSH keys", () => {
         reply: { ...fx("listSshKeys.byToken"), ssh_keys: [] },
       },
     ]);
-    const e = await thrown(
-      keys.create(ctx, {
-        name: "deploy",
-        publicKey: "ssh-rsa AAAjjk76kgf...Xt",
-        fleetId: FLEET,
-        token: TOKEN,
-      }),
-    );
+    const e = (await thrown(keys.create(ctx, keyInput))) as FleetError;
     expect(left()).toBe(0);
-    expect((e as ProviderCallError).code).toBe("uniqueness_error");
+    expect(e).toBeInstanceOf(FleetError);
+    expect(e.data.code).toBe("VALIDATION");
+    expect(e.message).toMatch(/already exists in this project/);
+    expect(e.message).toMatch(/another fleet/);
+    for (const secret of [TOKEN, FLEET, API_TOKEN, "42", "AAAjjk76kgf"]) {
+      expect(e.message).not.toContain(secret);
+    }
   });
 
   test("findByToken, get, and FOREIGN", async () => {
@@ -1186,7 +1341,7 @@ describe("catalog", () => {
     { method: "GET", path: "/pricing", reply: fx("getPricing") },
   ];
 
-  test("types: gross prices per location, raw stock, the account's currency", async () => {
+  test("types: net prices per location, raw stock, the account's currency", async () => {
     const { ctx, left } = stub(typeRequests(fx("listServerTypes")));
     const types = await hz.catalog.types(ctx, {});
     expect(left()).toBe(0);
@@ -1202,14 +1357,14 @@ describe("catalog", () => {
           {
             code: "fsn1",
             available: true,
-            hourly: "1.1900",
-            monthly: "1.1900",
+            hourly: "1.0000",
+            monthly: "1.0000",
           },
           {
             code: "nbg1",
             available: false,
-            hourly: "1.1900",
-            monthly: "1.1900",
+            hourly: "1.0000",
+            monthly: "1.0000",
           },
         ],
         currency: "EUR",
@@ -1226,8 +1381,8 @@ describe("catalog", () => {
           {
             code: "fsn1",
             available: false,
-            hourly: "1.1900",
-            monthly: "1.1900",
+            hourly: "1.0000",
+            monthly: "1.0000",
           },
         ],
         currency: "EUR",
@@ -1283,6 +1438,32 @@ describe("catalog", () => {
     expect(cpx?.locations[1]).toEqual({ code: "nbg1", available: false });
   });
 
+  test("types: pricesComplete is judged on the locations asked for", async () => {
+    const list = fx("listServerTypes");
+    list.server_types[0].prices = list.server_types[0].prices.slice(0, 1);
+    const { ctx } = stub(typeRequests(list));
+    const [cpx] = await hz.catalog.types(ctx, { locations: ["fsn1"] });
+    expect(cpx?.locations.map((l) => l.code)).toEqual(["fsn1"]);
+    expect(cpx?.pricesComplete).toBe(true);
+  });
+
+  test("the gross prices and per-location deprecation are kept for the controller's later fields", () => {
+    const [cpx] = fx("listServerTypes").server_types;
+    expect(locationExtras(cpx, "fsn1")).toEqual({
+      hourlyGross: "1.1900",
+      monthlyGross: "1.1900",
+    });
+    expect(locationExtras(cpx, "nbg1")).toEqual({
+      hourlyGross: "1.1900",
+      monthlyGross: "1.1900",
+      deprecation: {
+        announced: Date.parse("2018-02-28T00:00:00Z"),
+        unavailableAfter: Date.parse("2018-05-31T00:00:00Z"),
+      },
+    });
+    expect(locationExtras(cpx, "hel1")).toEqual({});
+  });
+
   test("types: a pricing reply with no currency is refused, not priced in nothing", async () => {
     const pricing = fx("getPricing");
     delete pricing.pricing.currency;
@@ -1292,6 +1473,7 @@ describe("catalog", () => {
     ]);
     const e = (await thrown(hz.catalog.types(ctx, {}))) as ProviderCallError;
     expect(e).toBeInstanceOf(ProviderCallError);
+    expect(e.message).toBe("the pricing reply held no currency");
     expect(hz.classify(e)).toBe("transient");
   });
 

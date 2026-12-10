@@ -54,22 +54,55 @@ function deprecationOf(v: unknown): Deprecation | undefined {
     : { announced, unavailableAfter };
 }
 
-/** A price's gross amount (what is billed), as Hetzner's decimal string. */
-function gross(v: unknown): string | undefined {
-  return isObject(v) ? str(v.gross) : undefined;
+/** A price's net (pre-tax) or gross amount, as Hetzner's decimal string. */
+function amount(v: unknown, which: "net" | "gross"): string | undefined {
+  return isObject(v) ? str(v[which]) : undefined;
+}
+
+const priceAt = (raw: Json, code: string) =>
+  (Array.isArray(raw.prices) ? raw.prices.filter(isObject) : []).find(
+    (p) => p.location === code,
+  );
+
+/**
+ * What a server type carries per location beyond `CatalogType`'s shape
+ * today: the gross (VAT-inclusive, billed) prices and the location's own
+ * deprecation, raw. Kept here so the controller's planned `gross?` and
+ * per-location `deprecation?` fields are a one-line wiring.
+ */
+export function locationExtras(
+  raw: Json,
+  code: string,
+): {
+  hourlyGross?: string;
+  monthlyGross?: string;
+  deprecation?: Deprecation;
+} {
+  const price = priceAt(raw, code);
+  const listed = Array.isArray(raw.locations)
+    ? raw.locations.filter(isObject).find((l) => l.name === code)
+    : undefined;
+  const hourlyGross = amount(price?.price_hourly, "gross");
+  const monthlyGross = amount(price?.price_monthly, "gross");
+  const deprecation = deprecationOf(listed?.deprecation);
+  return {
+    ...(hourlyGross === undefined ? {} : { hourlyGross }),
+    ...(monthlyGross === undefined ? {} : { monthlyGross }),
+    ...(deprecation === undefined ? {} : { deprecation }),
+  };
 }
 
 /**
  * One server type. Per location: `available` as Hetzner reports it ("only
  * an indicator"), except past that location's `unavailable_after`, where
  * Hetzner refuses new servers of the type whatever it says (Plutarc's
- * reading); prices are gross. The type is deprecated when every location
- * it is listed in is, with the latest dates (it is gone everywhere by
- * then); the top-level `deprecation`, which the reference marks
- * deprecated, is the fallback.
+ * reading); prices are net (pre-tax, like every other provider's list
+ * price; gross varies with the project owner's tax status). The type is
+ * deprecated when every location it is listed in is, with the latest
+ * dates (it is gone everywhere by then); the top-level `deprecation`,
+ * which the reference marks deprecated, is the fallback.
  */
 function mapType(raw: Json, currency: string, now: number): CatalogType {
-  const prices = Array.isArray(raw.prices) ? raw.prices.filter(isObject) : [];
   const listed = Array.isArray(raw.locations)
     ? raw.locations.filter(isObject)
     : [];
@@ -79,9 +112,9 @@ function mapType(raw: Json, currency: string, now: number): CatalogType {
     const dep = deprecationOf(loc.deprecation);
     deprecations.push(dep);
     const retired = dep !== undefined && dep.unavailableAfter <= now;
-    const price = prices.find((p) => p.location === code);
-    const hourly = gross(price?.price_hourly);
-    const monthly = gross(price?.price_monthly);
+    const price = priceAt(raw, code);
+    const hourly = amount(price?.price_hourly, "net");
+    const monthly = amount(price?.price_monthly, "net");
     return {
       code,
       available: loc.available === true && !retired,
@@ -114,17 +147,19 @@ function mapType(raw: Json, currency: string, now: number): CatalogType {
     ...(deprecation === undefined ? {} : { deprecation }),
     locations,
     currency,
-    pricesComplete: locations.every(
-      (l) => l.hourly !== undefined && l.monthly !== undefined,
-    ),
+    pricesComplete: complete(locations),
   };
 }
 
+const complete = (locations: CatalogType["locations"]) =>
+  locations.every((l) => l.hourly !== undefined && l.monthly !== undefined);
+
+/** The type in the asked-for locations only; completeness judged on those. */
 function narrow(t: CatalogType, filter: CatalogFilter): CatalogType {
   const only = filter.locations;
-  return only === undefined
-    ? t
-    : { ...t, locations: t.locations.filter((l) => only.includes(l.code)) };
+  if (only === undefined) return t;
+  const locations = t.locations.filter((l) => only.includes(l.code));
+  return { ...t, locations, pricesComplete: complete(locations) };
 }
 
 /**

@@ -1,7 +1,7 @@
 {
   "firewall": {
     "id": 42,
-    "name": "web",
+    "name": "web-cf-otherfleet-zyxwvutsrqponmlk",
     "labels": {
       "convex-fleet/fleet": "otherfleet",
       "convex-fleet/token": "zyxwvutsrqponmlk"

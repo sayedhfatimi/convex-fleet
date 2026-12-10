@@ -2,7 +2,7 @@
   "firewalls": [
     {
       "id": 42,
-      "name": "web",
+      "name": "web-cf-testfleet-abcdefghijklmnop",
       "labels": {
         "convex-fleet/fleet": "testfleet",
         "convex-fleet/token": "abcdefghijklmnop"
