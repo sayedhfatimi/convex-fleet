@@ -84,17 +84,22 @@ const options = {
 
 export const fleet = new Fleet(components.fleet, options);
 
-/** The same fleet, sweeping in dry-run: every delete is recorded as `wouldDelete`. */
-export const dryFleet = new Fleet(components.fleet, {
-  ...options,
-  sweep: { dryRun: true, grace: "1m" },
-});
-
-/** The live sweep for Step 5, with a short grace so a planted orphan qualifies. */
-export const sweepFleet = new Fleet(components.fleet, {
-  ...options,
-  sweep: { grace: "1m" },
-});
+/**
+ * A sweep of ONE account (a sweep visits every declared account, and the
+ * runs go one provider at a time; Vultr and Linode are shared with another
+ * app's production resources). Dry-run unless `live`: every delete is then
+ * recorded as `wouldDelete`. A short grace lets Step 5's planted orphan
+ * qualify.
+ */
+function sweeper(account: string, live: boolean): Fleet {
+  const accounts = options.accounts.filter((a) => a.id === account);
+  if (accounts.length !== 1) throw new Error(`unknown account "${account}"`);
+  return new Fleet(components.fleet, {
+    ...options,
+    accounts,
+    sweep: { dryRun: !live, grace: "1m" },
+  });
+}
 
 /** Each account's credentials, from the deployment's environment. */
 export const credentials = internalQuery({
@@ -169,12 +174,12 @@ export const syncCatalog = internalMutation({
   },
 });
 
-/** On demand: a sweep, dry-run unless `live`. */
+/** On demand: one account's sweep, dry-run unless `live`. */
 export const sweep = internalMutation({
-  args: { live: v.optional(v.boolean()) },
+  args: { account: v.string(), live: v.optional(v.boolean()) },
   returns: v.array(v.string()),
-  handler: async (ctx, { live }): Promise<string[]> => {
-    return await (live === true ? sweepFleet : dryFleet).sweep(ctx);
+  handler: async (ctx, { account, live }): Promise<string[]> => {
+    return await sweeper(account, live === true).sweep(ctx);
   },
 });
 
