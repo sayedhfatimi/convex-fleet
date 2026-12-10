@@ -149,4 +149,14 @@ describe("documentation samples", () => {
     }
     expect(offenders).toEqual([]);
   });
+
+  test("a README that wires onEvent also shows the handler and its { event } wrapper", () => {
+    const readme = tsBlocks(docs["../../README.md"] ?? "");
+    const wires = readme.some((b) => /^\s*onEvent: /m.test(b.body));
+    const shows = readme.some(
+      (b) => b.body.includes("args: onEventArgs") && /\{ event \}/.test(b.body),
+    );
+    expect(wires).toBe(true);
+    expect(shows).toBe(true);
+  });
 });

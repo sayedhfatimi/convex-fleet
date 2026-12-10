@@ -34,8 +34,8 @@ The component runs in Convex's default runtime: every adapter calls its provider
 
 The component came out of an audit of the compute code of two production apps that create servers per customer and per job, on Hetzner, AWS, Vultr and Linode. Their bugs fell into two classes, and neither Terraform nor the provider SDKs addresses either:
 
-- **Provider quirks, fixed once per app.** When Hetzner retired its datacenter availability endpoint, both apps had to ship the same fix on the same day. The per-provider rule for when a reserved IP can be attached was a recurring bug, AWS images went stale, and Vultr's capacity errors reached customers as raw text. In this component each quirk lives in one adapter, and a fix reaches every app with a package bump.
-- **Resources nobody tracks.** Probe servers leaked, about $96 of them, because a delete answered `409` right after create and the cleanup logged the error and gave up. The reapers read one page of a provider's listing (50 servers on Hetzner, 500 on Vultr with no cursor) and never saw the rest. An ambiguous create left a server no row knew of. Elastic IPs and Linode addresses were never reaped, a failed deployment's server billed until it was replaced, and an address reaper had to run in prod only, because it couldn't tell dev's resources from prod's. Here every resource has a row before the call that makes it, carries its deployment's fleet id, and is swept against the register, page by page, every day.
+- **Provider quirks, fixed once per app.** When Hetzner retired its datacenter availability endpoint, both apps had to ship the same fix on the same day. The per-provider rule for when a reserved IP can be attached was a recurring bug, and Vultr's capacity errors reached customers as raw text. In this component each quirk lives in one adapter, and a fix reaches every app with a package bump.
+- **Resources nobody tracks.** Probe servers leaked, about $96 of them, because a delete answered `409` right after create and the cleanup logged the error and gave up. The reserved-IP reaper read one page of each provider's listing (50 addresses on Hetzner, 500 on Vultr with no cursor) and never saw the rest. An ambiguous create left a server no row knew of. Elastic IPs and Linode addresses were never reaped, a failed deployment's server billed until it was replaced, and an address reaper had to run in prod only, because it couldn't tell dev's resources from prod's. Here every resource has a row before the call that makes it, carries its deployment's fleet id, and is swept against the register, page by page, every day.
 
 Terraform and Pulumi manage a fixed set of infrastructure applied from a pipeline, with state in a file outside your database. These apps create and delete servers at runtime, from a mutation, per customer, and need to read them reactively next to the customer's own rows: a plan-and-apply step can't sit in that path. The provider SDKs give you calls, not a register: nothing writes a row before the call, finds a server after a lost reply, or sweeps what leaks, and each SDK has its own shapes and errors. They also need Node, and a Convex component can't contain `"use node"` files.
 
@@ -222,7 +222,38 @@ export const launch = internalMutation({
 });
 ```
 
-The boot script, the `onEvent` hook and the cron wrappers are in [Get started](https://convex-fleet.dev/get-started/).
+Every event reaches your `onEvent` mutation wrapped as `{ event }`, since Convex refuses a union as a function's top-level arguments. A region create's later attempts carry `attemptOf`, the id `createServer` returned, which is the id your app holds; a `failed` status is final only without `failingOver`:
+
+```ts
+/** The id the app holds for an event's server: a failover's later attempts carry the first one's. */
+function heldId(event: FleetEvent): string | undefined {
+  if ("attemptOf" in event && event.attemptOf !== undefined) {
+    return event.attemptOf;
+  }
+  return "id" in event ? event.id : undefined;
+}
+```
+
+```ts
+/**
+ * Every event the fleet raises arrives here, wrapped as `{ event }`, through
+ * the component's callbacks pool. This one keeps them for the app's pages.
+ */
+export const onEvent = internalMutation({
+  args: onEventArgs,
+  returns: v.null(),
+  handler: async (ctx, { event }): Promise<null> => {
+    await ctx.db.insert("fleetEvents", {
+      event,
+      server: heldId(event),
+      at: Date.now(),
+    });
+    return null;
+  },
+});
+```
+
+The boot script, the `fleetEvents` table and the cron wrappers are in [Get started](https://convex-fleet.dev/get-started/).
 
 ## Documentation
 

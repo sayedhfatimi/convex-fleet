@@ -234,7 +234,7 @@ Deletes a resource, once its provider resource shows this deployment's fleet id.
 
 - The row moves to `deleting`, and the provider call reads the resource and checks its fleet id before it deletes. A resource carrying another fleet's id, or none it can prove, is never deleted: `deleteRefused`, and the row goes back to its previous status.
 - A `requested` or `failed` row becomes `deleted` at once. A `creating` or `unknown` row is deleted as soon as its create lands.
-- A delete the provider refuses for the moment is retried with backoff, eight times, then raises `deleteStuck`, and `tick` tries again every 15 minutes.
+- A delete the provider refuses for the moment is retried with backoff, up to eight attempts in all, then raises `deleteStuck`, and `tick` tries again every 15 minutes.
 - A server's reserved IP is never deleted with it. The component never deletes a firewall or key it made: delete their rows with this.
 - Where the kind carries no fleet id, the row's stored fleet id must equal the deployment's.
 

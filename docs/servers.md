@@ -142,7 +142,7 @@ Adopted rows are protected from the start ([Adoption](adoption.md)).
 
 - A row still `requested`, or `failed`, becomes `deleted` at once: nothing was made.
 - A row `creating` or `unknown` is deleted as soon as its create lands.
-- A delete the provider refuses for the moment (a locked or busy server, a rate limit) is retried with backoff, eight times. After that the row stays `deleting`, a `deleteStuck` event is raised, and `tick` tries again every 15 minutes until it lands.
+- A delete the provider refuses for the moment (a locked or busy server, a rate limit) is retried with backoff, up to eight attempts in all. After that the row stays `deleting`, a `deleteStuck` event is raised, and `tick` tries again every 15 minutes until it lands.
 - A delete of a server never deletes its reserved IP: see [Reserved IPs](reserved-ips.md#keeping-an-address).
 
 ```ts

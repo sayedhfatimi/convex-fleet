@@ -28,6 +28,7 @@ Each adapter's live test runs against a real, throwaway account of its provider:
 - That price strings keep one precision, so change events don't fire on a reformatted price.
 - That user data runs only for servers from system images, which no capability expresses yet.
 - That a firewall still applied elsewhere answers its delete with `422 resource_in_use`.
+- That a server's `ipv6` is the /64 network Hetzner reports (`2001:db8::/64`), not a single address.
 
 ### AWS
 

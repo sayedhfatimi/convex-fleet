@@ -83,12 +83,12 @@ function resolveLink(from: string, target: string): string {
   return parts.join("/");
 }
 
-/** The lines after `**Parameters:**` that are its bullets, nested ones included. */
+/** The lines after `**Parameters:**` or `**Fields:**` that are its bullets, nested ones included. */
 function parameterBullets(markdown: string): string[] {
   const bullets: string[] = [];
   const lines = prose(markdown).split("\n");
   lines.forEach((line, i) => {
-    if (!line.startsWith("**Parameters:**")) return;
+    if (!/^\*\*(?:Parameters|Fields):\*\*/.test(line)) return;
     for (const next of lines.slice(i + 1)) {
       if (/^\s*- /.test(next)) bullets.push(next.trim());
       else if (next.trim() !== "") break;

@@ -43,6 +43,9 @@ import schema from "./schema";
 
 const modules = import.meta.glob(["./**/*.*s", "!./**/*.test.ts"]);
 
+// `fleet.ts` reads FLEET_ID and CONVEX_SITE_URL when it loads. convex-test
+// loads the app's modules on the first function call, after this runs; a
+// test file that imports `./fleet` itself must set them in `vi.hoisted`.
 beforeEach(() => {
   vi.useFakeTimers();
   vi.stubEnv("FLEET_ID", "test");

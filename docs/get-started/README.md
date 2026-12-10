@@ -141,10 +141,10 @@ export const credentials = internalQuery({
 Set the variables on the deployment, a different `FLEET_ID` on each (`dev` and `prod`, say):
 
 ```sh
-npx convex env set FLEET_ID dev
-npx convex env set HETZNER_TOKEN <a Hetzner project API token>
-npx convex env set AWS_ACCESS_KEY_ID <key id>
-npx convex env set AWS_SECRET_ACCESS_KEY <secret>
+bunx convex env set FLEET_ID dev
+bunx convex env set HETZNER_TOKEN <a Hetzner project API token>
+bunx convex env set AWS_ACCESS_KEY_ID <key id>
+bunx convex env set AWS_SECRET_ACCESS_KEY <secret>
 ```
 
 What each provider's token or key needs is on [Accounts and credentials](../accounts-and-credentials.md#what-each-account-needs).
@@ -341,9 +341,9 @@ export const launch = internalMutation({
 Run it from the dashboard or the CLI, then read the row:
 
 ```sh
-npx convex run fleet:syncCatalog
-npx convex run fleet:launch '{"name": "web-1", "role": "web"}'
-npx convex run fleet:server '{"id": "<the id it returned>"}'
+bunx convex run fleet:syncCatalog
+bunx convex run fleet:launch '{"name": "web-1", "role": "web"}'
+bunx convex run fleet:server '{"id": "<the id it returned>"}'
 ```
 
 The row moves from `requested` to `creating` and `created` once the provider has made the server, then to `booted` when the server calls its booted URL. Sync the catalog first, as above, so the row records the provider's price at creation (see [Catalog and prices](../catalog-and-prices.md)).
