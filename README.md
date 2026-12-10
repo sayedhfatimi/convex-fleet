@@ -20,13 +20,13 @@ A [Convex](https://convex.dev) component that creates, tracks and deletes cloud 
 - **A register of every resource.** Every create writes its row before the provider call, so nothing bills without a row, and a create whose reply was lost is found again by its token wherever the provider can carry one, never retried blindly.
 - **A sweep that deletes only what is provably yours.** Every resource its provider can label carries the deployment's fleet id. The daily sweep deletes this deployment's orphans and expired resources, and only reports everything else: other deployments' resources, unlabelled ones, missing ones. Dev's sweep can't touch prod's servers, even in one provider account.
 - **One interface over five providers**, with each provider's quirks inside its adapter: how a reserved IP binds, how a boot script is encoded, which errors mean capacity. Asking a provider for what it can't do throws, naming the capability.
-- **Declared regions with failover.** A region is an ordered list of candidates, and a create moves to the next only on a capacity or quota refusal, for now on Hetzner and AWS only. Each attempt is its own row, and every event says which id your app holds.
+- **Declared regions with failover.** A region is an ordered list of candidates, and a create moves to the next only on a capacity or quota refusal: both on Hetzner and AWS, capacity only on Vultr, Linode and DigitalOcean. Each attempt is its own row, and every event says which id your app holds.
 - **Firewalls and SSH keys declared once**, in code, made in each account the first time a server there needs them, and kept to their declared rules.
 - **A live catalog** of locations, server types, net prices, stock and limits, read reactively, with events when a price, a deprecation or an offer changes.
 - **A booted signal**: a single-use token each server POSTs once its boot script has run (in the body, never the URL), and an event when one never does.
 - **Adoption, usage and protection**: bring existing servers in without replacing them, count resource-hours and cost by tenant, and keep any row out of every delete.
 
-Status: experimental. Nothing has been verified against a real provider yet: every adapter follows its provider's published API reference, and is marked experimental until it passes its live test against a real account. [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) lists what each test must prove.
+Status: experimental. Every adapter ran its live test against a real account on 2026-12-10, and each stays experimental until every capability it declares has passed. [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) lists what each test proved and what it didn't.
 
 The component runs in Convex's default runtime: every adapter calls its provider's HTTP API with `fetch`, with no SDK and no Node actions, and AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 

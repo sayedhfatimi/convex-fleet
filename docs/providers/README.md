@@ -12,7 +12,7 @@ This page lists the five providers the component ships adapters for, each one's 
 | `linode`       | Linode (Akamai) | experimental | a personal access token           |
 | `digitalocean` | DigitalOcean    | experimental | a personal access token           |
 
-Every adapter is **experimental** until it passes its live test against a real account. None has run yet; [Verified live](../verified-live.md) lists what each test must prove. An experimental adapter follows its provider's published API reference, and its suite runs against recorded replies built from it.
+Every adapter is **experimental** until every capability it declares has passed its live test against a real account. Each adapter's live test ran on 2026-12-10, and [Verified live](../verified-live.md) lists what each one proved and what it didn't yet. An experimental adapter follows its provider's published API reference and what its live test recorded, and its suite runs against recorded replies.
 
 Every adapter calls its provider's HTTP API with `fetch` in Convex's default runtime: no provider SDK and no Node actions. AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 
@@ -44,7 +44,7 @@ The values are the adapters' own declarations, and [`capabilities`](../reference
 | `carriers.firewall`        | `labels`   | `tags`       | `description` | `tags`               | `name`               |
 | `carriers.sshKey`          | `labels`   | `tags`       | `name`        | `none`               | `name`               |
 | `carriers.image`           | `labels`   | `tags`       | `description` | `tags`               | `name`               |
-| `failover.capacity`        | yes        | yes          | no            | no                   | no                   |
+| `failover.capacity`        | yes        | yes          | yes           | yes                  | yes                  |
 | `failover.quota`           | yes        | yes          | no            | no                   | no                   |
 
 What each row means:
@@ -61,8 +61,10 @@ What each row means:
 
 ## Notes by provider
 
+- **Every provider with reserved IPs:** a reserved IP freed by a delete can take up to about 30 s to rebind (Vultr was seen holding one for up to about two minutes). Where the IP attaches once the server is ready (AWS, Vultr, DigitalOcean), convex-fleet retries the attach; where it is bound in the create (Hetzner, Linode), a create sent before the IP is free wasn't tried live.
+
 - **Hetzner:** names and key fingerprints are unique per project, so use one project per fleet, or a distinct key per fleet. A firewall still applied to a server the fleet doesn't own can't be deleted (`resource_in_use`). User data runs only for servers from system images. A firewall can't deny all outbound traffic (`outbound: []` is `CAPABILITY`). Stock is "only an indicator", and there is no limits API.
 - **AWS:** firewalls and keys are made per region, and an instance takes one key pair. Images are regional and copied as new images. Prices come from the Price List API, best effort, and there is no stock signal. Declare the account's `catalog.types`, or name it in a region, or its catalog lists no types.
-- **Vultr:** a server takes one firewall group, and groups take no outbound rules (a declared `outbound`, even `[]`, is `CAPABILITY`). Reserved IPs attach once the instance is active. Don't turn on Vultr's API IP allowlist ([Security](../security.md#provider-ip-allowlists)). Capacity and quota refusals don't fail over until the live test records them.
-- **Linode:** a server takes one firewall, keys go inline, and boot scripts work only in regions with the `Metadata` capability. Reserved IPs carry no fleet id until their tags are proven live. Capacity and quota refusals don't fail over until the live test records them.
-- **DigitalOcean:** firewalls apply by tag; images are regional and a copy is a transfer that keeps the image's id. Reserved IPs have nowhere to carry the fleet id, so the sweep only reports them. Boot scripts work only in regions with the `metadata` feature. An account takes a public key once, so dev and prod sharing an account can't both register the same key (`VALIDATION`; see [Firewalls and SSH keys](../firewalls-and-keys.md#provider-limits)). Capacity and quota refusals don't fail over until the live test records them.
+- **Vultr:** a server takes one firewall group, and groups take no outbound rules (a declared `outbound`, even `[]`, is `CAPABILITY`). Reserved IPs attach once the instance is active. Don't turn on Vultr's API IP allowlist ([Security](../security.md#provider-ip-allowlists)). A plan the region doesn't offer is a capacity refusal and fails over (recorded live); quota refusals don't fail over until one is recorded. Ubuntu 24.04 needs a plan with at least 1 GB of memory (`vc2-1c-0.5gb` is refused for it): the catalog can't know an image's minimum, so the create is refused by Vultr.
+- **Linode:** a server takes one firewall, keys go inline, and boot scripts work only in regions with the `Metadata` capability. Reserved IPs carry no fleet id until their tags are proven live. A region restricted for new resources is a capacity refusal and fails over (recorded live); quota refusals don't fail over until one is recorded. A shutdown or boot sent while another action runs (just after a reboot, say) is answered "Linode busy." for about 50 s and is retried. Tags are account-level objects on Linode: a token without the account scope can't delete a deleted resource's empty `convex-fleet-` tags, so give the token that scope, or have an operator remove empty `convex-fleet-` tags now and then.
+- **DigitalOcean:** firewalls apply by tag; images are regional and a copy is a transfer that keeps the image's id. Reserved IPs have nowhere to carry the fleet id, so the sweep only reports them. Boot scripts work only in regions with the `metadata` feature. An account takes a public key once, so dev and prod sharing an account can't both register the same key (`VALIDATION`; see [Firewalls and SSH keys](../firewalls-and-keys.md#provider-limits)). A size the region doesn't offer is a capacity refusal and fails over (recorded live); the droplet-limit (quota) refusal doesn't fail over until one is recorded. A deleted droplet's, image's or firewall's own tags are removed once nothing carries them.

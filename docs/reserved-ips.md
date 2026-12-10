@@ -57,7 +57,7 @@ export const sleep = internalMutation({
 });
 ```
 
-Binding it to a new server is a create naming it. The pin keeps the new server in the IP's place, and a new server pays the provider's current price, which its row records:
+Binding it to a new server is a create naming it. The pin keeps the new server in the IP's place, and a new server pays the provider's current price, which its row records. A reserved IP freed by a delete can take up to about 30 s to rebind (Vultr was seen holding one for up to about two minutes). Where the IP attaches once the server is ready (AWS, Vultr, DigitalOcean), convex-fleet retries the attach until it is free. Where it is bound in the create (Hetzner, Linode), the live tests saw it free within about 25 s, and a create sent sooner wasn't tried ([Verified live](verified-live.md)):
 
 ```ts
 /**

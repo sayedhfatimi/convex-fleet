@@ -142,7 +142,7 @@ The component calls each provider's HTTP API directly with `fetch`; there is no 
 - **Linode:** a personal access token that can read and write Linodes, IPs, firewalls and images.
 - **DigitalOcean:** a personal access token with read and write.
 
-None of the providers' live tests has run yet: the scopes above follow each provider's documentation, and [Verified live](verified-live.md) lists what the live tests will prove.
+The scopes above follow each provider's documentation; the live tests (2026-12-10, [Verified live](verified-live.md)) ran with them. One gap showed: a Linode token without the account scope can't read or delete tags, so it leaves deleted resources' empty `convex-fleet-` tags behind ([Providers](providers/README.md#notes-by-provider)).
 
 ## Simulated accounts
 
