@@ -69,6 +69,7 @@ stay, with the fleet id and token of the test run.
 
 | File | Source |
 | --- | --- |
+| `aws/associateAddress.alreadyAssociated.xml` | Recorded (eu-central-1): `AssociateAddress` sent within 26 s of the address's instance being terminated; status 400. Redacted: the allocation and association ids are the EC2 reference's example ids, and the request id ends `-example`. |
 | `digitalocean/createDroplet.subnetUnavailable.json` | Field evidence, not byte for byte: the run kept only the classified failure, `notFound: subnet status is not available`, from `POST /v2/droplets` (a first create in fra1 on a new account). The body is DigitalOcean's documented error shape (`id`, `message`) with that `id` and message; the status, 404, follows from the class. |
 | `linode/postShutdownLinodeInstance.busy.json` | Recorded, byte for byte: `POST /v4/linode/instances/{id}/shutdown` sent right after a reboot: status 400, this body byte for byte. Linode kept answering it for about 50 s. |
 

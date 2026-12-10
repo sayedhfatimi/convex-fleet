@@ -1,4 +1,7 @@
-import { ProviderCallError } from "../../shared/classify.js";
+import {
+  isProviderCallError,
+  ProviderCallError,
+} from "../../shared/classify.js";
 import { xmlChild, xmlChildText, xmlItems } from "../../shared/xml.js";
 import type {
   AdapterContext,
@@ -80,6 +83,37 @@ async function addressItem(
   }
 }
 
+/** Instance states whose Elastic IP association is on its way out. */
+const RELEASING = new Set(["shutting-down", "terminated"]);
+
+/**
+ * Whether an `AssociateAddress` refusal is `Resource.AlreadyAssociated`
+ * with the address still held by another instance that is shutting down,
+ * terminated or gone: the old association is released about 25 s after a
+ * terminate (recorded live, Task 19), so the attach is worth retrying.
+ */
+async function stillReleasing(
+  ctx: AdapterContext,
+  region: string,
+  id: string,
+  serverId: string,
+  e: unknown,
+): Promise<boolean> {
+  if (!(isProviderCallError(e) && e.code === "Resource.AlreadyAssociated")) {
+    return false;
+  }
+  const item = await addressItem(ctx, region, id);
+  const holder =
+    item === undefined ? undefined : xmlChildText(item, "instanceId");
+  if (!holder || holder === serverId) return false;
+  const held = await describeInstance(ctx, region, holder);
+  const state =
+    held === undefined
+      ? "terminated"
+      : (xmlChildText(xmlChild(held, "instanceState") ?? "", "name") ?? "");
+  return RELEASING.has(state);
+}
+
 export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
   async create(ctx, i) {
     const region = regionOf(i.location, "reserved IPs");
@@ -151,13 +185,25 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
       }
       await sleep(ATTACH_POLL.delayMs);
     }
-    await ec2(ctx, region, "AssociateAddress", [
-      ["AllocationId", id],
-      ["InstanceId", serverId],
-      // An address attached elsewhere is an error the caller sees, never
-      // silently moved (EC2's default in a VPC).
-      ["AllowReassociation", "false"],
-    ]);
+    try {
+      await ec2(ctx, region, "AssociateAddress", [
+        ["AllocationId", id],
+        ["InstanceId", serverId],
+        // An address attached elsewhere is an error the caller sees, never
+        // silently moved (EC2's default in a VPC).
+        ["AllowReassociation", "false"],
+      ]);
+    } catch (e) {
+      if (await stillReleasing(ctx, region, id, serverId, e)) {
+        throw new ProviderCallError({
+          status: 409,
+          code: "AddressStillReleasing",
+          message:
+            "the Elastic IP is still associated with a terminating instance; the attach is retried",
+        });
+      }
+      throw e;
+    }
   },
 
   async detach(ctx, id, location) {

@@ -59,6 +59,7 @@ import {
   vi,
 } from "vitest";
 import allocateAddress from "../../../test/fixtures/aws/allocateAddress.xml?raw";
+import associateAddressAlready from "../../../test/fixtures/aws/associateAddress.alreadyAssociated.xml?raw";
 import associateAddress from "../../../test/fixtures/aws/associateAddress.xml?raw";
 import authorizeEgress from "../../../test/fixtures/aws/authorizeSecurityGroupEgress.xml?raw";
 import authorizeIngress from "../../../test/fixtures/aws/authorizeSecurityGroupIngress.xml?raw";
@@ -1315,6 +1316,77 @@ describe("reserved IPs", () => {
       "i-1234567890abcdef0",
       "eu-west-1",
     );
+    expect(s.left()).toBe(0);
+  });
+
+  // Recorded live (Task 19): re-associating an Elastic IP right after its
+  // instance's terminate is refused `Resource.AlreadyAssociated` for about
+  // 25 s, until the old association is released. While the holder is
+  // shutting down or gone that refusal is busy (the attach is retried);
+  // a live holder's stands.
+  const rebind = (holderState: string) => {
+    const holder = describeInstancesPending
+      .replaceAll("i-05e4d39f17ac88e74", "i-0598c7d356eba48d7")
+      .replace("<code>0</code>", "<code>32</code>")
+      .replace("<name>pending</name>", `<name>${holderState}</name>`);
+    return stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstances),
+      },
+      {
+        action: "AssociateAddress",
+        region: "eu-west-1",
+        reply: { status: 400, body: associateAddressAlready },
+      },
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        params: { "AllocationId.1": "eipalloc-08229861" },
+        reply: ok(describeAddresses),
+      },
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-0598c7d356eba48d7" },
+        reply: ok(holder),
+      },
+    ]);
+  };
+
+  test("attach while the old holder shuts down is busy, so it is retried", async () => {
+    const s = rebind("shutting-down");
+    const e = await caught(
+      ips.attach?.(
+        s.ctx(),
+        "eipalloc-08229861",
+        "i-1234567890abcdef0",
+        "eu-west-1",
+      ) ?? Promise.resolve(),
+    );
+    expect(
+      isProviderCallError(e) && awsAdapter.classify(e as ProviderHttpError),
+    ).toBe("busy");
+    expect(s.left()).toBe(0);
+  });
+
+  test("attach to an address a live instance holds still fails", async () => {
+    const s = rebind("running");
+    const e = await caught(
+      ips.attach?.(
+        s.ctx(),
+        "eipalloc-08229861",
+        "i-1234567890abcdef0",
+        "eu-west-1",
+      ) ?? Promise.resolve(),
+    );
+    expect(isProviderCallError(e) && (e as ProviderHttpError).code).toBe(
+      "Resource.AlreadyAssociated",
+    );
+    expect(
+      isProviderCallError(e) && awsAdapter.classify(e as ProviderHttpError),
+    ).toBe("validation");
     expect(s.left()).toBe(0);
   });
 
