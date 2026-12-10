@@ -140,6 +140,11 @@ describe("Fleet options", () => {
       /retention.sweep must be at least 1d/,
     );
     expect(() => build({ retention: { sweep: "1d" } })).not.toThrow();
+    // A row's last sighting outlives a listing that briefly leaves it out.
+    expect(() => build({ retention: { rows: "23h" } })).toThrow(
+      /retention.rows must be at least 1d/,
+    );
+    expect(() => build({ retention: { rows: "1d" } })).not.toThrow();
   });
 });
 

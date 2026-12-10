@@ -260,11 +260,20 @@ describe("retention", () => {
     expect(clock - at).toBeLessThan(1000);
   });
 
-  test("a row failed by a miss is kept through the image miss window", async () => {
+  test("a rows shorter than a day is taken as a day", async () => {
     const s = setup();
-    const kept = s.makeFleet({ retention: { rows: "1h" } });
+    // The client refuses `rows` under a day; a config recorded otherwise
+    // (by an older client, say) is clamped by the component.
+    await tick(s, s.fleet);
+    const recorded = (await s.rows("config"))[0]?.config as Record<
+      string,
+      unknown
+    >;
+    const config = { ...recorded, retention: { rows: "1h" }, hash: "short" };
+    const shortTick = () =>
+      s.t.mutation(s.component.reconcile.tick, { config } as never);
     const ended = NOW - 2 * HOUR;
-    const [missed] = await insertRows(s, [
+    const [missed, deleted] = await insertRows(s, [
       failedRow({
         failedAt: ended,
         retainedSince: ended,
@@ -272,15 +281,16 @@ describe("retention", () => {
         failure:
           "not found at the provider by its token within 1h of the create",
       }),
+      { deletedAt: ended, retainedSince: ended },
     ]);
-    await tick(s, kept);
-    expect(await ids(s)).toEqual(new Set([missed]));
+    await shortTick();
+    expect(await ids(s)).toEqual(new Set([missed, deleted]));
     await s.advance(21 * HOUR);
-    await tick(s, kept);
-    expect(await ids(s)).toEqual(new Set([missed]));
-    // 24 hours after it failed, and a `rows` after it was last kept.
-    await s.advance(3 * HOUR);
-    await tick(s, kept);
+    await shortTick();
+    expect(await ids(s)).toEqual(new Set([missed, deleted]));
+    // A day after they ended, and a day after they were last kept.
+    await s.advance(DAY);
+    await shortTick();
     expect(await s.rows("resources")).toHaveLength(0);
   });
 
@@ -588,14 +598,74 @@ describe("retention", () => {
       (await s.rows("sweepFindings")).map((f) => String(f.reason).slice(0, 5)),
     ).toEqual(["late:"]);
 
-    // Deleted at the provider: a complete listing no longer has it, the
-    // stamp goes, and the row is purged once `rows` has passed again.
+    // Deleted at the provider: once two complete listings an hour apart no
+    // longer have it, the stamp goes, and the row is purged once `rows`
+    // has passed again.
     await s.fake.images?.delete({} as AdapterContext, image.providerId);
+    await sweep();
+    expect((await s.row(row as string))?.presentAt).toBeDefined();
+    await s.advance(HOUR);
     await sweep();
     expect((await s.row(row as string))?.presentAt).toBeUndefined();
     await s.advance(8 * DAY);
     await drain(s, kept);
     expect(await s.rows("resources")).toHaveLength(0);
+  });
+
+  test("a stamp clears only after two complete listings an hour apart miss the resource", async () => {
+    const s = setup();
+    const token = "lagging000000001";
+    const [row] = await insertRows(s, [
+      failedRow({
+        kind: "image",
+        token,
+        failedBy: "miss",
+        failure: "not found at the provider by its token within 24 h",
+      }),
+    ]);
+    const seed = () =>
+      s.fake.seed("image", {
+        createdAt: OLD,
+        carrier: { fleetId: "dev", token },
+      });
+    const sweep = async () => {
+      await s.t.run((ctx) => s.fleet.sweep(ctx));
+      await s.settle();
+    };
+    const stamp = async () => {
+      const r = await s.row(row as string);
+      return { presentAt: r?.presentAt, absentSince: r?.absentSince };
+    };
+    const first = seed();
+    await sweep();
+    expect((await stamp()).presentAt).toEqual(expect.any(Number));
+
+    // One listing leaves it out (a lagging listing): the stamp stays.
+    await s.fake.images?.delete({} as AdapterContext, first.providerId);
+    await sweep();
+    expect(await stamp()).toEqual({
+      presentAt: expect.any(Number),
+      absentSince: expect.any(Number),
+    });
+    // Listed again: the miss is forgotten.
+    const again = seed();
+    await s.advance(2 * HOUR);
+    await sweep();
+    expect((await stamp()).absentSince).toBeUndefined();
+
+    // Missed again, then again within the hour: still kept.
+    await s.fake.images?.delete({} as AdapterContext, again.providerId);
+    await sweep();
+    await s.advance(30 * 60_000);
+    await sweep();
+    expect((await stamp()).presentAt).toEqual(expect.any(Number));
+    // A second miss an hour or more after the first: cleared.
+    await s.advance(40 * 60_000);
+    await sweep();
+    expect(await stamp()).toEqual({
+      presentAt: undefined,
+      absentSince: undefined,
+    });
   });
 
   test("a row whose orphan the sweep couldn't delete is kept; one it deleted is purged", async () => {

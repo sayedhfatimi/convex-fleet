@@ -35,6 +35,7 @@ Construct one `Fleet` per mount of the component, at module level in a file of y
 - `names undeclared account`: a region candidate names an account not declared.
 - `bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler`: `bootUrlBase` isn't one.
 - `invalid duration: "`: `sweep.grace`, `bootDeadline`, `retention.rows` or `retention.sweep` isn't a duration.
+- `retention.rows must be at least `: `retention.rows` is shorter than a day (`"1d"`).
 - `retention.sweep must be at least `: `retention.sweep` is shorter than a day (`"1d"`).
 
 **Behaviour:**
@@ -223,7 +224,7 @@ What [`tick`](background.md#tick) purges, and after how long. Optional: without 
 
 **Fields:**
 
-- `rows` (`string`), optional. A register row that became `deleted` or `failed` longer ago than this is purged. Never purged: a protected row; a live row; a row whose resource may still exist (a create whose outcome could never be known, `unverifiable`; a row failed because its token wasn't found, for 24 hours after; a row whose resource a sweep listed after the row ended, such as a `late` image or an orphan whose delete was refused, until a complete listing no longer has it); and a failover chain while any attempt in it is live, which goes only whole. No minimum. A duration such as `"30d"`.
+- `rows` (`string`), optional. At least `"1d"`. A register row that became `deleted` or `failed` longer ago than this is purged. Never purged: a protected row; a live row; a row whose resource may still exist (a create whose outcome could never be known, `unverifiable`; a row failed because its token wasn't found, for 24 hours after; a row whose resource a sweep listed after the row ended, such as a `late` image or an orphan whose delete was refused, until the sweep deletes it or two complete listings at least an hour apart no longer have it); and a failover chain while any attempt in it is live, which goes only whole. The minimum means a listing that briefly leaves out a resource that exists never lets its row go before the next sweeps see it again. A duration such as `"30d"`.
 - `sweep` (`string`), optional. At least `"1d"`. Sweep runs and adoption runs that finished longer ago than this are purged with their findings, and so are sightings the sweep hasn't listed for that long. A run still going is never purged, nor one whose orphan deletes or carrier writes have not all completed. The minimum leaves each run's late work time to land, and your app time to read the findings. A duration such as `"90d"`.
 
 **Behaviour:**
