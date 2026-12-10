@@ -2,7 +2,11 @@ import {
   isProviderCallError,
   ProviderCallError,
 } from "../../shared/classify.js";
-import { nameWithCarrier, parseCarrier } from "../../shared/tokens.js";
+import {
+  nameWithCarrier,
+  parseCarrier,
+  TAG_TOKEN_PREFIX,
+} from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type {
   AdapterContext,
@@ -204,7 +208,7 @@ export const images: NonNullable<FleetAdapter["images"]> = {
       return;
     }
     await api(ctx, "DELETE", `/images/${n}`);
-    await dropEmptyTags(ctx, got?.image.tags ?? []);
+    await dropEmptyTags(ctx, got?.image.tags ?? [], TAG_TOKEN_PREFIX);
   },
 
   /**

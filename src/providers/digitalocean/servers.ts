@@ -204,14 +204,17 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
       return hit ?? null;
     },
 
-    /** Deletes the droplet, then its token tag once no resource carries it. */
+    /**
+     * Deletes the droplet, then its token tag once no resource carries it.
+     * Its firewalls' selector tags stay: each goes only with its firewall.
+     */
     async delete(ctx: AdapterContext, id: string) {
       const n = numericId(id, "droplet");
       const got = await orNull(
         api<{ droplet: RawDroplet }>(ctx, "GET", `/droplets/${n}`),
       );
       await api(ctx, "DELETE", `/droplets/${n}`);
-      await dropEmptyTags(ctx, got?.droplet.tags ?? []);
+      await dropEmptyTags(ctx, got?.droplet.tags ?? [], TAG_TOKEN_PREFIX);
     },
 
     /** `off` is `power_off` (a hard stop that guarantees off; `shutdown` may not). */

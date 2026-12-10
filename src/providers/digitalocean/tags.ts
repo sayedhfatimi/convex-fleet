@@ -2,13 +2,6 @@ import type { AdapterContext } from "../types.js";
 import { api, orNull, seg } from "./http.js";
 
 /**
- * The per-resource tags a delete takes with it: a resource's token tag
- * and a firewall's selector tag. The fleet tag, and every tag the app put
- * on a resource itself, are never deleted.
- */
-const OWN_TAG = /^convex-fleet-(token:|fw-)/;
-
-/**
  * Reads of a tag's resource count after its resource's delete: a deleted
  * droplet stays counted while it is destroyed (about 16 s live, Task 19).
  */
@@ -18,18 +11,27 @@ const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * Deletes each of `tags` that is a per-resource tag of ours, once
- * DigitalOcean reports no resource left on it (deleting a tag strips it
- * from every resource still carrying it). Best effort, after a delete that
- * already succeeded: a tag still in use after the last read is kept, and a
- * failure is warned about, never thrown (found live, Task 19: every create
- * left a tag behind).
+ * Deletes each of `tags` that starts with `own`, once DigitalOcean reports
+ * no resource left on it (deleting a tag strips it from every resource
+ * still carrying it). Best effort, after a delete that already succeeded:
+ * a tag still in use after the last read is kept, and a failure is warned
+ * about, never thrown (found live, Task 19: every create left a tag
+ * behind).
+ *
+ * `own` names the one kind of tag the deleted resource owns: a droplet's
+ * or image's token tag (`convex-fleet-token:`), or a firewall's selector
+ * tag (`convex-fleet-fw-`). A droplet also carries its firewalls' selector
+ * tags, but a firewall is not a tagged resource, so such a tag counts 0
+ * while its firewall still exists: it goes only with the firewall. The
+ * fleet tag, and every tag the app put on a resource itself, are never
+ * deleted.
  */
 export async function dropEmptyTags(
   ctx: AdapterContext,
   tags: readonly string[],
+  own: string,
 ): Promise<void> {
-  for (const tag of tags.filter((t) => OWN_TAG.test(t))) {
+  for (const tag of tags.filter((t) => t.startsWith(own))) {
     try {
       for (let attempt = 1; ; attempt++) {
         const got = await orNull(

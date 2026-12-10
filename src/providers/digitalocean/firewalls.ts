@@ -196,6 +196,6 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   async delete(ctx: AdapterContext, id: string) {
     const got = await orNull(getRawFirewall(ctx, id));
     await api(ctx, "DELETE", `/firewalls/${seg(id)}`);
-    await dropEmptyTags(ctx, got?.firewall.tags ?? []);
+    await dropEmptyTags(ctx, got?.firewall.tags ?? [], SELECTOR_PREFIX);
   },
 };

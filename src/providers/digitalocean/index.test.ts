@@ -624,6 +624,59 @@ describe("servers", () => {
     s.done();
   });
 
+  // A firewall is not a tagged resource, so its selector tag counts 0 once
+  // its last droplet is deleted while the firewall still exists. That tag
+  // belongs to the firewall and goes only with it (the sleep/wake pattern:
+  // delete the only server, keep the firewall, create again later).
+  const selector = `convex-fleet-fw-${T_FW}`;
+  const withSelector = () => {
+    const d = fx("getDroplet") as { droplet: { tags: string[] } };
+    d.droplet.tags = [...d.droplet.tags, selector];
+    return d;
+  };
+
+  test("deleting a droplet keeps its firewall's selector tag", async () => {
+    const s = stub([
+      { method: "GET", path: "/droplets/3164444", reply: withSelector() },
+      { method: "DELETE", path: "/droplets/3164444" },
+      tagCount(0),
+      { method: "DELETE", path: "/tags/convex-fleet-token:srvtokenabcdefgh" },
+    ]);
+    await adapter.servers.delete(s.ctx, "3164444");
+    s.done();
+    expect(s.seen.map((r) => r.path)).not.toContain(`/tags/${selector}`);
+  });
+
+  test("a create after the only droplet's delete still gets the firewall's selector tag", async () => {
+    const s = stub([
+      { method: "GET", path: "/droplets/3164444", reply: withSelector() },
+      { method: "DELETE", path: "/droplets/3164444" },
+      tagCount(0),
+      { method: "DELETE", path: "/tags/convex-fleet-token:srvtokenabcdefgh" },
+      { method: "GET", path: `/firewalls/${FW_ID}`, reply: "getFirewall" },
+      {
+        method: "POST",
+        path: "/droplets",
+        status: 202,
+        body: {
+          name: `web-cf-${FLEET}-${T_SRV}`,
+          region: "nyc3",
+          size: "s-1vcpu-1gb",
+          image: 63663980,
+          ssh_keys: [FINGERPRINT],
+          tags: [fleetTag(FLEET), tokenTag(T_SRV), selector],
+        },
+        reply: "createDroplet",
+      },
+    ]);
+    await adapter.servers.delete(s.ctx, "3164444");
+    await adapter.servers.create(s.ctx, {
+      ...serverInput,
+      firewallIds: [FW_ID],
+    });
+    s.done();
+  });
+
   describe("tags, with no wait between reads", () => {
     const delay = TAG_POLL.delayMs;
     beforeAll(() => {
