@@ -26,6 +26,7 @@ import {
   adapterContext,
   CONSISTENCY_WINDOW_MS,
   enqueueDelete,
+  enqueueRefresh,
   type Job,
   poolFor,
   providerFailure,
@@ -34,16 +35,18 @@ import {
   vJob,
   withLease,
 } from "./calls.js";
-import { configByHash, graceMs, recordConfig } from "./config.js";
+import { configByHash, graceMs } from "./config.js";
 import {
   credentialSecrets,
   describeError,
   fleetErrorData,
   forAccount,
 } from "./credentials.js";
+import { recheckFirewall, record } from "./materialise.js";
 import {
   becomeAmbiguous,
   DELETE_GUARD_MS,
+  IMAGE_POLL_MS,
   transition,
   UNKNOWN_RECHECK_MS,
 } from "./resources.js";
@@ -52,7 +55,12 @@ import {
 const TICK_BATCH = 100;
 
 /** The statuses `tick` looks at, each by `by_status_next` from 0 to now. */
-const DUE: readonly ResourceStatus[] = ["creating", "unknown", "deleting"];
+const DUE: readonly ResourceStatus[] = [
+  "creating",
+  "unknown",
+  "deleting",
+  "created",
+];
 
 /**
  * One reconciliation step, for the app's cron. Every row due by
@@ -61,7 +69,11 @@ const DUE: readonly ResourceStatus[] = ["creating", "unknown", "deleting"];
  *   `unknown` (or `failed` as `unverifiable`) and is looked up;
  * - `unknown`: looked up by its token (`resolve`);
  * - `deleting` (a delete that ran out of retries, or was never finished):
- *   its delete is queued again.
+ *   its delete is queued again;
+ * - `created`: a pending image (or one still transferring to a location)
+ *   is read again; a firewall whose rules update never landed is updated
+ *   again. A `created` row of another kind has nothing due: its
+ *   `nextCheckAt` is cleared.
  * Each taken row's `nextCheckAt` moves on first, so a step never takes a
  * row twice; past `TICK_BATCH` rows the rest go to a scheduled next step.
  */
@@ -70,7 +82,7 @@ export const tick = mutation({
   returns: v.null(),
   handler: async (ctx, { config }) => {
     assertFleetId(config.fleetId);
-    await recordConfig(ctx, config);
+    await record(ctx, config);
     await runTick(ctx, config);
     return null;
   },
@@ -146,6 +158,16 @@ async function take(
         config,
       );
       await enqueueDelete(ctx, row.provider, job);
+      return;
+    case "created":
+      if (row.kind === "image") {
+        await ctx.db.patch(row._id, { nextCheckAt: now + IMAGE_POLL_MS });
+        await enqueueRefresh(ctx, row.provider, job);
+      } else if (row.kind === "firewall") {
+        await recheckFirewall(ctx, row, config);
+      } else {
+        await ctx.db.patch(row._id, { nextCheckAt: undefined });
+      }
       return;
   }
 }

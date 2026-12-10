@@ -76,6 +76,107 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     resources: {
+      copy: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+          image: string;
+          location: string;
+        },
+        string,
+        Name
+      >;
+      createReservedIp: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          account: string;
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+          location: string;
+          name?: string;
+          protected?: boolean;
+          tenant?: string;
+        },
+        string,
+        Name
+      >;
       createServer: FunctionReference<
         "mutation",
         "internal",
@@ -124,7 +225,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           cost?: { currency: string; hourly?: string; monthly?: string };
           expiresAt?: number;
           firewalls?: Array<string>;
-          image: string;
+          image: string | { base: string };
           keySets?: Array<string>;
           location: string;
           name: string;
@@ -346,6 +447,58 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           id: string;
         },
         null,
+        Name
+      >;
+      snapshot: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+          name: string;
+          noReboot?: boolean;
+          protected?: boolean;
+          server: string;
+          tenant?: string;
+        },
+        string,
         Name
       >;
     };

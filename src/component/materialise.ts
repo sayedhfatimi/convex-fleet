@@ -1,0 +1,570 @@
+import { v } from "convex/values";
+import { assertOwned } from "../providers/guard.js";
+import { adapterFor } from "../providers/registry.js";
+import type {
+  AdapterContext,
+  FirewallRules,
+  FleetAdapter,
+} from "../providers/types.js";
+import { isProviderCallError, RETRY_BEHAVIOR } from "../shared/classify.js";
+import { canonical, sha256Hex } from "../shared/hash.js";
+import { newRowToken } from "../shared/tokens.js";
+import {
+  type FirewallDecl,
+  type FleetConfig,
+  MAX_BATCH,
+  type ProviderCredentials,
+} from "../shared/types.js";
+import { vResourceStatus } from "../shared/validators.js";
+import { internal } from "./_generated/api.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
+import {
+  type ActionCtx,
+  internalAction,
+  internalMutation,
+  type MutationCtx,
+} from "./_generated/server.js";
+import {
+  adapterContext,
+  createOutcome,
+  poolFor,
+  providerFailure,
+  requeueDelay,
+  rethrowScrubbed,
+  withLease,
+} from "./calls.js";
+import { accountOf, configByHash, recordConfig } from "./config.js";
+import {
+  credentialSecrets,
+  describeError,
+  fleetErrorData,
+  forAccount,
+} from "./credentials.js";
+
+/**
+ * Declared firewalls and key sets, materialised where a server needs them:
+ * the first create in an account (or, where the provider scopes them to a
+ * location, in an account and location) makes the provider object, with a
+ * row of its own (`group` = the declared name) written before the call.
+ * Later creates there reuse it. Where keys go inline at create, a key set
+ * makes no object and no row.
+ */
+
+/** A `creating` row this old is dead: `reconcile.tick` makes it `unknown` (as `resources.CREATING_STUCK_MS`). */
+const CREATING_STUCK_MS = 15 * 60_000;
+/** A firewall update in flight is not queued again for this long; `tick` retries one that failed. */
+export const UPDATE_GUARD_MS = 5 * 60_000;
+/** Rows read per declared object (newest first); history past this is not looked at. */
+const GROUP_SCAN = 50;
+
+const vJob = { rowId: v.id("resources"), configHash: v.string() };
+
+// ---------------------------------------------------------------------------
+// Hashes
+// ---------------------------------------------------------------------------
+
+/** A firewall declaration's rules, as the provider takes them. */
+export function rulesOf(decl: FirewallDecl): FirewallRules {
+  return decl.outbound === undefined
+    ? { inbound: decl.inbound }
+    : { inbound: decl.inbound, outbound: decl.outbound };
+}
+
+/** What a firewall row's `declHash` holds: the hash of its declared rules. */
+export function firewallHash(decl: FirewallDecl): Promise<string> {
+  return sha256Hex(canonical(rulesOf(decl)));
+}
+
+/** A key row's `declHash`: the hash of its public key, which names the row within its set. */
+export function keyHash(publicKey: string): Promise<string> {
+  return sha256Hex(publicKey.trim());
+}
+
+// ---------------------------------------------------------------------------
+// Claiming a declared object's row
+// ---------------------------------------------------------------------------
+
+const vDeclaredKind = v.union(v.literal("firewall"), v.literal("sshKey"));
+
+/**
+ * The live row of a declared object in an account (and location, where it
+ * is scoped to one), made under this config's fleet id; for a key, the one
+ * holding that key (`sameDecl`). `created`: ready, with its provider id.
+ * Otherwise a create (or a delete) is in flight or unresolved: wait. None:
+ * the caller makes it, and this inserts its row first, already `creating`
+ * (so a create action that dies leaves a row `tick` resolves).
+ */
+export const claim = internalMutation({
+  args: {
+    configHash: v.string(),
+    kind: vDeclaredKind,
+    group: v.string(),
+    account: v.string(),
+    location: v.optional(v.string()),
+    declHash: v.string(),
+    sameDecl: v.boolean(),
+    name: v.string(),
+  },
+  returns: v.union(
+    v.object({
+      status: v.literal("ready"),
+      rowId: v.id("resources"),
+      providerId: v.string(),
+    }),
+    v.object({ status: v.literal("wait"), rowStatus: vResourceStatus }),
+    v.object({
+      status: v.literal("claimed"),
+      rowId: v.id("resources"),
+      token: v.string(),
+    }),
+  ),
+  handler: async (ctx, a) => {
+    const config = await configByHash(ctx, a.configHash);
+    if (config === null) throw new Error(`no config ${a.configHash}`);
+    const account = accountOf(config, a.account);
+    const rows = await ctx.db
+      .query("resources")
+      .withIndex("by_group", (q) =>
+        q
+          .eq("kind", a.kind)
+          .eq("group", a.group)
+          .eq("account", a.account)
+          .eq("location", a.location),
+      )
+      .order("desc")
+      .take(GROUP_SCAN);
+    const live = rows.find(
+      (r) =>
+        r.status !== "deleted" &&
+        r.status !== "failed" &&
+        r.fleetId === config.fleetId &&
+        (!a.sameDecl || r.declHash === a.declHash),
+    );
+    if (live?.status === "created" && live.providerId !== undefined) {
+      return {
+        status: "ready" as const,
+        rowId: live._id,
+        providerId: live.providerId,
+      };
+    }
+    if (live) return { status: "wait" as const, rowStatus: live.status };
+    const token = newRowToken();
+    const now = Date.now();
+    const rowId = await ctx.db.insert("resources", {
+      kind: a.kind,
+      account: account.id,
+      provider: account.provider,
+      configHash: config.hash,
+      ...(a.location === undefined ? {} : { location: a.location }),
+      fleetId: config.fleetId,
+      token,
+      name: a.name,
+      group: a.group,
+      declHash: a.declHash,
+      status: "creating",
+      desired: { present: true },
+      protected: false,
+      adopted: false,
+      createdAt: now,
+      madeAt: now,
+      nextCheckAt: now + CREATING_STUCK_MS,
+    });
+    return { status: "claimed" as const, rowId, token };
+  },
+});
+
+// ---------------------------------------------------------------------------
+// ensure: the provider ids a create needs, made on first need
+// ---------------------------------------------------------------------------
+
+/** What `ensure` works with: the create action's context, config, adapter and call context. */
+export type Env = {
+  ctx: ActionCtx;
+  config: FleetConfig;
+  adapter: FleetAdapter;
+  actx: AdapterContext;
+  secrets: string[];
+};
+
+/**
+ * `ready`: the provider ids (and inline key texts) to pass at create, and
+ * the rows they live in. `wait`: another create is making one, or its
+ * outcome is unknown until reconciliation finds it. `failed`: it can't be
+ * made (scrubbed reason).
+ */
+export type Ensured =
+  | {
+      kind: "ready";
+      providerIds: string[];
+      inline: string[];
+      rows: Id<"resources">[];
+    }
+  | { kind: "wait"; reason: string }
+  | { kind: "failed"; reason: string };
+
+type One =
+  | { kind: "ready"; providerId: string; rowId: Id<"resources"> }
+  | { kind: "wait"; reason: string }
+  | { kind: "failed"; reason: string };
+
+/**
+ * A declared firewall (`firewall`) or key set (`sshKey`) by name, in an
+ * account and the create's location: the provider objects, made on first
+ * need. Where it lives is the adapter's `scope` (per account, or per
+ * account and location); where keys go inline, the key texts.
+ */
+export async function ensure(
+  env: Env,
+  kind: "firewall" | "sshKey",
+  declName: string,
+  account: string,
+  location: string,
+): Promise<Ensured> {
+  const { adapter, config, actx } = env;
+  const caps = adapter.capabilities;
+  if (kind === "firewall") {
+    const decl = config.firewalls?.find((f) => f.name === declName);
+    if (!decl) return failed(`no firewall "${declName}" is declared`);
+    const group = adapter.firewalls;
+    if (!caps.firewalls || !group) {
+      return failed("CAPABILITY: this provider has no firewalls");
+    }
+    const where = caps.scope.firewall === "location" ? location : undefined;
+    const one = await materialiseOne(
+      env,
+      {
+        kind,
+        group: declName,
+        account,
+        ...(where === undefined ? {} : { location: where }),
+        declHash: await firewallHash(decl),
+        sameDecl: false,
+        name: declName,
+      },
+      (token) =>
+        group.create(actx, {
+          name: declName,
+          ...(where === undefined ? {} : { location: where }),
+          ...rulesOf(decl),
+          fleetId: config.fleetId,
+          token,
+        }),
+    );
+    return one.kind === "ready"
+      ? {
+          kind: "ready",
+          providerIds: [one.providerId],
+          inline: [],
+          rows: [one.rowId],
+        }
+      : one;
+  }
+
+  const decl = config.keySets?.find((k) => k.name === declName);
+  if (!decl) return failed(`no key set "${declName}" is declared`);
+  if (caps.sshKeys === "inline") {
+    return {
+      kind: "ready",
+      providerIds: [],
+      inline: decl.publicKeys,
+      rows: [],
+    };
+  }
+  const group = adapter.sshKeys;
+  if (caps.sshKeys !== "object" || !group) {
+    return failed("CAPABILITY: this provider has no SSH keys");
+  }
+  const where = caps.scope.sshKey === "location" ? location : undefined;
+  const out: Ensured = { kind: "ready", providerIds: [], inline: [], rows: [] };
+  for (const publicKey of decl.publicKeys) {
+    const hash = await keyHash(publicKey);
+    const name = `${declName}-${hash.slice(0, 8)}`;
+    const one = await materialiseOne(
+      env,
+      {
+        kind,
+        group: declName,
+        account,
+        ...(where === undefined ? {} : { location: where }),
+        declHash: hash,
+        sameDecl: true,
+        name,
+      },
+      (token) =>
+        group.create(actx, {
+          name,
+          publicKey,
+          ...(where === undefined ? {} : { location: where }),
+          fleetId: config.fleetId,
+          token,
+        }),
+    );
+    if (one.kind !== "ready") return one;
+    out.providerIds.push(one.providerId);
+    out.rows.push(one.rowId);
+  }
+  return out;
+}
+
+const failed = (reason: string) => ({ kind: "failed" as const, reason });
+
+/** Claims a declared object's row and, if this call claimed it, makes it. */
+async function materialiseOne(
+  env: Env,
+  spec: {
+    kind: "firewall" | "sshKey";
+    group: string;
+    account: string;
+    location?: string;
+    declHash: string;
+    sameDecl: boolean;
+    name: string;
+  },
+  make: (token: string) => Promise<{ providerId: string }>,
+): Promise<One> {
+  const { ctx, config, adapter, secrets } = env;
+  const what = `${spec.kind === "firewall" ? "firewall" : "key set"} "${spec.group}"`;
+  const claimed = await ctx.runMutation(internal.materialise.claim, {
+    configHash: config.hash,
+    ...spec,
+  });
+  if (claimed.status === "ready") {
+    return {
+      kind: "ready",
+      providerId: claimed.providerId,
+      rowId: claimed.rowId,
+    };
+  }
+  if (claimed.status === "wait") {
+    return { kind: "wait", reason: `the ${what} is ${claimed.rowStatus}` };
+  }
+  const job = { rowId: claimed.rowId, configHash: config.hash };
+  let made: { providerId: string };
+  try {
+    made = await make(claimed.token);
+  } catch (e) {
+    const outcome = createOutcome(e, adapter, secrets);
+    if ("ambiguous" in outcome) {
+      await ctx.runMutation(internal.resources.markAmbiguous, {
+        ...job,
+        reason: outcome.ambiguous,
+      });
+      return { kind: "wait", reason: `the ${what}'s create is unknown` };
+    }
+    await ctx.runMutation(internal.resources.markFailed, {
+      ...job,
+      reason: outcome.failed,
+    });
+    return failed(`${what}: ${outcome.failed}`);
+  }
+  try {
+    await ctx.runMutation(internal.resources.markCreated, {
+      ...job,
+      providerId: made.providerId,
+      state: "present",
+    });
+  } catch (e) {
+    await ctx.runMutation(internal.resources.markAmbiguous, {
+      ...job,
+      reason: describeError(e, secrets),
+    });
+    return { kind: "wait", reason: `the ${what}'s create is unknown` };
+  }
+  return { kind: "ready", providerId: made.providerId, rowId: claimed.rowId };
+}
+
+// ---------------------------------------------------------------------------
+// Keeping materialised firewalls to their declaration
+// ---------------------------------------------------------------------------
+
+/**
+ * Records the config the app passed (`recordConfig`), then queues a rules
+ * update for each of its declared firewalls' materialised rows whose
+ * `declHash` differs from the declaration's.
+ */
+export async function record(
+  ctx: MutationCtx,
+  config: FleetConfig,
+): Promise<void> {
+  await recordConfig(ctx, config);
+  await syncFirewalls(ctx, config);
+}
+
+async function syncFirewalls(
+  ctx: MutationCtx,
+  config: FleetConfig,
+): Promise<void> {
+  const declared = new Set(config.accounts.map((a) => a.id));
+  for (const decl of config.firewalls ?? []) {
+    const hash = await firewallHash(decl);
+    const rows = await ctx.db
+      .query("resources")
+      .withIndex("by_group", (q) =>
+        q.eq("kind", "firewall").eq("group", decl.name),
+      )
+      .take(MAX_BATCH);
+    for (const row of rows) {
+      if (
+        row.status === "created" &&
+        row.fleetId === config.fleetId &&
+        declared.has(row.account) &&
+        row.declHash !== hash
+      ) {
+        await enqueueUpdate(ctx, row, config.hash);
+      }
+    }
+  }
+}
+
+/**
+ * Queues a firewall row's rules update under `configHash`, unless one was
+ * queued within `UPDATE_GUARD_MS`. The guard is the row's `nextCheckAt`:
+ * an update that never lands is queued again by `reconcile.tick`.
+ */
+export async function enqueueUpdate(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+  configHash: string,
+  force = false,
+): Promise<void> {
+  const now = Date.now();
+  if (!force && (row.nextCheckAt ?? 0) > now) return;
+  await ctx.db.patch(row._id, { nextCheckAt: now + UPDATE_GUARD_MS });
+  await poolFor(row.provider).enqueueAction(
+    ctx,
+    internal.materialise.update,
+    { rowId: row._id, configHash },
+    { retry: RETRY_BEHAVIOR.delete },
+  );
+}
+
+/**
+ * A firewall row `tick` found due (an update that never landed): updated
+ * again if it is this fleet's and its rules still differ from the
+ * declaration's; otherwise nothing is due.
+ */
+export async function recheckFirewall(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+  config: FleetConfig,
+): Promise<void> {
+  const decl = config.firewalls?.find((f) => f.name === row.group);
+  if (
+    decl !== undefined &&
+    row.fleetId === config.fleetId &&
+    row.declHash !== (await firewallHash(decl))
+  ) {
+    await enqueueUpdate(ctx, row, config.hash, true);
+    return;
+  }
+  await ctx.db.patch(row._id, { nextCheckAt: undefined });
+}
+
+/** The rules a firewall row now carries: its `declHash`. */
+export const setDeclHash = internalMutation({
+  args: { ...vJob, declHash: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { rowId, declHash }) => {
+    const row = await ctx.db.get(rowId);
+    if (row === null) return null;
+    await ctx.db.patch(rowId, {
+      declHash,
+      nextCheckAt: undefined,
+      failure: undefined,
+    });
+    return null;
+  },
+});
+
+/**
+ * Applies the declared rules (of the config the job carries) to a
+ * materialised firewall, after checking it is this deployment's. Nothing to
+ * do when its `declHash` already matches, or the firewall is no longer
+ * declared. A refusal is noted on the row, and `tick` tries again.
+ */
+export const update = internalAction({
+  args: vJob,
+  returns: v.null(),
+  handler: async (ctx, job) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null) return null;
+    const { row, config } = loaded;
+    const providerId = row.providerId;
+    if (
+      row.kind !== "firewall" ||
+      row.status !== "created" ||
+      providerId === undefined
+    ) {
+      return null;
+    }
+    const decl = config.firewalls?.find((f) => f.name === row.group);
+    if (!decl) return null;
+    const declHash = await firewallHash(decl);
+    if (row.declHash === declHash) return null;
+    const adapter = adapterFor(row.provider);
+    const group = adapter.firewalls;
+    if (!group) return null;
+    const note = (reason: string) =>
+      ctx.runMutation(internal.resources.noteFailure, { ...job, reason });
+    const requeue = async (runAfter: number) => {
+      await poolFor(row.provider).enqueueAction(
+        ctx,
+        internal.materialise.update,
+        job,
+        { retry: RETRY_BEHAVIOR.delete, runAfter },
+      );
+    };
+    await withLease(
+      ctx,
+      config,
+      row,
+      () => requeue(requeueDelay()),
+      async () => {
+        let credentials: ProviderCredentials;
+        try {
+          credentials = await forAccount(ctx, config, row.account, "create");
+        } catch (e) {
+          await note(describeError(e, []));
+          return;
+        }
+        const secrets = credentialSecrets(credentials);
+        const actx = adapterContext(credentials, secrets);
+        try {
+          const found = await group.get(actx, providerId, row.location);
+          if (found === null) {
+            await note("notFound: the firewall is gone at the provider");
+            return;
+          }
+          assertOwned(
+            adapter,
+            "firewall",
+            found,
+            { fleetId: config.fleetId, rowFleetId: row.fleetId },
+            "updated",
+          );
+          await group.update(actx, providerId, rulesOf(decl), row.location);
+        } catch (e) {
+          if (fleetErrorData(e)) {
+            await note(describeError(e, secrets));
+            return;
+          }
+          if (!isProviderCallError(e)) rethrowScrubbed(e, secrets);
+          const failure = await providerFailure(
+            e,
+            adapter,
+            "delete",
+            secrets,
+            requeue,
+          );
+          if (failure !== "requeued") await note(failure);
+          return;
+        }
+        await ctx.runMutation(internal.materialise.setDeclHash, {
+          ...job,
+          declHash,
+        });
+      },
+    );
+    return null;
+  },
+});

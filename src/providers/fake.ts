@@ -636,9 +636,10 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
       ) {
         throw capability("reservedIps.attach atCreate");
       }
+      // A selector-tag firewall is named at create too (its tag goes on the server).
       if (
         i.firewallIds.length > 0 &&
-        !(caps.firewalls && caps.firewalls.attach === "atCreate")
+        !(caps.firewalls && caps.firewalls.attach !== "afterCreate")
       ) {
         throw capability("firewalls.attach atCreate");
       }

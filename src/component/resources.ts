@@ -14,6 +14,7 @@ import {
   type Cost,
   type FleetConfig,
   FleetError,
+  MAX_BATCH,
   type ResourceInfo,
 } from "../shared/types.js";
 import {
@@ -23,7 +24,7 @@ import {
   vResourceKind,
   vResourceStatus,
 } from "../shared/validators.js";
-import type { Doc } from "./_generated/dataModel.js";
+import type { Doc, Id } from "./_generated/dataModel.js";
 import {
   internalMutation,
   internalQuery,
@@ -33,14 +34,19 @@ import {
   query,
 } from "./_generated/server.js";
 import {
+  enqueueAttach,
+  enqueueCopy,
   enqueueCreate,
+  enqueueCreateResource,
   enqueueDelete,
   enqueuePower,
   vJob,
   vPowerAction,
 } from "./calls.js";
-import { accountOf, configByHash, recordConfig } from "./config.js";
+import { accountOf, configByHash } from "./config.js";
 import { emit } from "./events.js";
+import { enqueueUpdate, record } from "./materialise.js";
+import { assertAllowed, imageAt, pinsFor, unsupported } from "./pinning.js";
 
 // ---------------------------------------------------------------------------
 // When rows are looked at again (`nextCheckAt`, read by `reconcile.tick`)
@@ -54,6 +60,8 @@ export const UNKNOWN_RECHECK_MS = 60_000;
 export const DELETE_GUARD_MS = 30 * 60_000;
 /** A delete that ran out of retries (`deleteStuck`) is tried again after this. */
 export const STUCK_RECHECK_MS = 15 * 60_000;
+/** A pending image (or a `sameObject` copy still transferring) is read again this often. */
+export const IMAGE_POLL_MS = 60_000;
 
 type Row = Doc<"resources">;
 type Patch = Partial<WithoutSystemFields<Row>>;
@@ -137,10 +145,48 @@ const vAppCost = v.object({
   currency: v.string(),
 });
 
+/** A server's image: a provider image id or a registered image's row id, or a base-image reference to resolve in its location. */
+const vImageArg = v.union(v.string(), v.object({ base: v.string() }));
+
+/** The live statuses: a server in one of these holds its reserved IP. */
+const LIVE = [
+  "requested",
+  "creating",
+  "unknown",
+  "created",
+  "booted",
+  "deleting",
+] as const;
+
+/** Declarations by name, in order, once each; `VALIDATION` for an undeclared one. */
+function declared<T extends { name: string }>(
+  what: string,
+  all: T[] | undefined,
+  names: string[] | undefined,
+): T[] {
+  return [...new Set(names ?? [])].map(
+    (name) =>
+      all?.find((d) => d.name === name) ??
+      invalid(`no ${what} "${name}" is declared`),
+  );
+}
+
+function invalid(message: string): never {
+  throw new FleetError("VALIDATION", message);
+}
+
 /**
  * Registers a server and queues its create: the row (`requested`, with a
  * fresh token) is written here, before any provider call, so an ambiguous
  * create can always be found later. Returns the row's id.
+ *
+ * A reserved IP (its row id) pins the create to the IP's account and
+ * location; a registered image (its row id) to the image's account, and
+ * where the provider makes images regional, to the locations it is held in
+ * (`PINNED` otherwise). Declared firewalls and key sets are named here and
+ * materialised by the create. `CAPABILITY` names what the provider lacks
+ * (`firewalls.outbound` for a firewall with outbound rules, say), before
+ * any provider call.
  */
 export const createServer = mutation({
   args: {
@@ -148,7 +194,7 @@ export const createServer = mutation({
     account: v.string(),
     location: v.string(),
     serverType: v.string(),
-    image: v.string(),
+    image: vImageArg,
     name: v.string(),
     tenant: v.optional(v.string()),
     bootParams: v.optional(vBootParams),
@@ -163,16 +209,6 @@ export const createServer = mutation({
   handler: async (ctx, { config, ...a }) => {
     assertFleetId(config.fleetId);
     const account = accountOf(config, a.account);
-    if (
-      a.reservedIp !== undefined ||
-      (a.firewalls?.length ?? 0) > 0 ||
-      (a.keySets?.length ?? 0) > 0
-    ) {
-      throw new FleetError(
-        "VALIDATION",
-        "createServer: reservedIp, firewalls and keySets are not handled yet",
-      );
-    }
     if (a.name === "") {
       throw new FleetError("VALIDATION", "a server needs a name");
     }
@@ -185,12 +221,47 @@ export const createServer = mutation({
       throw new FleetError("VALIDATION", "a cost is a decimal string");
     }
     const adapter = adapterFor(account.provider);
+    const firewalls = declared("firewall", config.firewalls, a.firewalls);
+    const keySets = declared("key set", config.keySets, a.keySets);
+    const base = typeof a.image === "string" ? undefined : a.image.base;
+    const missing = unsupported(adapter.capabilities, {
+      firewalls,
+      keySets,
+      reservedIp: a.reservedIp !== undefined,
+      baseImage: base !== undefined,
+    });
+    if (missing !== null) {
+      throw new FleetError(
+        "CAPABILITY",
+        `this provider can't serve this create: it lacks ${missing}`,
+        missing,
+      );
+    }
+    const pins = await pinsFor(ctx, {
+      ...(a.reservedIp === undefined ? {} : { reservedIp: a.reservedIp }),
+      ...(typeof a.image === "string" ? { image: a.image } : {}),
+    });
+    assertAllowed(pins, { account: account.id, location: a.location });
+    if (pins.ipRow !== undefined) {
+      const ipRow = pins.ipRow._id;
+      for (const status of LIVE) {
+        const holder = await ctx.db
+          .query("resources")
+          .withIndex("by_reserved_ip", (q) =>
+            q.eq("reservedIp", ipRow).eq("status", status),
+          )
+          .first();
+        if (holder !== null) {
+          invalid(`reserved IP ${ipRow} is held by server ${holder._id}`);
+        }
+      }
+    }
     const token = newRowToken();
     // Where names carry the fleet id, the name must leave room for it.
     if (adapter.capabilities.carriers.server === "name") {
       nameWithCarrier(a.name, config.fleetId, token);
     }
-    await recordConfig(ctx, config);
+    await record(ctx, config);
     const rowId = await ctx.db.insert(
       "resources",
       defined({
@@ -209,7 +280,17 @@ export const createServer = mutation({
         adopted: false,
         expiresAt: a.expiresAt,
         serverType: a.serverType,
-        image: a.image,
+        image:
+          base !== undefined
+            ? undefined
+            : (imageAt(pins, a.location) ?? (a.image as string)),
+        baseImage: base,
+        source: pins.imageRow?._id,
+        reservedIp: pins.ipRow?._id,
+        firewallNames:
+          firewalls.length > 0 ? firewalls.map((f) => f.name) : undefined,
+        keySetNames:
+          keySets.length > 0 ? keySets.map((k) => k.name) : undefined,
         bootParams: a.bootParams,
         // The app's own figure, until the catalog gives one at `created`.
         costAtCreation:
@@ -238,27 +319,44 @@ export const load = internalQuery({
   },
 });
 
+/** One row, by id (an IP, a firewall, an image), for the pool's actions. */
+export const loadRow = internalQuery({
+  args: { id: v.id("resources") },
+  handler: (ctx, { id }) => ctx.db.get(id),
+});
+
 /**
- * `requested` → `creating`, storing the booted token's hash (never the
- * token), just before the provider call; `false` (no call) if the row has
- * moved on (a delete asked for meanwhile made it `deleted`).
+ * `requested` → `creating` just before the provider call, storing a
+ * server's booted token hash (never the token) and the rows its declared
+ * firewalls and keys live in; `false` (no call) if the row has moved on (a
+ * delete asked for meanwhile made it `deleted`).
  */
 export const markCreating = internalMutation({
-  args: { ...vJob, tokenHash: v.string() },
+  args: {
+    ...vJob,
+    tokenHash: v.optional(v.string()),
+    firewalls: v.optional(v.array(v.id("resources"))),
+    keyRows: v.optional(v.array(v.id("resources"))),
+  },
   returns: v.boolean(),
-  handler: async (ctx, { rowId, configHash, tokenHash }) => {
+  handler: async (
+    ctx,
+    { rowId, configHash, tokenHash, firewalls, keyRows },
+  ) => {
     const row = await ctx.db.get(rowId);
     if (row?.status !== "requested") return false;
     const now = Date.now();
     await transition(
       ctx,
       row,
-      {
-        status: "creating",
-        boot: { ...row.boot, tokenHash },
+      defined({
+        status: "creating" as const,
+        boot: tokenHash === undefined ? undefined : { ...row.boot, tokenHash },
         nextCheckAt: now + CREATING_STUCK_MS,
         madeAt: now,
-      },
+        firewalls: firewalls?.length ? firewalls : undefined,
+        keyRows: keyRows?.length ? keyRows : undefined,
+      }),
       await configByHash(ctx, configHash),
     );
     return true;
@@ -292,9 +390,28 @@ async function costAtCreation(
   return { currency: type?.currency ?? "", source: "unknown" };
 }
 
+/** A reserved IP row's observed attachment. */
+async function observeIp(
+  ctx: MutationCtx,
+  ipRow: Id<"resources"> | undefined,
+  state: "attached" | "unattached",
+): Promise<void> {
+  if (ipRow === undefined) return;
+  const ip = await ctx.db.get(ipRow);
+  if (ip?.status !== "created") return;
+  await ctx.db.patch(ipRow, { observed: { state, at: Date.now() } });
+}
+
 /**
  * `creating` or `unknown` → `created`, with what the provider reported. A
  * row whose delete was asked for meanwhile goes straight on to `deleting`.
+ * Then, by kind:
+ * - a server: its cost at creation; its reserved IP is noted attached
+ *   (`atCreate`), or the attach step is queued (`afterReady`, and
+ *   `afterCreate` firewalls);
+ * - a pending image: read again from `nextCheckAt`;
+ * - a firewall found by reconciliation (its create's outcome was unknown,
+ *   so its rules may be missing): its rules are applied again.
  */
 export const markCreated = internalMutation({
   args: {
@@ -309,19 +426,120 @@ export const markCreated = internalMutation({
     if (row?.status !== "creating" && row?.status !== "unknown") return null;
     const config = await configByHash(ctx, configHash);
     const now = Date.now();
+    const resolved = row.status === "unknown";
     const patch: Patch = {
       status: "created",
       providerId,
       ip,
       observed: { state, at: now },
       madeAt: now,
-      costAtCreation: await costAtCreation(ctx, row),
-      nextCheckAt: undefined,
+      nextCheckAt:
+        row.kind === "image" && state === "pending"
+          ? now + IMAGE_POLL_MS
+          : undefined,
       failure: undefined,
     };
+    if (row.kind === "server") {
+      patch.costAtCreation = await costAtCreation(ctx, row);
+    }
+    if (row.kind === "firewall" && resolved) patch.declHash = undefined;
     await transition(ctx, row, patch, config);
-    if (!row.desired.present && config !== null) {
-      await startDelete(ctx, { ...row, ...patch } as Row, config);
+    const after = { ...row, ...patch } as Row;
+    if (!row.desired.present) {
+      if (config !== null) await startDelete(ctx, after, config);
+      return null;
+    }
+    if (row.kind === "firewall" && resolved) {
+      await enqueueUpdate(ctx, after, configHash, true);
+    }
+    if (row.kind === "server") {
+      const caps = adapterFor(row.provider).capabilities;
+      const ipAttach = caps.reservedIps ? caps.reservedIps.attach : null;
+      if (row.reservedIp !== undefined && ipAttach === "atCreate") {
+        await observeIp(ctx, row.reservedIp, "attached");
+      }
+      if (
+        (row.reservedIp !== undefined && ipAttach === "afterReady") ||
+        ((row.firewalls?.length ?? 0) > 0 &&
+          caps.firewalls &&
+          caps.firewalls.attach === "afterCreate")
+      ) {
+        await enqueueAttach(ctx, row.provider, { rowId, configHash });
+      }
+    }
+    return null;
+  },
+});
+
+/** A server's `afterReady` reserved IP is attached. */
+export const markAttached = internalMutation({
+  args: { ...vJob, reservedIp: v.id("resources") },
+  returns: v.null(),
+  handler: async (ctx, { rowId, reservedIp }) => {
+    const row = await ctx.db.get(rowId);
+    if (row === null) return null;
+    await observeIp(ctx, reservedIp, "attached");
+    if (row.failure?.startsWith("attach: ")) {
+      await ctx.db.patch(rowId, { failure: undefined });
+    }
+    return null;
+  },
+});
+
+/**
+ * What a server couldn't take after its create was refused: the server
+ * stays `created`, with the reason on its `failure`; a reserved IP's
+ * refusal raises `attachFailed`.
+ */
+export const attachFailed = internalMutation({
+  args: {
+    ...vJob,
+    reason: v.string(),
+    reservedIp: v.optional(v.id("resources")),
+  },
+  returns: v.null(),
+  handler: async (ctx, { rowId, configHash, reason, reservedIp }) => {
+    const row = await ctx.db.get(rowId);
+    if (row === null) return null;
+    await ctx.db.patch(rowId, { failure: `attach: ${reason}` });
+    console.warn(`[convex-fleet] attaching to ${rowId} failed: ${reason}`);
+    if (reservedIp !== undefined) {
+      await emit(ctx, await configByHash(ctx, configHash), {
+        type: "attachFailed",
+        id: rowId,
+        reservedIp,
+        reason,
+      });
+    }
+    return null;
+  },
+});
+
+/** The pool's verdict on an attach: retries that ran out are an `attachFailed`, never lost. */
+export const attachDone = internalMutation({
+  args: vOnCompleteArgs(v.object(vJob)),
+  returns: v.null(),
+  handler: async (ctx, { context, result }) => {
+    if (result.kind === "success") return null;
+    const row = await ctx.db.get(context.rowId);
+    if (row === null) return null;
+    const reason =
+      result.kind === "failed"
+        ? `the attach ran out of retries: ${result.error}`.slice(0, 1000)
+        : "the attach was canceled";
+    const caps = adapterFor(row.provider).capabilities;
+    const ipAfter =
+      row.reservedIp !== undefined &&
+      caps.reservedIps &&
+      caps.reservedIps.attach === "afterReady";
+    await ctx.db.patch(row._id, { failure: `attach: ${reason}` });
+    if (ipAfter && row.reservedIp !== undefined) {
+      await emit(ctx, await configByHash(ctx, context.configHash), {
+        type: "attachFailed",
+        id: row._id,
+        reservedIp: row.reservedIp,
+        reason,
+      });
     }
     return null;
   },
@@ -505,7 +723,7 @@ const deleteResource = mutation({
         `resource ${id} is protected; unprotect it first`,
       );
     }
-    await recordConfig(ctx, config);
+    await record(ctx, config);
     await startDelete(ctx, row, config);
     return null;
   },
@@ -513,13 +731,19 @@ const deleteResource = mutation({
 
 export { deleteResource as delete };
 
-/** `deleting` → `deleted`. */
+/**
+ * `deleting` → `deleted`. A server's reserved IP is never deleted with it:
+ * its row stays live (so the sweep leaves it), observed `unattached`.
+ */
 export const markDeleted = internalMutation({
   args: vJob,
   returns: v.null(),
   handler: async (ctx, { rowId, configHash }) => {
     const row = await ctx.db.get(rowId);
     if (row?.status !== "deleting") return null;
+    if (row.kind === "server") {
+      await observeIp(ctx, row.reservedIp, "unattached");
+    }
     await transition(
       ctx,
       row,
@@ -610,6 +834,327 @@ export const deleteDone = internalMutation({
 });
 
 // ---------------------------------------------------------------------------
+// Reserved IPs and images
+// ---------------------------------------------------------------------------
+
+/** What every new non-server row starts with. */
+function newRow(
+  config: FleetConfig,
+  account: { id: string; provider: Row["provider"] },
+  name: string,
+  kind: Row["kind"],
+  token: string,
+) {
+  return {
+    kind,
+    account: account.id,
+    provider: account.provider,
+    configHash: config.hash,
+    fleetId: config.fleetId,
+    token,
+    name,
+    status: "requested" as const,
+    desired: { present: true },
+    adopted: false,
+    createdAt: Date.now(),
+  };
+}
+
+/** Where names carry the fleet id, a name must leave room for it. */
+function checkName(
+  provider: Row["provider"],
+  kind: Row["kind"],
+  name: string,
+  fleetId: string,
+  token: string,
+): void {
+  if (name === "") invalid(`a ${kind} needs a name`);
+  if (adapterFor(provider).capabilities.carriers[kind] === "name") {
+    nameWithCarrier(name, fleetId, token);
+  }
+}
+
+/**
+ * Registers a reserved IP in an account and location and queues its
+ * create; returns its row id. It lives on its own: deleting the server it
+ * is attached to never deletes it. `CAPABILITY "reservedIps"` where the
+ * provider has none.
+ */
+export const createReservedIp = mutation({
+  args: {
+    config: vFleetConfig,
+    account: v.string(),
+    location: v.string(),
+    name: v.optional(v.string()),
+    tenant: v.optional(v.string()),
+    protected: v.optional(v.boolean()),
+  },
+  returns: v.string(),
+  handler: async (ctx, { config, ...a }) => {
+    assertFleetId(config.fleetId);
+    const account = accountOf(config, a.account);
+    if (!adapterFor(account.provider).capabilities.reservedIps) {
+      throw new FleetError(
+        "CAPABILITY",
+        "this provider has no reserved IPs",
+        "reservedIps",
+      );
+    }
+    const name = a.name ?? "reserved-ip";
+    const token = newRowToken();
+    checkName(account.provider, "reservedIp", name, config.fleetId, token);
+    await record(ctx, config);
+    const rowId = await ctx.db.insert(
+      "resources",
+      defined({
+        ...newRow(config, account, name, "reservedIp", token),
+        location: a.location,
+        tenant: a.tenant,
+        protected: a.protected ?? false,
+      }),
+    );
+    await enqueueCreateResource(ctx, account.provider, {
+      rowId,
+      configHash: config.hash,
+    });
+    return rowId;
+  },
+});
+
+/** A row by id, of `kind` and `created` (or `booted`); `VALIDATION` otherwise. */
+async function createdRow(
+  ctx: Pick<QueryCtx, "db">,
+  id: string,
+  kind: Row["kind"],
+): Promise<Row> {
+  const row = await rowOf(ctx, id);
+  if (row.kind !== kind) invalid(`resource ${id} is not a ${kind}`);
+  if (
+    (row.status !== "created" && row.status !== "booted") ||
+    row.providerId === undefined
+  ) {
+    invalid(`resource ${id} is ${row.status}, not created`);
+  }
+  return row;
+}
+
+/**
+ * Snapshots a created server into an image, registered as its own row in
+ * the server's account (and location, where the provider's images are
+ * regional), the first of its `group`; returns the image's row id.
+ * `noReboot` asks the provider not to reboot the server, where taking a
+ * snapshot would. `CAPABILITY "images"` where the provider has none.
+ */
+export const snapshot = mutation({
+  args: {
+    config: vFleetConfig,
+    server: v.string(),
+    name: v.string(),
+    noReboot: v.optional(v.boolean()),
+    tenant: v.optional(v.string()),
+    protected: v.optional(v.boolean()),
+  },
+  returns: v.string(),
+  handler: async (ctx, { config, ...a }) => {
+    assertFleetId(config.fleetId);
+    const server = await createdRow(ctx, a.server, "server");
+    const account = accountOf(config, server.account);
+    const images = adapterFor(account.provider).capabilities.images;
+    if (!images) {
+      throw new FleetError(
+        "CAPABILITY",
+        "this provider has no images",
+        "images",
+      );
+    }
+    const token = newRowToken();
+    checkName(account.provider, "image", a.name, config.fleetId, token);
+    await record(ctx, config);
+    const location = images.regional ? server.location : undefined;
+    const rowId = await ctx.db.insert(
+      "resources",
+      defined({
+        ...newRow(config, account, a.name, "image", token),
+        location,
+        imageLocations:
+          location !== undefined && images.copy === "sameObject"
+            ? [location]
+            : undefined,
+        source: server._id,
+        tenant: a.tenant ?? server.tenant,
+        protected: a.protected ?? false,
+      }),
+    );
+    // The first image of its group: copies join it.
+    await ctx.db.patch(rowId, { group: rowId });
+    await enqueueCreateResource(ctx, account.provider, {
+      rowId,
+      configHash: config.hash,
+      ...(a.noReboot ? { noReboot: true } : {}),
+    });
+    return rowId;
+  },
+});
+
+/**
+ * Copies a created image to another location, where the provider can
+ * (`CAPABILITY "images.copy"` otherwise); returns the row that holds the
+ * image there. A `newObject` copy is a new image with its own id: a new
+ * row, joined to the original by `group`. A `sameObject` copy (a transfer)
+ * keeps the image's id, so it writes no second row: the location joins the same
+ * row's `imageLocations` once the provider holds it there. A location
+ * already held (or being copied to) returns its row at once.
+ */
+export const copy = mutation({
+  args: { config: vFleetConfig, image: v.string(), location: v.string() },
+  returns: v.string(),
+  handler: async (ctx, { config, image, location }) => {
+    assertFleetId(config.fleetId);
+    const row = await createdRow(ctx, image, "image");
+    const account = accountOf(config, row.account);
+    const images = adapterFor(account.provider).capabilities.images;
+    if (images === false || !images.copy) {
+      throw new FleetError(
+        "CAPABILITY",
+        "this provider's images are not copied",
+        "images.copy",
+      );
+    }
+    await record(ctx, config);
+    if (images.copy === "sameObject") {
+      const held = row.imageLocations ?? [];
+      const pending = row.pendingLocations ?? [];
+      if (held.includes(location) || pending.includes(location)) {
+        return row._id;
+      }
+      await ctx.db.patch(row._id, { pendingLocations: [...pending, location] });
+      await enqueueCopy(ctx, row.provider, {
+        rowId: row._id,
+        configHash: config.hash,
+        to: location,
+      });
+      return row._id;
+    }
+    if (row.location === location) return row._id;
+    const group = row.group ?? row._id;
+    const copies = await ctx.db
+      .query("resources")
+      .withIndex("by_group", (q) =>
+        q
+          .eq("kind", "image")
+          .eq("group", group)
+          .eq("account", row.account)
+          .eq("location", location),
+      )
+      .take(MAX_BATCH);
+    const live = copies.find(
+      (r) => r.status !== "deleted" && r.status !== "failed",
+    );
+    if (live) return live._id;
+    const token = newRowToken();
+    const rowId = await ctx.db.insert(
+      "resources",
+      defined({
+        ...newRow(config, account, row.name, "image", token),
+        location,
+        group,
+        source: row._id,
+        tenant: row.tenant,
+        protected: false,
+      }),
+    );
+    await enqueueCreateResource(ctx, account.provider, {
+      rowId,
+      configHash: config.hash,
+    });
+    return rowId;
+  },
+});
+
+/**
+ * A `sameObject` copy's outcome: held there now (it joins
+ * `imageLocations`), still transferring (read again from `nextCheckAt`), or
+ * refused (dropped from `pendingLocations`, the reason on `failure`).
+ */
+export const imageCopied = internalMutation({
+  args: {
+    ...vJob,
+    to: v.string(),
+    held: v.boolean(),
+    failure: v.optional(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { rowId, to, held, failure }) => {
+    const row = await ctx.db.get(rowId);
+    if (row === null) return null;
+    const pending = (row.pendingLocations ?? []).filter((l) => l !== to);
+    if (failure !== undefined) {
+      await ctx.db.patch(rowId, {
+        pendingLocations: pending.length > 0 ? pending : undefined,
+        failure: `copy to ${to}: ${failure}`,
+      });
+      return null;
+    }
+    if (!held) {
+      const at = Date.now() + IMAGE_POLL_MS;
+      if ((row.nextCheckAt ?? Number.POSITIVE_INFINITY) > at) {
+        await ctx.db.patch(rowId, { nextCheckAt: at });
+      }
+      return null;
+    }
+    const locations = row.imageLocations ?? [];
+    await ctx.db.patch(rowId, {
+      imageLocations: locations.includes(to) ? locations : [...locations, to],
+      pendingLocations: pending.length > 0 ? pending : undefined,
+    });
+    return null;
+  },
+});
+
+/**
+ * What a read of an image row found: its state (`null`: gone), and the
+ * pending locations that now hold it. Read again while it is pending or
+ * still transferring.
+ */
+export const imageRefreshed = internalMutation({
+  args: {
+    ...vJob,
+    state: v.union(v.string(), v.null()),
+    held: v.array(v.string()),
+  },
+  returns: v.null(),
+  handler: async (ctx, { rowId, state, held }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "created") return null;
+    const now = Date.now();
+    const pending = (row.pendingLocations ?? []).filter(
+      (l) => !held.includes(l),
+    );
+    const locations = row.imageLocations ?? [];
+    await ctx.db.patch(rowId, {
+      observed:
+        state === null
+          ? { state: "missing", at: now, missing: true }
+          : { state, at: now },
+      ...(held.length > 0
+        ? {
+            imageLocations: [
+              ...locations,
+              ...held.filter((l) => !locations.includes(l)),
+            ],
+          }
+        : {}),
+      pendingLocations: pending.length > 0 ? pending : undefined,
+      nextCheckAt:
+        state === "pending" || pending.length > 0
+          ? now + IMAGE_POLL_MS
+          : undefined,
+    });
+    return null;
+  },
+});
+
+// ---------------------------------------------------------------------------
 // Power, observations and failures
 // ---------------------------------------------------------------------------
 
@@ -637,7 +1182,7 @@ export const power = mutation({
         `resource ${id} is ${row.status}; only a created server can be powered`,
       );
     }
-    await recordConfig(ctx, config);
+    await record(ctx, config);
     await ctx.db.patch(row._id, {
       desired: { ...row.desired, power: action === "off" ? "off" : "on" },
     });

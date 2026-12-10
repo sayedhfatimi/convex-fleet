@@ -53,12 +53,26 @@ export default defineSchema({
     adopted: v.boolean(),
     expiresAt: v.optional(v.number()),
     serverType: v.optional(v.string()),
+    /** A server's provider image id (a registered image's, where it names one). */
     image: v.optional(v.string()),
+    /** A server's provider base-image reference, resolved in its location at create. */
+    baseImage: v.optional(v.string()),
     reservedIp: v.optional(v.id("resources")),
+    /** A server's declared firewalls and key sets, by name; materialised at create. */
+    firewallNames: v.optional(v.array(v.string())),
+    keySetNames: v.optional(v.array(v.string())),
+    /** The rows they materialised as. */
     firewalls: v.optional(v.array(v.id("resources"))),
     keyRows: v.optional(v.array(v.id("resources"))),
+    /**
+     * The row this one was made from: a snapshot's server, a copy's image,
+     * a server's registered image.
+     */
+    source: v.optional(v.id("resources")),
     /** An image row's locations, where one image id spans several (`images.copy: "sameObject"`). */
     imageLocations: v.optional(v.array(v.string())),
+    /** Locations a `sameObject` copy is still transferring to. */
+    pendingLocations: v.optional(v.array(v.string())),
     costAtCreation: v.optional(vCost),
     bootParams: v.optional(vBootParams),
     /**
@@ -100,7 +114,9 @@ export default defineSchema({
     .index("by_group", ["kind", "group", "account", "location"])
     .index("by_expires", ["expiresAt"])
     .index("by_boot_token", ["boot.tokenHash"])
-    .index("by_attempt_of", ["attemptOf"]),
+    .index("by_attempt_of", ["attemptOf"])
+    // The servers holding a reserved IP.
+    .index("by_reserved_ip", ["reservedIp", "status"]),
 
   /** Synced locations per account. `baseImages`: resolved base images by reference (the per-region AMI cache). */
   catalogLocations: defineTable({

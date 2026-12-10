@@ -2,7 +2,11 @@ import { Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
 import { assertOwned, deleteOwned } from "../providers/guard.js";
 import { adapterFor } from "../providers/registry.js";
-import type { AdapterContext, FleetAdapter } from "../providers/types.js";
+import type {
+  AdapterContext,
+  FleetAdapter,
+  ProviderReservedIp,
+} from "../providers/types.js";
 import {
   isProviderCallError,
   ProviderCallError,
@@ -13,10 +17,11 @@ import {
   settle,
 } from "../shared/classify.js";
 import { base64url, sha256Hex } from "../shared/hash.js";
-import type {
-  FleetConfig,
-  ProviderCredentials,
-  ProviderName,
+import {
+  type FleetConfig,
+  FleetError,
+  type ProviderCredentials,
+  type ProviderName,
 } from "../shared/types.js";
 import { components, internal } from "./_generated/api.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
@@ -34,6 +39,7 @@ import {
   forAccount,
 } from "./credentials.js";
 import { capOf } from "./leases.js";
+import { ensure } from "./materialise.js";
 
 // ---------------------------------------------------------------------------
 // Pools: one per provider, so each provider has its own ceiling. This map is
@@ -62,6 +68,24 @@ export const vJob = { rowId: v.id("resources"), configHash: v.string() };
 export type Job = { rowId: Id<"resources">; configHash: string };
 
 /**
+ * A create job also counts the times it queued itself again to wait for
+ * something it needs (a declared firewall another create is making, a
+ * provider read that asked to wait): past `MAX_WAITS` the create fails.
+ * A snapshot carries its `noReboot`.
+ */
+export const vCreateJob = {
+  ...vJob,
+  waits: v.optional(v.number()),
+  noReboot: v.optional(v.boolean()),
+};
+export type CreateJob = Job & { waits?: number; noReboot?: boolean };
+
+/** A create waits this long (plus jitter) for what it needs, at most `MAX_WAITS` times. */
+const WAIT_MS = 5000;
+const MAX_WAITS = 60;
+const waitDelay = () => WAIT_MS + Math.floor(Math.random() * 2000);
+
+/**
  * A delete job also counts the times it queued itself again because the
  * provider asked it to wait (or listed a just-made resource as missing):
  * past the delete's `maxAttempts` it is stuck, as when the pool's own
@@ -81,17 +105,82 @@ const DELETE_ATTEMPTS = (RETRY_BEHAVIOR.delete as RetryBehavior).maxAttempts;
 
 type EnqueueCtx = MutationCtx | ActionCtx;
 
-/** A create: never retried by the pool (its outcome may be ambiguous). */
+/** A server create: never retried by the pool (its outcome may be ambiguous). */
 export async function enqueueCreate(
   ctx: EnqueueCtx,
   provider: ProviderName,
-  job: Job,
+  job: CreateJob,
   runAfter?: number,
 ): Promise<void> {
   await poolFor(provider).enqueueAction(ctx, internal.calls.createServer, job, {
     retry: RETRY_BEHAVIOR.create,
     onComplete: internal.resources.createDone,
+    context: { rowId: job.rowId, configHash: job.configHash },
+    ...(runAfter === undefined ? {} : { runAfter }),
+  });
+}
+
+/** A reserved IP, snapshot or image copy create: never retried, as a server create. */
+export async function enqueueCreateResource(
+  ctx: EnqueueCtx,
+  provider: ProviderName,
+  job: CreateJob,
+  runAfter?: number,
+): Promise<void> {
+  await poolFor(provider).enqueueAction(
+    ctx,
+    internal.calls.createResource,
+    job,
+    {
+      retry: RETRY_BEHAVIOR.create,
+      onComplete: internal.resources.createDone,
+      context: { rowId: job.rowId, configHash: job.configHash },
+      ...(runAfter === undefined ? {} : { runAfter }),
+    },
+  );
+}
+
+/**
+ * What follows a server's create: its `afterReady` reserved IP and
+ * `afterCreate` firewalls. Attaching is idempotent, so it retries as a
+ * delete does; `attachDone` records retries that ran out.
+ */
+export async function enqueueAttach(
+  ctx: EnqueueCtx,
+  provider: ProviderName,
+  job: Job,
+  runAfter?: number,
+): Promise<void> {
+  await poolFor(provider).enqueueAction(ctx, internal.calls.attach, job, {
+    retry: RETRY_BEHAVIOR.delete,
+    onComplete: internal.resources.attachDone,
     context: job,
+    ...(runAfter === undefined ? {} : { runAfter }),
+  });
+}
+
+/** A `sameObject` image copy (a transfer) to `to`: retried, since a transfer the image already holds is not repeated. */
+export async function enqueueCopy(
+  ctx: EnqueueCtx,
+  provider: ProviderName,
+  job: Job & { to: string },
+  runAfter?: number,
+): Promise<void> {
+  await poolFor(provider).enqueueAction(ctx, internal.calls.copyImage, job, {
+    retry: RETRY_BEHAVIOR.delete,
+    ...(runAfter === undefined ? {} : { runAfter }),
+  });
+}
+
+/** A read of an image row's state and pending transfers. */
+export async function enqueueRefresh(
+  ctx: EnqueueCtx,
+  provider: ProviderName,
+  job: Job,
+  runAfter?: number,
+): Promise<void> {
+  await poolFor(provider).enqueueAction(ctx, internal.calls.refreshImage, job, {
+    retry: RETRY_BEHAVIOR.read,
     ...(runAfter === undefined ? {} : { runAfter }),
   });
 }
@@ -232,24 +321,95 @@ export function rethrowScrubbed(e: unknown, secrets: string[]): never {
   throw new Error(describeError(e, secrets));
 }
 
+/**
+ * What a create call's error means for its row: the adapter's refusal
+ * before any request, or a provider refusal, `failed`; a reply that never
+ * came, a transient or unknown class, or anything else, `ambiguous` (the
+ * provider may have made it). Scrubbed.
+ */
+export function createOutcome(
+  e: unknown,
+  adapter: FleetAdapter,
+  secrets: string[],
+): { failed: string } | { ambiguous: string } {
+  if (fleetErrorData(e)) return { failed: describeError(e, secrets) };
+  if (isProviderCallError(e)) {
+    const err = scrubbed(e, secrets);
+    const cls = adapter.classify(err);
+    return cls === "transient" || cls === "unknown"
+      ? { ambiguous: `${cls}: ${err.message}` }
+      : { failed: `${cls}: ${err.message}` };
+  }
+  return { ambiguous: describeError(e, secrets) };
+}
+
+/**
+ * A row whose resource the provider made within `CONSISTENCY_WINDOW_MS`:
+ * a read that misses it may only be early, so it waits, never fails.
+ */
+function fresh(row: Pick<Doc<"resources">, "madeAt">): boolean {
+  return (
+    row.madeAt !== undefined && Date.now() < row.madeAt + CONSISTENCY_WINDOW_MS
+  );
+}
+
+/** A provider read missed a resource just made: wait for it (`readOutcome`'s `wait`). */
+class NotListedYet extends Error {}
+
+function missing(row: Pick<Doc<"resources">, "madeAt">, what: string): Error {
+  return fresh(row)
+    ? new NotListedYet(`notFound: the provider does not list the ${what} yet`)
+    : new FleetError("NOT_FOUND", `the ${what} is gone at the provider`);
+}
+
+/**
+ * What a read before a create's call means: the adapter's or provider's
+ * refusal is `failed`; a class a read retries (transient, throttled), or
+ * anything else, is `wait` (nothing was made, so the create may run later).
+ */
+function readOutcome(
+  e: unknown,
+  adapter: FleetAdapter,
+  secrets: string[],
+): { failed: string } | { wait: string } {
+  if (fleetErrorData(e)) return { failed: describeError(e, secrets) };
+  if (e instanceof NotListedYet) return { wait: e.message };
+  if (isProviderCallError(e)) {
+    const err = scrubbed(e, secrets);
+    const cls = adapter.classify(err);
+    return retryPolicy(cls, "read").retry
+      ? { wait: `${cls}: ${err.message}` }
+      : { failed: `${cls}: ${err.message}` };
+  }
+  return { wait: describeError(e, secrets) };
+}
+
 // ---------------------------------------------------------------------------
 // Create
 // ---------------------------------------------------------------------------
 
 /**
  * Creates a `requested` row's server. In order: a lease, the credentials,
- * the booted token (only its hash is stored, as the row becomes `creating`),
- * the app's boot script (rendered here, never passed or stored), then the
- * provider call. A provider refusal fails the row; a reply that never came,
- * a transient or unknown error, or a failure after the call leaves it
- * `unknown`, for reconciliation to find by its token (`failed` as
- * `unverifiable` where the kind carries no token).
+ * what the create needs (a base image resolved in its location, an
+ * `atCreate` reserved IP read and checked to be this fleet's, the declared
+ * firewalls and key sets, materialised on first need), the booted token
+ * (only its hash is stored, as the row becomes `creating`), the app's boot
+ * script (rendered here, never passed or stored), then the provider call.
+ * A create that must wait for what it needs (another create is making a
+ * firewall it names, say) queues itself again, up to `MAX_WAITS` times. A
+ * provider refusal fails the row; a reply that never came, a transient or
+ * unknown error, or a failure after the call leaves it `unknown`, for
+ * reconciliation to find by its token (`failed` as `unverifiable` where
+ * the kind carries no token).
  */
 export const createServer = internalAction({
-  args: vJob,
+  args: vCreateJob,
   returns: v.null(),
   handler: async (ctx, job) => {
-    const loaded = await ctx.runQuery(internal.resources.load, job);
+    const loaded = await ctx.runQuery(internal.resources.load, {
+      rowId: job.rowId,
+      configHash: job.configHash,
+    });
     if (loaded === null || loaded.row.status !== "requested") return null;
     const { row, config } = loaded;
     const adapter = adapterFor(row.provider);
@@ -264,9 +424,95 @@ export const createServer = internalAction({
   },
 });
 
+/** What a server create passes beyond the row: resolved ids and the rows they live in. */
+type Prepared = {
+  image: string;
+  reservedIp?: ProviderReservedIp;
+  firewallIds: string[];
+  firewallRows: Id<"resources">[];
+  sshKeys: { providerIds: string[]; inline: string[] };
+  keyRows: Id<"resources">[];
+};
+
+async function prepare(
+  ctx: ActionCtx,
+  row: Doc<"resources">,
+  config: FleetConfig,
+  adapter: FleetAdapter,
+  actx: AdapterContext,
+  secrets: string[],
+): Promise<Prepared | { wait: string } | { failed: string }> {
+  const caps = adapter.capabilities;
+  const location = row.location ?? "";
+  const out: Prepared = {
+    image: row.image ?? "",
+    firewallIds: [],
+    firewallRows: [],
+    sshKeys: { providerIds: [], inline: [] },
+    keyRows: [],
+  };
+  try {
+    if (row.baseImage !== undefined) {
+      if (!adapter.images) {
+        return { failed: "CAPABILITY: this provider has no images" };
+      }
+      out.image = await adapter.images.resolveBase(
+        actx,
+        row.baseImage,
+        location,
+      );
+    }
+    if (
+      row.reservedIp !== undefined &&
+      caps.reservedIps &&
+      caps.reservedIps.attach === "atCreate"
+    ) {
+      const ip = await ctx.runQuery(internal.resources.loadRow, {
+        id: row.reservedIp,
+      });
+      const found =
+        ip?.providerId === undefined || !adapter.reservedIps
+          ? null
+          : await adapter.reservedIps.get(actx, ip.providerId, ip.location);
+      if (ip === null) {
+        return { failed: "notFound: the reserved IP's row is gone" };
+      }
+      if (found === null) throw missing(ip, "reserved IP");
+      // Binding another fleet's IP would take it from that fleet's server.
+      assertOwned(
+        adapter,
+        "reservedIp",
+        found,
+        { fleetId: config.fleetId, rowFleetId: ip.fleetId },
+        "attached",
+      );
+      out.reservedIp = found;
+    }
+    const env = { ctx, config, adapter, actx, secrets };
+    for (const name of row.firewallNames ?? []) {
+      const got = await ensure(env, "firewall", name, row.account, location);
+      if (got.kind === "wait") return { wait: got.reason };
+      if (got.kind === "failed") return { failed: got.reason };
+      out.firewallIds.push(...got.providerIds);
+      out.firewallRows.push(...got.rows);
+    }
+    for (const name of row.keySetNames ?? []) {
+      const got = await ensure(env, "sshKey", name, row.account, location);
+      if (got.kind === "wait") return { wait: got.reason };
+      if (got.kind === "failed") return { failed: got.reason };
+      out.sshKeys.providerIds.push(...got.providerIds);
+      out.sshKeys.inline.push(...got.inline);
+      out.keyRows.push(...got.rows);
+    }
+  } catch (e) {
+    return readOutcome(e, adapter, secrets);
+  }
+  return out;
+}
+
 async function create(
   ctx: ActionCtx,
-  job: Job,
+  { waits = 0, noReboot: _, ...job }: CreateJob,
   row: Doc<"resources">,
   config: FleetConfig,
   adapter: FleetAdapter,
@@ -284,6 +530,27 @@ async function create(
     return;
   }
   const secrets = credentialSecrets(credentials);
+  const actx = adapterContext(credentials, secrets);
+
+  const prepared = await prepare(ctx, row, config, adapter, actx, secrets);
+  if ("failed" in prepared) {
+    await fail(prepared.failed);
+    return;
+  }
+  if ("wait" in prepared) {
+    if (waits + 1 >= MAX_WAITS) {
+      await fail(`gave up waiting: ${prepared.wait}`);
+    } else {
+      await enqueueCreate(
+        ctx,
+        row.provider,
+        { ...job, waits: waits + 1 },
+        waitDelay(),
+      );
+    }
+    return;
+  }
+  const caps = adapter.capabilities;
 
   // The booted token: only its hash leaves this action.
   const bootToken = base64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -292,6 +559,8 @@ async function create(
   const started = await ctx.runMutation(internal.resources.markCreating, {
     ...job,
     tokenHash: await sha256Hex(bootToken),
+    firewalls: prepared.firewallRows,
+    keyRows: prepared.keyRows,
   });
   if (!started) return;
 
@@ -319,35 +588,28 @@ async function create(
 
   let server: Awaited<ReturnType<FleetAdapter["servers"]["create"]>>;
   try {
-    server = await adapter.servers.create(
-      adapterContext(credentials, secrets),
-      {
-        name: row.name,
-        location: row.location ?? "",
-        serverType: row.serverType ?? "",
-        image: row.image ?? "",
-        ...(bootScript === undefined ? {} : { bootScript }),
-        firewallIds: [],
-        sshKeys: { providerIds: [], inline: [] },
-        fleetId: row.fleetId,
-        token: row.token,
-      },
-    );
+    server = await adapter.servers.create(actx, {
+      name: row.name,
+      location: row.location ?? "",
+      serverType: row.serverType ?? "",
+      image: prepared.image,
+      ...(bootScript === undefined ? {} : { bootScript }),
+      ...(prepared.reservedIp === undefined
+        ? {}
+        : { reservedIp: prepared.reservedIp }),
+      // `afterCreate` firewalls attach in a step after the create.
+      firewallIds:
+        caps.firewalls && caps.firewalls.attach !== "afterCreate"
+          ? prepared.firewallIds
+          : [],
+      sshKeys: prepared.sshKeys,
+      fleetId: row.fleetId,
+      token: row.token,
+    });
   } catch (e) {
-    if (fleetErrorData(e)) {
-      // The adapter refused before any request.
-      await fail(describeError(e, secrets));
-    } else if (isProviderCallError(e)) {
-      const err = scrubbed(e, secrets);
-      const cls = adapter.classify(err);
-      if (cls === "transient" || cls === "unknown") {
-        await ambiguous(`${cls}: ${err.message}`);
-      } else {
-        await fail(`${cls}: ${err.message}`);
-      }
-    } else {
-      await ambiguous(describeError(e, secrets));
-    }
+    const outcome = createOutcome(e, adapter, secrets);
+    if ("failed" in outcome) await fail(outcome.failed);
+    else await ambiguous(outcome.ambiguous);
     return;
   }
 
@@ -363,6 +625,489 @@ async function create(
     await ambiguous(describeError(e, secrets));
   }
 }
+
+// ---------------------------------------------------------------------------
+// Reserved IPs and images
+// ---------------------------------------------------------------------------
+
+/**
+ * Creates a `requested` reserved IP or image row's resource: an IP; a
+ * snapshot of its `source` server; or a `newObject` copy of its `source`
+ * image into its location. A snapshot or copy first reads its source and
+ * checks it is this fleet's (a dev deployment holding prod's rows must not
+ * reboot prod's server for a snapshot). Outcomes as a server create.
+ */
+export const createResource = internalAction({
+  args: vCreateJob,
+  returns: v.null(),
+  handler: async (ctx, job) => {
+    const loaded = await ctx.runQuery(internal.resources.load, {
+      rowId: job.rowId,
+      configHash: job.configHash,
+    });
+    if (loaded === null || loaded.row.status !== "requested") return null;
+    const { row, config } = loaded;
+    const adapter = adapterFor(row.provider);
+    await withLease(
+      ctx,
+      config,
+      row,
+      () => enqueueCreateResource(ctx, row.provider, job, requeueDelay()),
+      () => make(ctx, job, row, config, adapter),
+    );
+    return null;
+  },
+});
+
+type Made = { providerId: string; ip?: string; state: string };
+
+async function make(
+  ctx: ActionCtx,
+  { waits = 0, noReboot, ...job }: CreateJob,
+  row: Doc<"resources">,
+  config: FleetConfig,
+  adapter: FleetAdapter,
+): Promise<void> {
+  const fail = (reason: string) =>
+    ctx.runMutation(internal.resources.markFailed, { ...job, reason });
+  const ambiguous = (reason: string) =>
+    ctx.runMutation(internal.resources.markAmbiguous, { ...job, reason });
+
+  let credentials: ProviderCredentials;
+  try {
+    credentials = await forAccount(ctx, config, row.account, "create");
+  } catch (e) {
+    await fail(describeError(e, []));
+    return;
+  }
+  const secrets = credentialSecrets(credentials);
+  const actx = adapterContext(credentials, secrets);
+  const ids = { fleetId: row.fleetId, token: row.token };
+
+  // Reads first: a failure here made nothing.
+  let call: () => Promise<Made>;
+  try {
+    call = await plan(ctx, row, config, adapter, actx, ids, noReboot);
+  } catch (e) {
+    const outcome = readOutcome(e, adapter, secrets);
+    if ("failed" in outcome) {
+      await fail(outcome.failed);
+    } else if (waits + 1 >= MAX_WAITS) {
+      await fail(`gave up waiting: ${outcome.wait}`);
+    } else {
+      await enqueueCreateResource(
+        ctx,
+        row.provider,
+        { ...job, waits: waits + 1, ...(noReboot ? { noReboot } : {}) },
+        waitDelay(),
+      );
+    }
+    return;
+  }
+
+  const started = await ctx.runMutation(internal.resources.markCreating, job);
+  if (!started) return;
+  let made: Made;
+  try {
+    made = await call();
+  } catch (e) {
+    const outcome = createOutcome(e, adapter, secrets);
+    if ("failed" in outcome) await fail(outcome.failed);
+    else await ambiguous(outcome.ambiguous);
+    return;
+  }
+  try {
+    await ctx.runMutation(internal.resources.markCreated, { ...job, ...made });
+  } catch (e) {
+    await ambiguous(describeError(e, secrets));
+  }
+}
+
+function capability(name: string): FleetError {
+  return new FleetError(
+    "CAPABILITY",
+    `this provider's adapter has no ${name}`,
+    name,
+  );
+}
+
+/** The provider call that makes a row's resource, after the reads it needs. */
+async function plan(
+  ctx: ActionCtx,
+  row: Doc<"resources">,
+  config: FleetConfig,
+  adapter: FleetAdapter,
+  actx: AdapterContext,
+  ids: { fleetId: string; token: string },
+  noReboot: boolean | undefined,
+): Promise<() => Promise<Made>> {
+  if (row.kind === "reservedIp") {
+    const group = adapter.reservedIps;
+    if (!group) throw capability("reservedIps");
+    return async () => {
+      const ip = await group.create(actx, {
+        name: row.name,
+        location: row.location ?? "",
+        ...ids,
+      });
+      return {
+        providerId: ip.providerId,
+        ip: ip.ip,
+        state: ip.serverId === undefined ? "unattached" : "attached",
+      };
+    };
+  }
+  const images = adapter.images;
+  if (row.kind !== "image" || row.source === undefined) {
+    throw new FleetError("VALIDATION", `a ${row.kind} is not made this way`);
+  }
+  if (!images) throw capability("images");
+  const source = await ctx.runQuery(internal.resources.loadRow, {
+    id: row.source,
+  });
+  if (source?.providerId === undefined) {
+    throw new FleetError(
+      "NOT_FOUND",
+      "the snapshot's or copy's source is gone",
+    );
+  }
+  const sourceId = source.providerId;
+  const owned = { fleetId: config.fleetId, rowFleetId: source.fleetId };
+  if (source.kind === "server") {
+    const found = await adapter.servers.get(actx, sourceId, source.location);
+    if (found === null) throw missing(source, "server");
+    assertOwned(adapter, "server", found, owned, "snapshotted");
+    return async () => {
+      const image = await images.snapshot(actx, {
+        serverId: sourceId,
+        name: row.name,
+        location: source.location ?? "",
+        ...(noReboot ? { noReboot } : {}),
+        ...ids,
+      });
+      return { providerId: image.providerId, state: image.state };
+    };
+  }
+  const copy = images.copy;
+  if (!copy) throw capability("images.copy");
+  const found = await images.get(actx, sourceId, source.location);
+  if (found === null) throw missing(source, "image");
+  assertOwned(adapter, "image", found, owned, "copied");
+  return async () => {
+    const image = await copy(actx, {
+      imageId: sourceId,
+      name: row.name,
+      from: source.location ?? "",
+      to: row.location ?? "",
+      ...ids,
+    });
+    return { providerId: image.providerId, state: image.state };
+  };
+}
+
+/**
+ * Copies a `sameObject` image to another location: a transfer that keeps
+ * the image's id, so the row stays one row (`imageCopied` records where it
+ * is held, or is still pending). The image is checked to be this fleet's
+ * first.
+ */
+export const copyImage = internalAction({
+  args: { ...vJob, to: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { to, ...job }) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null) return null;
+    const { row, config } = loaded;
+    const providerId = row.providerId;
+    if (row.status !== "created" || providerId === undefined) return null;
+    const adapter = adapterFor(row.provider);
+    const copied = (a: { held: boolean; failure?: string }) =>
+      ctx.runMutation(internal.resources.imageCopied, { ...job, to, ...a });
+    const requeue = (runAfter: number) =>
+      enqueueCopy(ctx, row.provider, { ...job, to }, runAfter);
+    await withLease(
+      ctx,
+      config,
+      row,
+      () => requeue(requeueDelay()),
+      async () => {
+        let credentials: ProviderCredentials;
+        try {
+          credentials = await forAccount(ctx, config, row.account, "create");
+        } catch (e) {
+          await copied({ held: false, failure: describeError(e, []) });
+          return;
+        }
+        const secrets = credentialSecrets(credentials);
+        const actx = adapterContext(credentials, secrets);
+        let held: boolean;
+        try {
+          const images = adapter.images;
+          if (!images?.copy) throw capability("images.copy");
+          const found = await images.get(actx, providerId, row.location);
+          if (found === null) {
+            if (fresh(row)) {
+              await requeue(
+                (row.madeAt ?? 0) + CONSISTENCY_WINDOW_MS - Date.now(),
+              );
+            } else {
+              await copied({
+                held: false,
+                failure: "notFound: the image is gone at the provider",
+              });
+            }
+            return;
+          }
+          assertOwned(
+            adapter,
+            "image",
+            found,
+            { fleetId: config.fleetId, rowFleetId: row.fleetId },
+            "copied",
+          );
+          const image = await images.copy(actx, {
+            imageId: providerId,
+            name: row.name,
+            from: row.location ?? "",
+            to,
+            fleetId: row.fleetId,
+            token: row.token,
+          });
+          held = image.state === "available";
+        } catch (e) {
+          if (fleetErrorData(e)) {
+            await copied({ held: false, failure: describeError(e, secrets) });
+            return;
+          }
+          if (!isProviderCallError(e)) rethrowScrubbed(e, secrets);
+          const failure = await providerFailure(
+            e,
+            adapter,
+            "delete",
+            secrets,
+            requeue,
+          );
+          if (failure !== "requeued") await copied({ held: false, failure });
+          return;
+        }
+        await copied({ held });
+      },
+    );
+    return null;
+  },
+});
+
+/**
+ * Reads an image row's state, and whether each location a `sameObject`
+ * copy is transferring to holds it yet (`get` there answers once it does).
+ * Queued by `reconcile.tick` while an image is pending.
+ */
+export const refreshImage = internalAction({
+  args: vJob,
+  returns: v.null(),
+  handler: async (ctx, job) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null) return null;
+    const { row, config } = loaded;
+    const providerId = row.providerId;
+    const images = adapterFor(row.provider).images;
+    if (row.status !== "created" || providerId === undefined || !images) {
+      return null;
+    }
+    const adapter = adapterFor(row.provider);
+    const note = (reason: string) =>
+      ctx.runMutation(internal.resources.noteFailure, { ...job, reason });
+    const requeue = (runAfter: number) =>
+      enqueueRefresh(ctx, row.provider, job, runAfter);
+    await withLease(
+      ctx,
+      config,
+      row,
+      () => requeue(requeueDelay()),
+      async () => {
+        let credentials: ProviderCredentials;
+        try {
+          credentials = await forAccount(ctx, config, row.account, "read");
+        } catch (e) {
+          await note(describeError(e, []));
+          return;
+        }
+        const secrets = credentialSecrets(credentials);
+        const actx = adapterContext(credentials, secrets);
+        let state: string | null;
+        const held: string[] = [];
+        try {
+          const image = await images.get(actx, providerId, row.location);
+          state = image?.state ?? null;
+          for (const at of row.pendingLocations ?? []) {
+            const there = await images.get(actx, providerId, at);
+            if (there?.state === "available") held.push(at);
+          }
+        } catch (e) {
+          if (!isProviderCallError(e)) rethrowScrubbed(e, secrets);
+          const failure = await providerFailure(
+            e,
+            adapter,
+            "read",
+            secrets,
+            requeue,
+          );
+          if (failure !== "requeued") await note(failure);
+          return;
+        }
+        // Not listed just after it was made: `tick` reads it again.
+        if (state === null && fresh(row)) return;
+        await ctx.runMutation(internal.resources.imageRefreshed, {
+          ...job,
+          state,
+          held,
+        });
+      },
+    );
+    return null;
+  },
+});
+
+// ---------------------------------------------------------------------------
+// Attach after create
+// ---------------------------------------------------------------------------
+
+/**
+ * Attaches what a `created` server could not take in its create call:
+ * `afterCreate` firewalls, then an `afterReady` reserved IP, each checked
+ * to be this fleet's first (attaching another fleet's IP would move it). A
+ * refusal leaves the server `created`, with the reason on its `failure`; a
+ * reserved IP's raises `attachFailed`. A busy or failing provider is
+ * retried by the pool (`attachDone` takes over when retries run out).
+ */
+export const attach = internalAction({
+  args: vJob,
+  returns: v.null(),
+  handler: async (ctx, job) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null) return null;
+    const { row, config } = loaded;
+    const serverId = row.providerId;
+    if (
+      row.kind !== "server" ||
+      (row.status !== "created" && row.status !== "booted") ||
+      serverId === undefined
+    ) {
+      return null;
+    }
+    const adapter = adapterFor(row.provider);
+    const caps = adapter.capabilities;
+    const requeue = (runAfter: number) =>
+      enqueueAttach(ctx, row.provider, job, runAfter);
+    await withLease(
+      ctx,
+      config,
+      row,
+      () => requeue(requeueDelay()),
+      async () => {
+        let step: "firewall" | "reservedIp" = "firewall";
+        const failed = (reason: string) =>
+          ctx.runMutation(internal.resources.attachFailed, {
+            ...job,
+            reason,
+            ...(step === "reservedIp" && row.reservedIp !== undefined
+              ? { reservedIp: row.reservedIp }
+              : {}),
+          });
+        let credentials: ProviderCredentials;
+        try {
+          credentials = await forAccount(ctx, config, row.account, "create");
+        } catch (e) {
+          await failed(describeError(e, []));
+          return;
+        }
+        const secrets = credentialSecrets(credentials);
+        const actx = adapterContext(credentials, secrets);
+        const owned = { fleetId: config.fleetId };
+        try {
+          const firewalls = adapter.firewalls;
+          if (
+            caps.firewalls &&
+            caps.firewalls.attach === "afterCreate" &&
+            firewalls
+          ) {
+            for (const id of row.firewalls ?? []) {
+              const fw = await ctx.runQuery(internal.resources.loadRow, { id });
+              if (fw?.providerId === undefined) continue;
+              const found = await firewalls.get(
+                actx,
+                fw.providerId,
+                fw.location,
+              );
+              if (found === null) throw missing(fw, `firewall ${fw._id}`);
+              assertOwned(
+                adapter,
+                "firewall",
+                found,
+                { ...owned, rowFleetId: fw.fleetId },
+                "attached",
+              );
+              await firewalls.attach(
+                actx,
+                fw.providerId,
+                serverId,
+                fw.location,
+              );
+            }
+          }
+          step = "reservedIp";
+          const ips = adapter.reservedIps;
+          if (
+            row.reservedIp !== undefined &&
+            caps.reservedIps &&
+            caps.reservedIps.attach === "afterReady" &&
+            ips?.attach
+          ) {
+            const ip = await ctx.runQuery(internal.resources.loadRow, {
+              id: row.reservedIp,
+            });
+            if (ip?.providerId === undefined) {
+              throw new FleetError(
+                "NOT_FOUND",
+                "the reserved IP's row is gone",
+              );
+            }
+            const found = await ips.get(actx, ip.providerId, ip.location);
+            // A miss just after the IP was made is retried (thrown).
+            if (found === null) throw missing(ip, "reserved IP");
+            assertOwned(
+              adapter,
+              "reservedIp",
+              found,
+              { ...owned, rowFleetId: ip.fleetId },
+              "attached",
+            );
+            await ips.attach(actx, ip.providerId, serverId, ip.location);
+            await ctx.runMutation(internal.resources.markAttached, {
+              ...job,
+              reservedIp: ip._id,
+            });
+          }
+        } catch (e) {
+          if (fleetErrorData(e)) {
+            await failed(describeError(e, secrets));
+            return;
+          }
+          if (!isProviderCallError(e)) rethrowScrubbed(e, secrets);
+          const failure = await providerFailure(
+            e,
+            adapter,
+            "delete",
+            secrets,
+            requeue,
+          );
+          if (failure !== "requeued") await failed(failure);
+        }
+      },
+    );
+    return null;
+  },
+});
 
 // ---------------------------------------------------------------------------
 // Delete

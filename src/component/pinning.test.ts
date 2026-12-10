@@ -1,0 +1,364 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript } from "../../test/app/script.js";
+import { NOW, setup } from "../../test/harness.js";
+import { FAKE_CAPABILITIES, type FakeCall } from "../providers/fake.js";
+import { registerAdapter, resetAdapters } from "../providers/registry.js";
+import type { FleetAdapter } from "../providers/types.js";
+import type { FleetOptions } from "../shared/types.js";
+import { candidateSupports, unsupported } from "./pinning.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetAdapters();
+});
+
+const callsOf = (fake: { calls: FakeCall[] }, method: string) =>
+  fake.calls.filter((c) => c.method === method);
+
+type Setup = ReturnType<typeof setup>;
+
+const TWO_ACCOUNTS: FleetOptions["accounts"] = [
+  { id: "main", provider: "hetzner" },
+  { id: "other", provider: "hetzner" },
+];
+
+const twoAccounts = (provider: "hetzner" | "aws" | "digitalocean") =>
+  TWO_ACCOUNTS.map((a) => ({ ...a, provider }));
+
+/** A created server in `main`/`loc-a`, snapshotted; returns the image's row id. */
+async function snapshotted(s: Setup): Promise<string> {
+  const server = await s.created();
+  const id = await s.t.run((ctx) =>
+    s.fleet.snapshot(ctx, { server, name: "golden" }),
+  );
+  await s.settle();
+  return id;
+}
+
+const imageArg = (s: Setup, i: number) =>
+  (
+    callsOf(s.fake, "servers.create")[i]?.args[0] as
+      | { image?: string }
+      | undefined
+  )?.image;
+
+describe("reserved IP pinning", () => {
+  test("create with an IP pins account and location", async () => {
+    const s = setup({ options: { accounts: TWO_ACCOUNTS } });
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    const before = await s.rows("resources");
+    await expect(
+      s.create({ reservedIp: ipId, location: "loc-b" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+    await expect(
+      s.create({ reservedIp: ipId, account: "other" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+    expect(await s.rows("resources")).toEqual(before);
+    const id = await s.created({ reservedIp: ipId });
+    expect(await s.row(id)).toMatchObject({
+      status: "created",
+      account: "main",
+      location: "loc-a",
+    });
+  });
+
+  test("an IP that is not created yet is refused", async () => {
+    const s = setup();
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await expect(s.create({ reservedIp: ipId })).rejects.toMatchObject({
+      data: { code: "VALIDATION" },
+    });
+  });
+});
+
+describe("image pinning", () => {
+  test("image pins account only on a non-regional provider", async () => {
+    const s = setup({ options: { accounts: TWO_ACCOUNTS } });
+    const imageId = await snapshotted(s);
+    const image = await s.row(imageId);
+    expect(image).toMatchObject({
+      kind: "image",
+      status: "created",
+      account: "main",
+      source: expect.any(String),
+    });
+    expect(image?.location).toBeUndefined();
+    await expect(
+      s.create({ image: imageId, account: "other" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+    const id = await s.created({
+      image: imageId,
+      location: "loc-b",
+      name: "web-2",
+    });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(imageArg(s, 1)).toBe(image?.providerId);
+  });
+
+  test("account and location on a regional one", async () => {
+    const s = setup({
+      provider: "aws",
+      capabilities: {
+        images: { regional: true, copy: "newObject", snapshotReboots: true },
+      },
+      options: { accounts: twoAccounts("aws") },
+    });
+    const imageId = await snapshotted(s);
+    const image = await s.row(imageId);
+    expect(image).toMatchObject({ location: "loc-a", group: imageId });
+    await expect(
+      s.create({ image: imageId, location: "loc-b" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+    await expect(
+      s.create({ image: imageId, account: "other" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+
+    // A copy is its own row, joined by `group`; the original's id now
+    // reaches the copy's location, with the copy's provider id.
+    const copyId = await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.settle();
+    expect(copyId).not.toBe(imageId);
+    const copy = await s.row(copyId);
+    expect(copy).toMatchObject({
+      kind: "image",
+      status: "created",
+      location: "loc-b",
+      group: imageId,
+      source: imageId,
+    });
+    expect(copy?.providerId).not.toBe(image?.providerId);
+    const id = await s.created({
+      image: imageId,
+      location: "loc-b",
+      name: "web-2",
+    });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(imageArg(s, 1)).toBe(copy?.providerId);
+  });
+
+  test("a snapshot of a server not listed yet waits, never fails", async () => {
+    const s = setup();
+    const server = await s.created();
+    // As AWS just after a create: the server reads as missing once.
+    const realGet = s.fake.servers.get;
+    let misses = 1;
+    s.fake.servers.get = async (ctx, id, location) =>
+      misses-- > 0 ? null : realGet(ctx, id, location);
+    const imageId = await s.t.run((ctx) =>
+      s.fleet.snapshot(ctx, { server, name: "golden" }),
+    );
+    await s.settle();
+    expect(await s.row(imageId)).toMatchObject({ status: "created" });
+    expect(callsOf(s.fake, "images.snapshot")).toHaveLength(1);
+  });
+
+  test("a base image reference is resolved in the create's location", async () => {
+    const s = setup({
+      provider: "aws",
+      capabilities: {
+        images: { regional: true, copy: "newObject", snapshotReboots: true },
+      },
+    });
+    const id = await s.created({
+      image: { base: "debian-12" },
+      location: "loc-b",
+    });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(callsOf(s.fake, "images.resolveBase")[0]?.args).toEqual([
+      "debian-12",
+      "loc-b",
+    ]);
+    expect(imageArg(s, 0)).toBe("base-debian-12-loc-b");
+  });
+});
+
+describe("sameObject images", () => {
+  const SAME = {
+    provider: "digitalocean" as const,
+    capabilities: {
+      images: {
+        regional: true,
+        copy: "sameObject" as const,
+        snapshotReboots: false,
+      },
+    },
+  };
+
+  test("a sameObject copy writes no second row", async () => {
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    const copyId = await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.settle();
+    expect(copyId).toBe(imageId);
+    const images = (await s.rows("resources")).filter(
+      (r) => r.kind === "image",
+    );
+    expect(images).toHaveLength(1);
+    expect(images[0]).toMatchObject({
+      imageLocations: ["loc-a", "loc-b"],
+    });
+    expect(images[0]?.pendingLocations ?? []).toEqual([]);
+    expect(callsOf(s.fake, "images.copy")).toHaveLength(1);
+    expect(s.fake.resources("image")).toHaveLength(1);
+  });
+
+  test("pinning to a sameObject image after a transfer accepts the new region", async () => {
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    const image = await s.row(imageId);
+    await expect(
+      s.create({ image: imageId, location: "loc-b" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.settle();
+    const id = await s.created({
+      image: imageId,
+      location: "loc-b",
+      name: "web-2",
+    });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(imageArg(s, 1)).toBe(image?.providerId);
+  });
+
+  test("deleting a transferred sameObject image calls delete once", async () => {
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.settle();
+    await s.t.run((ctx) => s.fleet.delete(ctx, imageId));
+    await s.settle();
+    expect(await s.row(imageId)).toMatchObject({ status: "deleted" });
+    expect(callsOf(s.fake, "images.delete")).toHaveLength(1);
+    expect(s.fake.resources("image")).toEqual([]);
+  });
+
+  test("a pending transfer is accepted once the region holds the image", async () => {
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    // As DigitalOcean: the transfer is pending, and `get` in the new
+    // region answers only once it lands.
+    const images = s.fake.images as NonNullable<FleetAdapter["images"]>;
+    const realGet = images.get;
+    const realCopy = images.copy as NonNullable<typeof images.copy>;
+    let landed = false;
+    images.copy = async (ctx, i) => ({
+      ...(await realCopy(ctx, i)),
+      state: "pending",
+    });
+    images.get = async (ctx, id, location) =>
+      location === "loc-b" && !landed ? null : realGet(ctx, id, location);
+    registerAdapter("digitalocean", s.fake);
+
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.settle();
+    expect(await s.row(imageId)).toMatchObject({
+      imageLocations: ["loc-a"],
+      pendingLocations: ["loc-b"],
+    });
+    await expect(
+      s.create({ image: imageId, location: "loc-b" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+
+    await s.advance(2 * 60_000);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect(await s.row(imageId)).toMatchObject({
+      imageLocations: ["loc-a"],
+      pendingLocations: ["loc-b"],
+    });
+
+    landed = true;
+    await s.advance(2 * 60_000);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    const r = await s.row(imageId);
+    expect(r).toMatchObject({ imageLocations: ["loc-a", "loc-b"] });
+    expect(r?.pendingLocations ?? []).toEqual([]);
+    expect(r?.nextCheckAt).toBeUndefined();
+    const id = await s.created({
+      image: imageId,
+      location: "loc-b",
+      name: "web-2",
+    });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+  });
+
+  test("copy on a provider without it throws CAPABILITY", async () => {
+    const s = setup({
+      capabilities: {
+        images: { regional: false, copy: false, snapshotReboots: false },
+      },
+    });
+    const imageId = await snapshotted(s);
+    await expect(
+      s.t.run((ctx) =>
+        s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+      ),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "images.copy" },
+    });
+  });
+});
+
+describe("candidateSupports", () => {
+  const web = {
+    name: "web",
+    inbound: [{ protocol: "tcp" as const, sources: ["0.0.0.0/0"] }],
+  };
+  const egress = {
+    ...web,
+    outbound: [{ protocol: "tcp" as const, sources: ["0.0.0.0/0"] }],
+  };
+
+  test("names the capability a candidate's provider lacks", () => {
+    const noOutbound = {
+      ...FAKE_CAPABILITIES,
+      firewalls: { attach: "atCreate" as const, outbound: false },
+    };
+    expect(candidateSupports(noOutbound, { firewalls: [web] })).toBe(true);
+    expect(candidateSupports(noOutbound, { firewalls: [egress] })).toBe(false);
+    expect(unsupported(noOutbound, { firewalls: [egress] })).toBe(
+      "firewalls.outbound",
+    );
+    // An empty outbound list is no outbound rule.
+    expect(
+      candidateSupports(noOutbound, { firewalls: [{ ...web, outbound: [] }] }),
+    ).toBe(true);
+    const bare = {
+      ...FAKE_CAPABILITIES,
+      firewalls: false as const,
+      sshKeys: false as const,
+      reservedIps: false as const,
+    };
+    expect(unsupported(bare, { firewalls: [web] })).toBe("firewalls");
+    expect(
+      unsupported(bare, { keySets: [{ name: "ops", publicKeys: ["k"] }] }),
+    ).toBe("sshKeys");
+    expect(unsupported(bare, { reservedIp: true })).toBe("reservedIps");
+    expect(unsupported(bare, {})).toBeNull();
+  });
+});

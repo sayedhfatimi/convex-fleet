@@ -65,19 +65,59 @@ export type CreateServerInput = {
   account: string;
   location: string;
   serverType: string;
-  /** A provider image id. */
-  image: string;
+  /**
+   * A provider image id; or a registered image's row id (from `snapshot` or
+   * `copy`), which pins the create to the image's account, and where the
+   * provider's images are regional, to the locations it is held in; or
+   * `{ base }`, a provider base-image reference (`"debian-12"`), resolved
+   * in the create's location.
+   */
+  image: string | { base: string };
   /** The app's name for it; where names carry the fleet id, `[a-z0-9-]`, at most 26 characters. */
   name: string;
   tenant?: string;
   /** Plain, non-secret data for the app's `bootScript` handle; stored on the row. */
   bootParams?: Record<string, Value>;
+  /**
+   * A reserved IP's row id (from `createReservedIp`): the create is pinned
+   * to its account and location, and the IP is bound to the server, at
+   * create or once it is ready, as the provider does it.
+   */
+  reservedIp?: string;
+  /** Declared firewalls, by name, made in the account (or its region) on first need. */
+  firewalls?: string[];
+  /** Declared key sets, by name, registered in the account (or its region) on first need. */
+  keySets?: string[];
   /** When the sweep deletes it, whatever the app does (ms since the epoch). */
   expiresAt?: number;
   /** The sweep never deletes a protected row's resource; a delete needs `unprotect` first. */
   protected?: boolean;
   /** The app's own cost figure, where the catalog has none (recorded with source `"app"`). */
   cost?: Omit<Cost, "source">;
+};
+
+/** What `createReservedIp` takes. */
+export type CreateReservedIpInput = {
+  /** A declared account's id. */
+  account: string;
+  location: string;
+  /** Default `"reserved-ip"`. */
+  name?: string;
+  tenant?: string;
+  /** The sweep never deletes a protected row's resource. */
+  protected?: boolean;
+};
+
+/** What `snapshot` takes. */
+export type SnapshotInput = {
+  /** The server's row id; it must be created. */
+  server: string;
+  name: string;
+  /** Ask the provider not to reboot the server, where a snapshot would. */
+  noReboot?: boolean;
+  /** Defaults to the server's. */
+  tenant?: string;
+  protected?: boolean;
 };
 
 export type ListInput = {
@@ -312,6 +352,51 @@ export class Fleet {
     });
   }
 
+  /**
+   * Registers a reserved IP and queues its create; returns its id. Deleting
+   * the server it is attached to never deletes it, so it can be bound to a
+   * new server later (`createServer({ reservedIp })`). Throws `CAPABILITY`
+   * where the provider has none.
+   */
+  async createReservedIp(
+    ctx: RunMutationCtx,
+    input: CreateReservedIpInput,
+  ): Promise<string> {
+    return await asMutation(ctx).runMutation(
+      this.component.resources.createReservedIp,
+      { config: await this.config(), ...input },
+    );
+  }
+
+  /**
+   * Snapshots a created server into an image, registered as its own row;
+   * returns the image's id, which `createServer({ image })` takes. Throws
+   * `CAPABILITY` where the provider has no images.
+   */
+  async snapshot(ctx: RunMutationCtx, input: SnapshotInput): Promise<string> {
+    return await asMutation(ctx).runMutation(
+      this.component.resources.snapshot,
+      { config: await this.config(), ...input },
+    );
+  }
+
+  /**
+   * Copies a registered image to another location, where the provider can
+   * (`CAPABILITY "images.copy"` otherwise); returns the id of the row that
+   * holds it there: a new row joined to the original (AWS), or the same
+   * row (DigitalOcean, whose copy keeps the image's id). Either way, the
+   * original's id then reaches that location in `createServer({ image })`.
+   */
+  async copy(
+    ctx: RunMutationCtx,
+    input: { image: string; location: string },
+  ): Promise<string> {
+    return await asMutation(ctx).runMutation(this.component.resources.copy, {
+      config: await this.config(),
+      ...input,
+    });
+  }
+
   async get(ctx: RunQueryCtx, id: string): Promise<ResourceInfo | null> {
     return await asQuery(ctx).runQuery(this.component.resources.get, { id });
   }
@@ -322,7 +407,8 @@ export class Fleet {
 
   /**
    * One reconciliation step, for the app's cron (every minute, say):
-   * resolves `unknown` rows by token and retries stuck deletes.
+   * resolves `unknown` rows by token, retries stuck deletes, reads pending
+   * images, and brings materialised firewalls to the declared rules.
    */
   async tick(ctx: RunMutationCtx): Promise<void> {
     await asMutation(ctx).runMutation(this.component.reconcile.tick, {
