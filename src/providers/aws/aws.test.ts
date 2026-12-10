@@ -1007,6 +1007,26 @@ describe("servers", () => {
     ]);
   });
 
+  // Found live (Task 19): CreateImage on a `stopping` instance is refused
+  // ("Instance is not in state 'running' or 'stopped'"), so `stopping` is
+  // not yet `off`; only `stopped` is.
+  test("a stopping instance is not off yet; a stopped one is", async () => {
+    const stopping = describeInstancesPending
+      .replace("<code>0</code>", "<code>64</code>")
+      .replace("<name>pending</name>", "<name>stopping</name>");
+    const stopped = describeInstancesPending
+      .replace("<code>0</code>", "<code>80</code>")
+      .replace("<name>pending</name>", "<name>stopped</name>");
+    expect(stopping).toContain("<name>stopping</name>");
+    const s = stub([
+      { action: "DescribeInstances", region: "eu-west-1", reply: ok(stopping) },
+      { action: "DescribeInstances", region: "eu-west-1", reply: ok(stopped) },
+    ]);
+    const id = "i-05e4d39f17ac88e74";
+    expect((await servers.get(s.ctx(), id, "eu-west-1"))?.state).toBe("other");
+    expect((await servers.get(s.ctx(), id, "eu-west-1"))?.state).toBe("off");
+  });
+
   test("get: InvalidInstanceID.NotFound is null", async () => {
     const s = stub([
       {

@@ -41,10 +41,14 @@ const LIVE_STATES = [
   "stopped",
 ];
 
+/**
+ * `stopping` is not `off` yet: CreateImage refuses an instance that is
+ * neither `running` nor `stopped` (found live, Task 19), so `off` means
+ * stopped; `stopping`, like any state not named here, is `other`.
+ */
 const STATE: Readonly<Record<string, ServerState>> = {
   pending: "pending",
   running: "running",
-  stopping: "off",
   stopped: "off",
   "shutting-down": "deleting",
 };
