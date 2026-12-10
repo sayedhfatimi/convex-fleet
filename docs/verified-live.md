@@ -84,4 +84,46 @@ Each adapter's live test runs against a real, throwaway account of its provider:
 
 ## Results
 
-No live test has run yet. Results will be recorded here, with the date, the accounts' regions and what passed and failed, as each adapter's test runs.
+Each adapter's results are recorded here, with the date, the account's location and what passed and failed. The live tests run from `test/live/` (its driver's header says how) against throwaway accounts, on a deployment of their own.
+
+### The component on a real deployment (2026-12-10)
+
+- **Fixed: provider request bodies.** Convex's runtime sends a `Request` object's body chunked, with no `Content-Length`. EC2's Query API reads such a body as empty, so every AWS call failed ("No action was supplied with this request"). Every provider request now goes out with its body buffered.
+- **Proven: the booted URL.** A real Hetzner server's boot script called the booted URL about 60 seconds after create, and the row moved to `booted`. The URL carries no token; the handler refuses a query string. The deployment's request logs could not be read back through the CLI to check this a second way.
+- **Proven: reconciliation by token.** A server made at the provider with a row's token, and that row left `unknown` (an imported row stood in for a create whose reply was lost), was found by its token on the next `tick`, moved to `created` with its provider id, and then deleted through `fleet.delete`.
+- **Proven: the sweep keeps to its own fleet.** On Hetzner, a dry run reported a planted orphan server and orphan firewall as `wouldDelete`, and another fleet id's firewall as `otherFleet`. The live run deleted the two orphans and only reported the other fleet's firewall.
+
+### Hetzner results (2026-12-10, hel1, cpx02)
+
+**Proven:**
+
+- **Create, boot and carrier.** A server created with a boot script, a declared firewall and a key set; the boot script ran and called the booted URL. The server, firewall, key, primary IP and snapshot all carry the fleet id and token in labels.
+- **Cost.** The cost recorded at creation is the catalog's (`0.0080000000` EUR/hour, `4.9900000000` a month).
+- **Power.** Reboot, off (a graceful shutdown) and on.
+- **Snapshot.** A snapshot of the powered-off server became `available`, was read as such by `tick`, and was deleted.
+- **Delete.** A server's own automatic primary IPs go with it.
+- **Primary IP create.** It is accepted with `location` and no `assignee_type`.
+- **Reserved IP.** The IP was bound at create, kept through the server's delete, and bound again by a second create. Deleted while its last server was still being torn down, it went without an error.
+- **Firewall rules.** A `udp` rule with no ports is stored and echoed as `1-65535`.
+- **Architecture.** It resolves from the base image's name (`ubuntu-24.04` on an x86 type).
+- **Prices.** They keep one precision (ten decimals) across two syncs, which raised no change event. A sample matches Hetzner's price page:
+  - the page's figures include a primary IPv4 at €0.50 a month (€0.0008 an hour);
+  - `cpx02` is €4.99 in hel1, €5.99 in fsn1 and nbg1, and €7.49 in sin;
+  - `cpx12` is €9.49 in hel1 and €11.49 in fsn1;
+  - `cpx22` is €16.49 in hel1;
+  - `cpx11` is €17.49 in ash;
+  - the page shows each of these €0.50 higher, which is the IPv4.
+- **Duplicate keys.** Hetzner refuses a public key a project already holds. The adapter reports this as a key already registered, "possibly under another fleet". One project per fleet, or a key per fleet.
+
+**Not proven:**
+
+- That `422 placement_error` is capacity: no capacity refusal could be provoked cheaply.
+- That `423 locked` on a delete is retried: no lock was seen.
+- That user data runs only for system images: no server was created from a snapshot.
+- That deleting a firewall still applied elsewhere answers `422 resource_in_use`: the firewall was deleted after its servers.
+- The IPv6 `/64`: not read back.
+
+**Found:**
+
+- **Automatic primary IPs.** Hetzner gives every server automatic primary IPs, IPv4 and IPv6, without labels. The reserved-IP listing includes them, so while any server exists the sweep reports its primary IPs as `unlabelled`. Nothing is deleted; it is only noise in the report.
+- **No costs on IPs and images.** Reserved IP and snapshot rows record no cost: the catalog has no prices for them.
