@@ -70,7 +70,7 @@ Each finding ([`AdoptFinding`](reference/types.md#adoptfinding)) has an action a
 - `noCarrier`: the row is written, but the resource carries no fleet id of this fleet's, because the adapter can't write one in place or the write was refused. A delete of such a row is refused (`FOREIGN`) until the resource is tagged by its owner.
 - `skipped`: no row was written (`otherFleet`, `registered`, `notFound` for an id not listed), or the row written was failed before its write landed (`gone`, `otherFleet`). A row failed that way stays protected, so nothing ever deletes that resource.
 
-`pending` counts writes not yet landed; `incomplete` says why a listing stopped early, and `failure` why a run stopped. Adoption raises no event of its own; a row failed during its write raises a `status` event.
+`pending` counts writes not yet landed; `incomplete` says why a listing stopped early, and `failure` why a run stopped. A stopped run still finishes only once its pending writes have landed, so each one's finding and row are settled first. Adoption raises no event of its own; a row failed during its write raises a `status` event.
 
 ## Where it looks
 

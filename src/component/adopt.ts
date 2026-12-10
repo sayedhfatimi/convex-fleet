@@ -574,7 +574,7 @@ export const pageDone = internalMutation({
   handler: async (ctx, { context, result }) => {
     if (result.kind === "success") return null;
     const run = await ctx.db.get(context.runId);
-    if (run === null || run.finishedAt !== undefined) return null;
+    if (run === null || stopped(run)) return null;
     await stop(
       ctx,
       run,
@@ -592,23 +592,30 @@ export const fail = internalMutation({
   returns: v.null(),
   handler: async (ctx, { runId, reason }) => {
     const run = await ctx.db.get(runId);
-    if (run === null || run.finishedAt !== undefined) return null;
+    if (run === null || stopped(run)) return null;
     await stop(ctx, run, reason);
     return null;
   },
 });
 
+/** A run whose listing is over (done, or stopped): a listing failure changes nothing. */
+const stopped = (run: Run) =>
+  run.finishedAt !== undefined || run.listedAt !== undefined;
+
+/**
+ * Stops the listing (`failure`). The run finishes once no carrier write is
+ * pending (`finishIfDone`): each one still settles its finding and row.
+ */
 async function stop(ctx: MutationCtx, run: Run, reason: string) {
   console.warn(
     `[convex-fleet] the adoption of ${run.account} ${run.kind} stopped: ${reason}`,
   );
-  const now = Date.now();
   await ctx.db.patch(run._id, {
-    listedAt: run.listedAt ?? now,
-    finishedAt: now,
+    listedAt: run.listedAt ?? Date.now(),
     cursor: undefined,
     failure: reason,
   });
+  await finishIfDone(ctx, run._id);
 }
 
 /**

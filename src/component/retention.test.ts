@@ -5,6 +5,9 @@ import { HOUR, NOW, type Row, setup } from "../../test/harness.js";
 import type { Fleet } from "../client/index.js";
 import { FAKE_ERRORS } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
+import type { AdapterContext } from "../providers/types.js";
+import { ProviderCallError } from "../shared/classify.js";
+import { internal } from "./_generated/api.js";
 import { RETENTION_ROWS_BATCH, RETENTION_SWEEP_BATCH } from "./retention.js";
 
 // Each test drives whole pools through fake time.
@@ -193,25 +196,6 @@ describe("retention", () => {
   test("protected rows, live rows and rows whose resource may still exist are never purged", async () => {
     const s = setup();
     const kept = s.makeFleet({ retention: RETAIN });
-    const runId = await insertSweepRun(
-      s,
-      { startedAt: NOW, finishedAt: NOW },
-      0,
-    );
-    const finding = (id: string, over: Record<string, unknown>) =>
-      s.inComponent((ctx) =>
-        ctx.db.insert("sweepFindings", {
-          runId,
-          account: "main",
-          kind: "server",
-          providerId: `p-${id}`,
-          id,
-          reason: "late: not deleted",
-          action: "reported",
-          at: OLD + HOUR,
-          ...over,
-        }),
-      );
     const [
       guarded,
       live,
@@ -219,10 +203,8 @@ describe("retention", () => {
       unverifiable,
       unverifiableDeleted,
       lateImage,
-      reported,
-      swept,
-      listed,
-      seenBefore,
+      present,
+      stampedBefore,
     ] = await insertRows(s, [
       { protected: true },
       {
@@ -244,41 +226,19 @@ describe("retention", () => {
           "unverifiable: the create's outcome is unknown and a reservedIp here carries no token to find it by (timeout)",
         kind: "reservedIp",
       },
+      // The sweep listed these resources after their rows ended.
       failedRow({
         kind: "image",
         failedBy: "miss",
         failure: "not found at the provider by its token within 24 h",
-        providerId: "img-late",
+        presentAt: OLD + HOUR,
       }),
-      { providerId: "p-reported" },
-      { providerId: "p-swept" },
-      { providerId: "p-listed" },
-      { providerId: "p-seen-before" },
+      { providerId: "p-present", presentAt: OLD + HOUR },
+      // A stamp from before the row ended says nothing about now.
+      { providerId: "p-before", presentAt: OLD - HOUR },
     ]);
-    // The sweep last saw these resources after their rows ended.
-    await finding(lateImage as string, {});
-    await finding(reported as string, {
-      reason: "refused: the delete was refused",
-    });
-    // ...and this one it deleted after reporting it.
-    await finding(swept as string, { at: OLD + HOUR });
-    await finding(swept as string, {
-      at: OLD + 2 * HOUR,
-      action: "deleted",
-      reason: "orphan: its row is deleted",
-    });
-    // A finding from before the row ended says nothing about now.
-    await finding(seenBefore as string, { at: OLD - HOUR });
-    await s.inComponent((ctx) =>
-      ctx.db.insert("sightings", {
-        account: "main",
-        kind: "server",
-        providerId: "p-listed",
-        firstSeen: OLD - DAY,
-        lastSeen: OLD + HOUR,
-      }),
-    );
 
+    const at = Date.now();
     await drain(s, kept);
     expect(await ids(s)).toEqual(
       new Set([
@@ -288,15 +248,16 @@ describe("retention", () => {
         unverifiable,
         unverifiableDeleted,
         lateImage,
-        reported,
-        listed,
+        present,
       ]),
     );
+    expect(stampedBefore).toBeDefined();
     expect((await s.row(stray as string))?.retainedSince).toBeUndefined();
-    // Kept rows are looked at again a `rows` later, not every tick.
-    expect((await s.row(guarded as string))?.retainedSince).toBeGreaterThan(
-      NOW - HOUR,
-    );
+    // Kept rows are looked at again a `rows` later, not every tick: their
+    // clock is the tick's time.
+    const clock = (await s.row(guarded as string))?.retainedSince as number;
+    expect(clock - at).toBeGreaterThanOrEqual(0);
+    expect(clock - at).toBeLessThan(1000);
   });
 
   test("a row failed by a miss is kept through the image miss window", async () => {
@@ -356,12 +317,19 @@ describe("retention", () => {
       ...over,
     });
     const [head] = await insertRows(s, [failedRow(chain())]);
+    const server = s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token: "chainlatest00001" },
+    });
     const [second, latest] = await insertRows(s, [
       failedRow(chain({ attemptOf: head, attempt: { index: 1, of: 3 } })),
       chain({
         attemptOf: head,
         attempt: { index: 2, of: 3 },
         status: "booted",
+        token: "chainlatest00001",
+        providerId: server.providerId,
+        location: "loc-a",
         desired: { present: true },
         deletedAt: undefined,
         retainedSince: undefined,
@@ -374,14 +342,13 @@ describe("retention", () => {
       { id: latest, status: "booted" },
     );
 
-    // The latest attempt ends: the chain waits until it too is old enough.
-    await s.inComponent((ctx) =>
-      ctx.db.patch(latest as string, {
-        status: "deleted",
-        deletedAt: NOW,
-        retainedSince: NOW,
-      }),
-    );
+    // The latest attempt ends, deleted through the first id: the chain
+    // waits until it too is old enough.
+    await s.t.run((ctx) => kept.delete(ctx, head as string));
+    await s.settle();
+    const ended = await s.row(latest as string);
+    expect(ended).toMatchObject({ status: "deleted" });
+    expect(ended?.retainedSince).toBe(ended?.deletedAt);
     await s.advance(6 * DAY);
     await drain(s, kept);
     expect(await ids(s)).toEqual(new Set([head, second, latest]));
@@ -540,6 +507,278 @@ describe("retention", () => {
     const fresh = await sighting("fresh", NOW - DAY);
     await tick(s, kept);
     expect(await ids(s, "sightings")).toEqual(new Set([fresh]));
+  });
+
+  test("a chain longer than one tick's budget is kept whole; one that fits goes in one tick", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: RETAIN });
+    const chainOf = async (length: number) => {
+      const [head] = await insertRows(s, [
+        failedRow({ region: "eu", attempt: { index: 0, of: length } }),
+      ]);
+      const later = await insertRows(
+        s,
+        Array.from({ length: length - 1 }, (_, i) =>
+          failedRow({
+            region: "eu",
+            attemptOf: head,
+            attempt: { index: i + 1, of: length },
+          }),
+        ),
+      );
+      return [head as string, ...later];
+    };
+    const long = await chainOf(RETENTION_ROWS_BATCH + 5);
+    const fits = await chainOf(RETENTION_ROWS_BATCH);
+    for (let i = 0; i < 6; i++) await tick(s, kept);
+    expect(await ids(s)).toEqual(new Set(long));
+    // Never half purged: `get` of the first id still answers.
+    expect(
+      await s.t.run((ctx) => kept.get(ctx, long[0] as string)),
+    ).toMatchObject({ attemptOf: long[0] });
+    expect(fits).toHaveLength(RETENTION_ROWS_BATCH);
+  });
+
+  test("an ended row whose resource the sweep still sees survives its sweep history, and is never swept as an orphan", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: { rows: "7d", sweep: "1d" } });
+    const token = "lateimage0000001";
+    const failedAt = NOW - 2 * DAY;
+    const [row] = await insertRows(s, [
+      failedRow({
+        kind: "image",
+        token,
+        failedAt,
+        retainedSince: failedAt,
+        failedBy: "miss",
+        failure: "not found at the provider by its token within 24 h",
+      }),
+    ]);
+    const image = s.fake.seed("image", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token },
+    });
+    const sweep = async () => {
+      await s.t.run((ctx) => kept.sweep(ctx));
+      await s.settle();
+    };
+    await sweep();
+    const late = (await s.rows("sweepFindings")).find(
+      (f) => f.providerId === image.providerId,
+    );
+    expect(late).toMatchObject({
+      id: row,
+      reason: expect.stringMatching(/^late: /),
+    });
+    const stamped = (await s.row(row as string))?.presentAt as number;
+    expect(stamped).toBeGreaterThan(failedAt);
+
+    // Sweeps stop for 10 days: the history is purged, the row stays.
+    await s.advance(10 * DAY);
+    await drain(s, kept);
+    await drain(s, kept, "sweepFindings");
+    expect(await s.rows("sweepFindings")).toHaveLength(0);
+    expect(await s.rows("sweepRuns")).toHaveLength(0);
+    expect(await ids(s)).toEqual(new Set([row]));
+
+    // The next sweep still reports it late; it is not deleted.
+    await sweep();
+    expect(s.fake.resources("image")).toHaveLength(1);
+    expect(
+      (await s.rows("sweepFindings")).map((f) => String(f.reason).slice(0, 5)),
+    ).toEqual(["late:"]);
+
+    // Deleted at the provider: a complete listing no longer has it, the
+    // stamp goes, and the row is purged once `rows` has passed again.
+    await s.fake.images?.delete({} as AdapterContext, image.providerId);
+    await sweep();
+    expect((await s.row(row as string))?.presentAt).toBeUndefined();
+    await s.advance(8 * DAY);
+    await drain(s, kept);
+    expect(await s.rows("resources")).toHaveLength(0);
+  });
+
+  test("a row whose orphan the sweep couldn't delete is kept; one it deleted is purged", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: RETAIN });
+    const refusedToken = "refusedorphan001";
+    const goneToken = "deletedorphan001";
+    const [refused, gone] = await insertRows(s, [
+      { token: refusedToken },
+      { token: goneToken },
+    ]);
+    const stuck = s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token: refusedToken },
+    });
+    s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token: goneToken },
+    });
+    s.fake.onCall = (call) => {
+      if (
+        call.method === "servers.delete" &&
+        call.args[0] === stuck.providerId
+      ) {
+        throw new ProviderCallError(FAKE_ERRORS.invalid);
+      }
+    };
+    await s.t.run((ctx) => kept.sweep(ctx));
+    await s.settle();
+    expect(s.fake.resources("server").map((r) => r.providerId)).toEqual([
+      stuck.providerId,
+    ]);
+    const reasons = (await s.rows("sweepFindings")).map((f) => [
+      f.id,
+      f.action,
+    ]);
+    expect(reasons).toEqual(
+      expect.arrayContaining([
+        [refused, "reported"],
+        [gone, "deleted"],
+      ]),
+    );
+    expect((await s.row(gone as string))?.presentAt).toBeUndefined();
+    await drain(s, kept);
+    expect(await ids(s)).toEqual(new Set([refused]));
+    // Every remove job has finished: nothing is pending on the run.
+    expect((await s.rows("sweepRuns")).map((r) => r.pending ?? 0)).toEqual(
+      (await s.rows("sweepRuns")).map(() => 0),
+    );
+  });
+
+  test("a sweep run with removes in flight is kept until they finish", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: RETAIN });
+    const longAgo = NOW - 31 * DAY;
+    const runId = await insertSweepRun(
+      s,
+      { startedAt: longAgo, finishedAt: longAgo },
+      2,
+    );
+    await s.inComponent((ctx) => ctx.db.patch(runId, { pending: 1 }));
+    await drain(s, kept, "sweepFindings");
+    expect(await ids(s, "sweepRuns")).toEqual(new Set([runId]));
+    expect(await s.rows("sweepFindings")).toHaveLength(2);
+    await s.inComponent((ctx) => ctx.db.patch(runId, { pending: 0 }));
+    await tick(s, kept);
+    expect(await s.rows("sweepRuns")).toHaveLength(0);
+    expect(await s.rows("sweepFindings")).toHaveLength(0);
+  });
+
+  test("a stopped adoption finishes only once its carrier writes settle, and keeps its history till then", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: RETAIN });
+    await tick(s, kept);
+    const configHash = (await s.rows("config"))[0]?.hash as string;
+    const longAgo = NOW - 31 * DAY;
+    const { runId, findingId, rowId } = await s.inComponent(async (ctx) => {
+      const runId = await ctx.db.insert("adoptRuns", {
+        account: "main",
+        provider: "hetzner",
+        kind: "server",
+        match: { namePrefix: "box" },
+        startedAt: longAgo,
+        adopted: 1,
+        noCarrier: 0,
+        skipped: 0,
+        pending: 1,
+      });
+      const rowId = await ctx.db.insert("resources", {
+        kind: "server",
+        account: "main",
+        provider: "hetzner",
+        configHash,
+        fleetId: "dev",
+        token: "adoptedbox000001",
+        name: "box",
+        providerId: "srv-box",
+        status: "booted",
+        desired: { present: true },
+        protected: true,
+        adopted: true,
+        createdAt: longAgo,
+      });
+      const findingId = await ctx.db.insert("adoptFindings", {
+        runId,
+        providerId: "srv-box",
+        id: rowId,
+        action: "adopted",
+        reason: "carrierQueued: the fleet id and token are being put on it",
+        at: longAgo,
+      });
+      return { runId, findingId, rowId };
+    });
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.adopt.fail, {
+        runId,
+        configHash,
+        reason: "the listing ran out of retries",
+      }),
+    );
+    const stopped = await s.row(runId);
+    expect(stopped).toMatchObject({
+      failure: "the listing ran out of retries",
+    });
+    expect(stopped?.finishedAt).toBeUndefined();
+    await s.advance(31 * DAY);
+    await drain(s, kept, "adoptFindings");
+    expect(await ids(s, "adoptRuns")).toEqual(new Set([runId]));
+
+    // The write settles: gone, so the row fails; then the run finishes.
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.adopt.settleLabel, {
+        runId,
+        configHash,
+        rowId,
+        findingId,
+        outcome: "gone",
+      }),
+    );
+    expect(await s.row(rowId)).toMatchObject({ status: "failed" });
+    expect((await s.row(runId))?.finishedAt).toEqual(expect.any(Number));
+  });
+
+  test("rows shaped like 0.1.0's, with none of the new fields, are read and purged", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: RETAIN });
+    const legacy = (over: Record<string, unknown>) => ({
+      retainedSince: undefined,
+      failedAt: undefined,
+      ...over,
+    });
+    const [deleted, failed, live] = await insertRows(s, [
+      legacy({}),
+      legacy({
+        status: "failed",
+        deletedAt: undefined,
+        failedBy: "refused",
+        failure: "invalid: the request is invalid",
+      }),
+      legacy({
+        status: "created",
+        deletedAt: undefined,
+        desired: { present: true },
+      }),
+    ]);
+    const legacyRun = await insertSweepRun(
+      s,
+      { startedAt: NOW - 31 * DAY, finishedAt: NOW - 31 * DAY },
+      1,
+    );
+    expect(
+      await s.t.run((ctx) => kept.get(ctx, failed as string)),
+    ).toMatchObject({ status: "failed" });
+    await drain(s, kept);
+    // A deleted row is counted from its `deletedAt`; a failed one, whose
+    // failure time was never recorded, from when retention first saw it.
+    expect(await ids(s)).toEqual(new Set([failed, live]));
+    expect(await s.rows("sweepRuns")).toHaveLength(0);
+    expect(legacyRun).toBeDefined();
+    expect(deleted).toBeDefined();
+    await s.advance(8 * DAY);
+    await drain(s, kept);
+    expect(await ids(s)).toEqual(new Set([live]));
   });
 
   test("the config hash changes when retention changes", async () => {

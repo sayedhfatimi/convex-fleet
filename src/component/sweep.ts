@@ -502,7 +502,13 @@ export const advance = internalMutation({
 // The decision
 // ---------------------------------------------------------------------------
 
-type Counts = { deleted: number; wouldDelete: number; reported: number };
+type Counts = {
+  deleted: number;
+  wouldDelete: number;
+  reported: number;
+  /** Removes queued (the run's `pending`). */
+  pending: number;
+};
 
 type Env = {
   run: Run;
@@ -544,7 +550,7 @@ export const decide = internalMutation({
       grace: graceMs(config),
       now: Date.now(),
       location,
-      counts: { deleted: 0, wouldDelete: 0, reported: 0 },
+      counts: { deleted: 0, wouldDelete: 0, reported: 0, pending: 0 },
     };
     const { taken, decidedIds } = await decideWithin(
       ctx,
@@ -558,6 +564,9 @@ export const decide = internalMutation({
       deleted: run.deleted + counts.deleted,
       wouldDelete: run.wouldDelete + counts.wouldDelete,
       reported: run.reported + counts.reported,
+      ...(counts.pending > 0
+        ? { pending: (run.pending ?? 0) + counts.pending }
+        : {}),
     });
     return taken;
   },
@@ -679,6 +688,13 @@ async function decideOne(
     null;
   for (const r of live) {
     if (r.providerId === item.providerId) await sawRow(ctx, r, item, now);
+  }
+  // A deleted or failed row whose resource is still listed: retention
+  // keeps it while a sweep keeps listing it.
+  for (const r of rows) {
+    if (!isLive(r) && r.presentAt !== now) {
+      await ctx.db.patch(r._id, { presentAt: now });
+    }
   }
   if (owner !== null) {
     const finding = { item, row: owner, env };
@@ -812,7 +828,9 @@ async function decideOne(
     await wouldDelete(ctx, finding, reason);
     return;
   }
-  // Recorded once the delete lands (`removed`).
+  // Recorded once the delete lands (`removed`); the run counts it pending
+  // until its job completes (`removeDone`).
+  env.counts.pending++;
   await enqueueRemove(
     ctx,
     run.provider,
@@ -1007,8 +1025,8 @@ export const blocker = internalQuery({
  */
 export const remove = internalAction({
   args: vRemoveJob,
-  returns: v.null(),
-  handler: async (ctx, job) => {
+  returns: v.union(v.null(), v.literal("requeued")),
+  handler: async (ctx, job): Promise<null | "requeued"> => {
     const loaded = await ctx.runQuery(internal.sweep.loadRun, {
       runId: job.runId,
       configHash: job.configHash,
@@ -1018,6 +1036,9 @@ export const remove = internalAction({
     const adapter = adapterFor(run.provider);
     const refuse = (refusal: string) =>
       ctx.runMutation(internal.sweep.removeRefused, { ...job, refusal });
+    // A requeued remove goes on as a new job: this one's completion leaves
+    // the run's `pending` as it is.
+    let requeued = false;
     await runOwned(
       ctx,
       config,
@@ -1025,7 +1046,10 @@ export const remove = internalAction({
       {
         purpose: "delete",
         op: "delete",
-        requeue: (runAfter) => enqueueRemove(ctx, run.provider, job, runAfter),
+        requeue: async (runAfter) => {
+          requeued = true;
+          await enqueueRemove(ctx, run.provider, job, runAfter);
+        },
         onFailure: refuse,
       },
       async (actx) => {
@@ -1057,7 +1081,7 @@ export const remove = internalAction({
         }
       },
     );
-    return null;
+    return requeued ? "requeued" : null;
   },
 });
 
@@ -1086,6 +1110,11 @@ export const removed = internalMutation({
     await ctx.db.patch(run._id, { deleted: run.deleted + 1 });
     const seen = await sightingOf(ctx, run, job.providerId);
     if (seen !== null) await ctx.db.delete(seen._id);
+    // Its row no longer has a resource the sweep sees.
+    const row = job.rowId === undefined ? null : await ctx.db.get(job.rowId);
+    if (row !== null && row.presentAt !== undefined) {
+      await ctx.db.patch(row._id, { presentAt: undefined });
+    }
     await emit(
       ctx,
       await configByHash(ctx, job.configHash),
@@ -1112,11 +1141,21 @@ export const removeRefused = internalMutation({
   },
 });
 
-/** The pool's verdict on an orphan's delete: retries that ran out are reported. */
+/**
+ * The pool's verdict on an orphan's delete: the run has one remove fewer
+ * pending (unless it was requeued as a new job), and retries that ran out
+ * are reported.
+ */
 export const removeDone = internalMutation({
   args: vOnCompleteArgs(vRemove),
   returns: v.null(),
   handler: async (ctx, { context, result }) => {
+    const requeued =
+      result.kind === "success" && result.returnValue === "requeued";
+    const run = requeued ? null : await ctx.db.get(context.runId);
+    if (run !== null && (run.pending ?? 0) > 0) {
+      await ctx.db.patch(run._id, { pending: (run.pending ?? 0) - 1 });
+    }
     if (result.kind === "success") return null;
     await refused(
       ctx,
@@ -1177,7 +1216,7 @@ async function refused(
  * listing has seen since the run started (this run, or one overlapping
  * it) is marked `observed.missing` and reported, `MISSING_BATCH` rows a
  * step. A row made within `CONSISTENCY_WINDOW_MS` of the run's start is
- * skipped: the provider may not list it yet. Then `prune`.
+ * skipped: the provider may not list it yet. Then `unlisted`.
  */
 export const missing = internalMutation({
   args: {
@@ -1252,6 +1291,41 @@ export const missing = internalMutation({
         status: "booted",
         cursor: null,
       });
+    } else {
+      await ctx.scheduler.runAfter(0, internal.sweep.unlisted, job);
+    }
+    return null;
+  },
+});
+
+/**
+ * After a complete listing: each deleted or failed row of the run's
+ * account and kind whose resource a sweep had listed (`presentAt`), but no
+ * listing has since the run started, no longer has one there, so
+ * retention may purge it. `PRUNE_BATCH` rows a step; then `prune`.
+ */
+export const unlisted = internalMutation({
+  args: vRunJob,
+  returns: v.null(),
+  handler: async (ctx, { runId, configHash }) => {
+    const run = await ctx.db.get(runId);
+    if (run === null || run.finishedAt !== undefined) return null;
+    const stale = await ctx.db
+      .query("resources")
+      .withIndex("by_present", (q) =>
+        q
+          .eq("account", run.account)
+          .eq("kind", run.kind)
+          .gte("presentAt", 0)
+          .lt("presentAt", run.startedAt),
+      )
+      .take(PRUNE_BATCH);
+    for (const row of stale) {
+      await ctx.db.patch(row._id, { presentAt: undefined });
+    }
+    const job = { runId, configHash };
+    if (stale.length === PRUNE_BATCH) {
+      await ctx.scheduler.runAfter(0, internal.sweep.unlisted, job);
     } else {
       await ctx.scheduler.runAfter(0, internal.sweep.prune, {
         ...job,

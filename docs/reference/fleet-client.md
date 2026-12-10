@@ -35,6 +35,7 @@ Construct one `Fleet` per mount of the component, at module level in a file of y
 - `names undeclared account`: a region candidate names an account not declared.
 - `bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler`: `bootUrlBase` isn't one.
 - `invalid duration: "`: `sweep.grace`, `bootDeadline`, `retention.rows` or `retention.sweep` isn't a duration.
+- `retention.sweep must be at least `: `retention.sweep` is shorter than a day (`"1d"`).
 
 **Behaviour:**
 
@@ -222,15 +223,17 @@ What [`tick`](background.md#tick) purges, and after how long. Optional: without 
 
 **Fields:**
 
-- `rows` (`string`), optional. A register row that became `deleted` or `failed` longer ago than this is purged. Never purged: a protected row; a live row; a row whose resource may still exist (a create whose outcome could never be known, `unverifiable`; a row failed because its token wasn't found, for 24 hours after; a row whose resource the sweep has seen since the row ended, such as a `late` image); and a failover chain while any attempt in it is live, which goes only whole. A duration such as `"30d"`.
-- `sweep` (`string`), optional. Sweep runs and adoption runs that finished longer ago than this are purged with their findings, and so are sightings the sweep hasn't listed for that long. A run still going is never purged. A duration such as `"90d"`.
+- `rows` (`string`), optional. A register row that became `deleted` or `failed` longer ago than this is purged. Never purged: a protected row; a live row; a row whose resource may still exist (a create whose outcome could never be known, `unverifiable`; a row failed because its token wasn't found, for 24 hours after; a row whose resource a sweep listed after the row ended, such as a `late` image or an orphan whose delete was refused, until a complete listing no longer has it); and a failover chain while any attempt in it is live, which goes only whole. No minimum. A duration such as `"30d"`.
+- `sweep` (`string`), optional. At least `"1d"`. Sweep runs and adoption runs that finished longer ago than this are purged with their findings, and so are sightings the sweep hasn't listed for that long. A run still going is never purged, nor one whose orphan deletes or carrier writes have not all completed. The minimum leaves each run's late work time to land, and your app time to read the findings. A duration such as `"90d"`.
 
 **Behaviour:**
 
 - Each `tick` purges in bounded batches after its reconciliation: at most 50 register writes and 50 sweep-history deletes, so a backlog clears over successive ticks and never delays reconciliation.
 - A row kept for one of the reasons above is looked at again a `rows` later.
+- A failover chain longer than 50 rows (more attempts than one tick purges) is kept.
+- Whether the sweep still sees a row's resource is kept on the row itself, so purging the sweep's history never lets a row go whose resource is still there.
 - A purged row drops out of [`usage`](register.md#usage): with `rows` set, `usage` over a period that ended longer ago than `rows` is incomplete. `get` of a purged row's id returns `null`; a surviving row that names it (a server's `reservedIp`, `firewalls` and `keyRows`, an image's `source` and `group`) keeps the id.
-- Rows that became `deleted` or `failed` before 0.1.1 are never purged.
+- A row that became `deleted` or `failed` before 0.1.1 is counted from its `deletedAt`, or, for a `failed` one (whose failure time was never recorded), from when retention first sees it.
 
 **See also:** [The register](../the-register.md#retention), [The sweep](../the-sweep.md#retention).
 

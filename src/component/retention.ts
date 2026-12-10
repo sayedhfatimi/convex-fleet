@@ -1,4 +1,4 @@
-import { type FleetConfig, MAX_BATCH } from "../shared/types.js";
+import { type FleetConfig, MIN_SWEEP_RETENTION } from "../shared/types.js";
 import { parseDuration } from "../shared/units.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
@@ -15,12 +15,15 @@ import {
  *
  * - `rows`: register rows `deleted` or `failed` longer ago are purged,
  *   except a protected row, a live one, and one whose resource may still
- *   exist (`keeps`). A failover chain goes only as a whole, once every row
- *   in it qualifies. A row kept now has its clock (`retainedSince`) moved
- *   to now, so it is looked at again a `rows` later and never holds up the
- *   rows behind it.
- * - `sweep`: sweep and adoption runs finished longer ago, with their
- *   findings, and sightings not listed for that long.
+ *   exist (`keeps`). A failover chain goes only as a whole, in one tick,
+ *   once every row in it qualifies; a chain longer than one tick's budget
+ *   is kept. A row kept now has its clock (`retainedSince`) moved to now,
+ *   so it is looked at again a `rows` later and never holds up the rows
+ *   behind it. A row that ended before 0.1.1 gets its clock first
+ *   (`backfill`).
+ * - `sweep`: sweep and adoption runs finished longer ago (at least
+ *   `MIN_SWEEP_RETENTION_MS`), with their findings, once no work they
+ *   queued is pending; and sightings not listed for that long.
  *
  * A row that names a purged row keeps the id (a server's `reservedIp`,
  * `firewalls` and `keyRows`, an image's `source` and `group`): every reader
@@ -29,12 +32,15 @@ import {
 
 /**
  * Register writes one tick's retention makes at most: purged rows, and
- * clocks moved on. With reconciliation's 100 rows and the sweep history's
- * budget, a tick stays within `MAX_BATCH`.
+ * clocks set or moved on. A failover chain longer than this is never
+ * purged. With reconciliation's 100 rows and the sweep history's budget, a
+ * tick stays within `MAX_BATCH`.
  */
 export const RETENTION_ROWS_BATCH = 50;
 /** Sweep-history deletes one tick's retention makes at most. */
 export const RETENTION_SWEEP_BATCH = 50;
+/** `MIN_SWEEP_RETENTION` in ms: a shorter `retention.sweep` is taken as this. */
+const MIN_SWEEP_RETENTION_MS = parseDuration(MIN_SWEEP_RETENTION) * 1000;
 
 type Row = Doc<"resources">;
 
@@ -46,7 +52,9 @@ export async function retain(
 ): Promise<void> {
   const { rows, sweep } = config.retention ?? {};
   if (rows !== undefined) await purgeRows(ctx, now, now - ms(rows));
-  if (sweep !== undefined) await purgeSweeps(ctx, now - ms(sweep));
+  if (sweep !== undefined) {
+    await purgeSweeps(ctx, now - Math.max(ms(sweep), MIN_SWEEP_RETENTION_MS));
+  }
 }
 
 const ms = (duration: string) => parseDuration(duration) * 1000;
@@ -57,13 +65,14 @@ async function purgeRows(
   now: number,
   cutoff: number,
 ): Promise<void> {
+  let writes = await backfill(ctx, now, RETENTION_ROWS_BATCH);
+  if (writes >= RETENTION_ROWS_BATCH) return;
   const due = await ctx.db
     .query("resources")
     .withIndex("by_retained", (q) =>
       q.gte("retainedSince", 0).lte("retainedSince", cutoff),
     )
-    .take(RETENTION_ROWS_BATCH);
-  let writes = 0;
+    .take(RETENTION_ROWS_BATCH - writes);
   for (const { _id } of due) {
     if (writes >= RETENTION_ROWS_BATCH) return;
     // Gone already if it was purged with an earlier row's chain.
@@ -77,19 +86,57 @@ async function purgeRows(
       continue;
     }
     const chain = await chainOf(ctx, row);
-    if (chain === null || (await anyKept(ctx, chain, now, cutoff))) {
+    if (chain === null || chain.some((r) => keeps(r, now, cutoff))) {
       await ctx.db.patch(row._id, { retainedSince: now });
       writes++;
       continue;
     }
-    // A chain goes whole, in one tick.
-    if (writes > 0 && writes + chain.length > RETENTION_ROWS_BATCH) return;
+    // A chain goes whole, in one tick: one that doesn't fit what is left
+    // waits for the next.
+    if (writes + chain.length > RETENTION_ROWS_BATCH) return;
     for (const member of chain) await ctx.db.delete(member._id);
     writes += chain.length;
   }
 }
 
-/** When a terminal row ended; `undefined` for a live row (or one that ended before 0.1.1). */
+/**
+ * Starts the clock on rows that ended before 0.1.1 (no `retainedSince`):
+ * a `deleted` row's at its `deletedAt`; a `failed` row's, whose failure
+ * time was never recorded, at `now` (its `failedAt` from then on), so it
+ * is kept a full `rows` from here. Returns the writes made, at most
+ * `budget`.
+ */
+async function backfill(
+  ctx: MutationCtx,
+  now: number,
+  budget: number,
+): Promise<number> {
+  let writes = 0;
+  for (const status of ["deleted", "failed"] as const) {
+    const legacy = await ctx.db
+      .query("resources")
+      .withIndex("by_status_retained", (q) =>
+        q.eq("status", status).eq("retainedSince", undefined),
+      )
+      .take(budget - writes);
+    for (const row of legacy) {
+      await ctx.db.patch(
+        row._id,
+        status === "deleted"
+          ? { retainedSince: row.deletedAt ?? now }
+          : {
+              failedAt: row.failedAt ?? now,
+              retainedSince: row.failedAt ?? now,
+            },
+      );
+    }
+    writes += legacy.length;
+    if (writes >= budget) break;
+  }
+  return writes;
+}
+
+/** When a terminal row ended; `undefined` for a live row. */
 function endedAt(row: Row): number | undefined {
   if (row.status === "deleted") return row.deletedAt;
   if (row.status === "failed") return row.failedAt;
@@ -98,8 +145,8 @@ function endedAt(row: Row): number | undefined {
 
 /**
  * A server row's whole failover chain (the first attempt and every later
- * one), or the row alone; `null` past `MAX_BATCH` attempts (too many to
- * judge in one tick, so kept).
+ * one), or the row alone; `null` for a chain longer than one tick's
+ * budget (`RETENTION_ROWS_BATCH`), which is kept.
  */
 async function chainOf(ctx: MutationCtx, row: Row): Promise<Row[] | null> {
   if (row.kind !== "server") return [row];
@@ -108,21 +155,9 @@ async function chainOf(ctx: MutationCtx, row: Row): Promise<Row[] | null> {
   const later = await ctx.db
     .query("resources")
     .withIndex("by_attempt_of", (q) => q.eq("attemptOf", headId))
-    .take(MAX_BATCH);
-  if (later.length === MAX_BATCH) return null;
-  return head === null ? later : [head, ...later];
-}
-
-async function anyKept(
-  ctx: MutationCtx,
-  rows: Row[],
-  now: number,
-  cutoff: number,
-): Promise<boolean> {
-  for (const row of rows) {
-    if (await keeps(ctx, row, now, cutoff)) return true;
-  }
-  return false;
+    .take(RETENTION_ROWS_BATCH);
+  const chain = head === null ? later : [head, ...later];
+  return chain.length > RETENTION_ROWS_BATCH ? null : chain;
 }
 
 /**
@@ -130,14 +165,11 @@ async function anyKept(
  * `cutoff`; or its resource may still exist. That covers a create whose
  * outcome could never be known (`unverifiable`), a row failed by a miss
  * within `IMAGE_MISS_WINDOW_MS` of it (the resource may yet appear), and a
- * resource the sweep has seen since the row ended (`sweepSawIt`).
+ * resource a sweep listed after the row ended and no complete listing has
+ * missed since (`presentAt`, kept on the row itself, so it holds whatever
+ * happens to the sweep's history).
  */
-async function keeps(
-  ctx: MutationCtx,
-  row: Row,
-  now: number,
-  cutoff: number,
-): Promise<boolean> {
+function keeps(row: Row, now: number, cutoff: number): boolean {
   if (row.protected) return true;
   const ended = endedAt(row);
   if (ended === undefined || ended > cutoff) return true;
@@ -149,76 +181,42 @@ async function keeps(
   if (missed && now < (row.failedAt ?? ended) + IMAGE_MISS_WINDOW_MS) {
     return true;
   }
-  return await sweepSawIt(ctx, row, ended);
+  return row.presentAt !== undefined && row.presentAt >= ended;
 }
 
 /**
- * Whether the sweep saw the row's resource still there after the row
- * ended: listed it while the row was live later than that (`sweptAt`),
- * listed it since (its sighting), or last found it with anything but a
- * delete (a `late` image, a refused delete, a dry run's `wouldDelete`).
- */
-async function sweepSawIt(
-  ctx: MutationCtx,
-  row: Row,
-  ended: number,
-): Promise<boolean> {
-  if (row.sweptAt !== undefined && row.sweptAt >= ended) return true;
-  const providerId = row.providerId;
-  if (providerId !== undefined) {
-    const seen = await ctx.db
-      .query("sightings")
-      .withIndex("by_provider_id", (q) =>
-        q
-          .eq("account", row.account)
-          .eq("kind", row.kind)
-          .eq("providerId", providerId),
-      )
-      .first();
-    if (seen !== null && seen.lastSeen >= ended) return true;
-  }
-  const last = await ctx.db
-    .query("sweepFindings")
-    .withIndex("by_row", (q) => q.eq("id", row._id).gte("at", ended))
-    .order("desc")
-    .first();
-  return (
-    last !== null &&
-    last.action !== "deleted" &&
-    !last.reason.startsWith("missing:")
-  );
-}
-
-/**
- * Sweep runs, then adoption runs, finished at or before `cutoff` (each
- * run's findings first, the run once none is left), then sightings last
- * listed at or before it: `RETENTION_SWEEP_BATCH` deletes at most. A run
- * still going (no `finishedAt`) is never purged.
+ * Sweep runs, then adoption runs, finished at or before `cutoff` with no
+ * work pending (each run's findings first, the run once none is left),
+ * then sightings last listed at or before it: `RETENTION_SWEEP_BATCH`
+ * deletes at most. A run still going is never purged, and nor is one
+ * whose removes or carrier writes have not all completed.
  */
 async function purgeSweeps(ctx: MutationCtx, cutoff: number): Promise<void> {
   let budget = RETENTION_SWEEP_BATCH;
-  while (budget > 0) {
-    const run = await ctx.db
-      .query("sweepRuns")
-      .withIndex("by_finished", (q) =>
-        q.gte("finishedAt", 0).lte("finishedAt", cutoff),
-      )
-      .first();
-    if (run === null) break;
+  const sweepRuns = await ctx.db
+    .query("sweepRuns")
+    .withIndex("by_finished", (q) =>
+      q.gte("finishedAt", 0).lte("finishedAt", cutoff),
+    )
+    .take(RETENTION_SWEEP_BATCH);
+  for (const run of sweepRuns) {
+    if (budget <= 0) return;
+    if ((run.pending ?? 0) > 0) continue;
     const findings = await ctx.db
       .query("sweepFindings")
       .withIndex("by_run", (q) => q.eq("runId", run._id))
       .take(budget);
     budget = await dropRun(ctx, run._id, findings, budget);
   }
-  while (budget > 0) {
-    const run = await ctx.db
-      .query("adoptRuns")
-      .withIndex("by_finished", (q) =>
-        q.gte("finishedAt", 0).lte("finishedAt", cutoff),
-      )
-      .first();
-    if (run === null) break;
+  const adoptRuns = await ctx.db
+    .query("adoptRuns")
+    .withIndex("by_finished", (q) =>
+      q.gte("finishedAt", 0).lte("finishedAt", cutoff),
+    )
+    .take(RETENTION_SWEEP_BATCH);
+  for (const run of adoptRuns) {
+    if (budget <= 0) return;
+    if (run.pending > 0) continue;
     const findings = await ctx.db
       .query("adoptFindings")
       .withIndex("by_run", (q) => q.eq("runId", run._id))

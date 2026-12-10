@@ -62,11 +62,11 @@ export const watchFirst: FleetOptions["sweep"] = { dryRun: true, grace: "2h" };
 
 ## Retention
 
-Every run's findings and every sighting stay unless you turn on [`retention.sweep`](reference/fleet-client.md#optionsretention). With it set, each [`tick`](reference/background.md#tick) purges sweep runs, and [adoption](adoption.md) runs, that finished longer ago than that duration, with their findings, and the sightings (when a resource without a creation time was first and last listed) the sweep hasn't listed for that long. A run still going is never purged, and each tick deletes at most 50 of these, so a backlog clears over successive ticks.
+Every run's findings and every sighting stay unless you turn on [`retention.sweep`](reference/fleet-client.md#optionsretention). With it set, each [`tick`](reference/background.md#tick) purges sweep runs, and [adoption](adoption.md) runs, that finished longer ago than that duration, with their findings, and the sightings (when a resource without a creation time was first and last listed) the sweep hasn't listed for that long. A run still going is never purged, nor a sweep run whose orphan deletes, or an adoption run whose carrier writes, have not all completed. Each tick deletes at most 50 of these, so a backlog clears over successive ticks. `retention.sweep` is at least a day: the constructor refuses less with `VALIDATION`, so a run's late work has time to land and your app time to read the findings.
 
 [`sweepReport`](reference/background.md#sweepreport) of a purged run returns `null`. An orphan's delete that lands after its run was purged is not recorded on any run. Purging a resource's sighting only restarts its grace if it is listed again.
 
-`retention.rows` keeps a row the sweep last found still there after the row ended, and reads that from the findings, so set `retention.sweep` longer than the time between two sweeps.
+A row whose resource a sweep still lists after the row ended carries that on the row itself, so purging the findings never lets [`retention.rows`](the-register.md#retention) purge it: it is kept until the sweep deletes the resource or a complete listing no longer has it.
 
 ## Reading a run
 

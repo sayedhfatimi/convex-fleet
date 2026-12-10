@@ -135,6 +135,11 @@ describe("Fleet options", () => {
     expect(() =>
       build({ retention: { rows: "30d", sweep: "90d" } }),
     ).not.toThrow();
+    // The sweep's history outlives the work its runs started.
+    expect(() => build({ retention: { sweep: "23h" } })).toThrow(
+      /retention.sweep must be at least 1d/,
+    );
+    expect(() => build({ retention: { sweep: "1d" } })).not.toThrow();
   });
 });
 

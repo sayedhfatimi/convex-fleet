@@ -56,10 +56,10 @@ A row is never purged while any of these holds:
 
 - it is protected;
 - it is live (any status but `deleted` and `failed`);
-- its resource may still exist: a create whose outcome could never be known (`unverifiable`), a row failed because its token wasn't found (for 24 hours after it failed, since a slow snapshot may still appear), or a row whose resource the sweep has seen since the row ended (listed it, or last found it with anything but a delete, such as a `late` image);
-- it is part of a region create's failover chain and any attempt in that chain is live. A chain is purged only whole, once every row in it qualifies, so `get` of the first id keeps working while the chain is live.
+- its resource may still exist: a create whose outcome could never be known (`unverifiable`), a row failed because its token wasn't found (for 24 hours after it failed, since a slow snapshot may still appear), or a row whose resource a sweep listed after the row ended (a `late` image, an orphan whose delete was refused), until the sweep deletes it or a complete listing no longer has it. That is recorded on the row, so purging the sweep's history, or a sweep that stops running, never lets the row go;
+- it is part of a region create's failover chain and any attempt in that chain is live. A chain is purged only whole, once every row in it qualifies, so `get` of the first id keeps working while the chain is live. A chain longer than 50 rows is kept.
 
-A row kept for one of these reasons is looked at again a `rows` later. Each tick purges at most 50 register rows, after its reconciliation, so a backlog clears over successive ticks and never delays reconciliation. Rows that became `deleted` or `failed` before 0.1.1 have no end time recorded and are never purged.
+A row kept for one of these reasons is looked at again a `rows` later. Each tick purges at most 50 register rows, after its reconciliation, so a backlog clears over successive ticks and never delays reconciliation. A row that became `deleted` before 0.1.1 is counted from its `deletedAt`; one that became `failed` before 0.1.1 has no failure time recorded, so it is counted from when retention first sees it.
 
 A purged row is gone: `get` of its id returns `null`, and a surviving row that names it (a server's `reservedIp`, `firewalls` or `keyRows`, an image's `source` or `group`) keeps the id. A resource that appears at the provider after its row is purged has no row, so the sweep treats it as an orphan.
 
