@@ -1,0 +1,98 @@
+# Boot scripts
+
+This page covers the boot script your app renders for each server, how each provider takes it, the single-use booted URL a server calls once it is up, and the deadline after which a silent server raises `bootMissed`.
+
+## The handle
+
+Declare a `bootScript` handle, a query or an action, and the component calls it inside each server's create action, just before the provider call:
+
+```ts
+/**
+ * Renders a server's cloud-init, inside the create action, just before the
+ * provider call. `params` is the create's `bootParams`: plain, non-secret
+ * data. The script is readable through the provider's metadata service, so
+ * it holds no long-lived secret; the server's last step calls its
+ * single-use `bootedUrl`, which moves its row to `booted`.
+ */
+export const render = internalQuery({
+  args: bootScriptArgs,
+  returns: v.string(),
+  handler: async (_ctx, { id, bootedUrl, params }): Promise<string> => {
+    const role = typeof params.role === "string" ? params.role : "worker";
+    // JSON strings are valid YAML double-quoted scalars, so nothing the
+    // app passes can break out of its line.
+    return [
+      "#cloud-config",
+      "package_update: true",
+      "packages: [curl]",
+      "write_files:",
+      "  - path: /etc/fleet/server",
+      `    content: ${JSON.stringify(`id=${id}\nrole=${role}\n`)}`,
+      "runcmd:",
+      `  - [curl, -fsS, -X, POST, --retry, "10", ${JSON.stringify(bootedUrl)}]`,
+      "",
+    ].join("\n");
+  },
+});
+```
+
+It receives [`BootScriptArgs`](reference/types.md#bootscriptargs):
+
+- `id`: the server's row id (on a region create, this attempt's);
+- `tenant`: the row's tenant, or `null`;
+- `bootedUrl`: the URL the server calls once booted, single use;
+- `params`: the create's `bootParams`, plain data stored on the row.
+
+It returns the script as a string: cloud-init, or anything else the provider's image runs from its user data. The adapter encodes it for the provider and checks its size. The script is never stored, logged or put in an event, and it is scrubbed from any provider error text kept on the row. Each attempt of a region create renders its own, with its own booted URL.
+
+`bootParams` are stored on the row, so they are for plain data (a role, a version, a region label), never a secret: see [Security](security.md#boot-scripts).
+
+## Provider limits
+
+| Provider     | Encoding | Size limit, before encoding | Locations                                   |
+| ------------ | -------- | --------------------------- | ------------------------------------------- |
+| Hetzner      | plain    | 32,768 bytes                | every location                              |
+| AWS          | base64   | 16,384 bytes                | every region                                |
+| Vultr        | base64   | 65,536 bytes                | every location                              |
+| Linode       | base64   | 49,149 bytes                | regions with the `Metadata` capability      |
+| DigitalOcean | plain    | 65,536 bytes                | regions whose `features` include `metadata` |
+
+- A script over its provider's limit fails the create with `BOOT_SCRIPT_TOO_LARGE`, naming the size and the limit.
+- Linode's limit is 65,535 bytes once encoded, read strictly; Vultr documents none, and 64 KiB is the adapters' assumption. Both are for the live tests to settle ([Verified live](verified-live.md)).
+- On Linode and DigitalOcean only some locations take a boot script. The catalog records which (`bootScript` on each location), and a region create passes over a candidate whose location takes none, once the catalog has synced it.
+- Hetzner runs user data only for servers created from its system images. A server created from a snapshot there may never run its script, and shows up only as `bootMissed`. Use base images for servers that need a boot script on Hetzner.
+
+## The booted URL
+
+Each server's `bootedUrl` is `bootUrlBase` with a fresh random token appended as `?t=`. Mount the component's handler at the path of `bootUrlBase`, for `POST`:
+
+```ts
+import { httpRouter } from "convex/server";
+import { fleet } from "./fleet";
+
+const http = httpRouter();
+
+/**
+ * Where a booted server reports in: the path of `bootUrlBase`. The handler
+ * answers `204` once per server and a bodiless `404` to anything else.
+ */
+http.route({
+  path: "/fleet/booted",
+  method: "POST",
+  handler: fleet.bootedHandler(),
+});
+
+export default http;
+```
+
+- The server calls it once its boot script has done its work, for example as the script's last step: `curl -fsS -X POST --retry 10 "$URL"`.
+- The handler reads the token from the query string only, and keeps only its SHA-256. A `POST` with a live token answers `204` once, moves the row to `booted`, sets `bootedAt` and raises `booted` (and a `status` event). Anything else, a spent, wrong or expired token, another method, gets the same bodiless `404`.
+- The URL is single use: once it has been called, or once the deadline has passed, it is dead.
+- A server can call before its create's reply has reached the component (the row is still `creating` or `unknown`); the call is accepted, and the row is `booted`.
+- The events go to the `onEvent` handle of the fleet's options as they are when the server calls.
+
+## The deadline
+
+The deadline counts from when the row became `created`, not from the create call, so time spent waiting for an account slot or a lost reply doesn't use it up. It is `bootDeadline`, `"15m"` unless you set another duration (`"30m"`, `"1h"`). A server that hasn't called its URL by then raises `bootMissed`, once, and its URL is dead. The row stays `created`: what to do with a server that never booted (delete it, look at it) is your app's call.
+
+Without a `bootScript` handle, no URL reaches a server, so there is no deadline and no `bootMissed`.

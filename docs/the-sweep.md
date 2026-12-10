@@ -1,0 +1,83 @@
+# The sweep
+
+This page covers the sweep: a scheduled comparison of the register with what each declared account lists, which deletes only what is provably this deployment's and reports everything else of interest. It is how a resource that bills with no row, or a row whose resource is gone, comes to light.
+
+## Running it
+
+[`sweep`](reference/background.md#sweep) starts one run per declared account and resource kind, including accounts with no rows left, and returns the runs' ids. Each run lists the provider page by page as scheduled steps on the provider's work pool, one location at a time where the provider lists per location (AWS). Run it daily from a cron:
+
+```ts
+/** Daily (`crons.ts`): compares the register with every declared account. */
+export const sweep = internalMutation({
+  args: {},
+  returns: v.array(v.string()),
+  handler: async (ctx): Promise<string[]> => {
+    return await fleet.sweep(ctx);
+  },
+});
+```
+
+Nothing stops two sweeps from overlapping, so don't schedule them closer together than one takes.
+
+## What it deletes
+
+A provider resource is deleted only when all of these hold:
+
+1. it carries this deployment's fleet id;
+2. it isn't on a protected row;
+3. it is older than the grace, `sweep.grace` (an hour unless you set another duration). The age is the provider's creation time where it reports one, or else the time the sweep first saw the resource, so a resource without a creation time (AWS's addresses and security groups, Vultr's reserved IPs) waits a full grace from its first sighting;
+4. and it has no row, or a `deleted` or `failed` row (a create that failed, or a resource that appeared after its row was given up on), or a live row whose `expiresAt` has passed.
+
+An orphan's delete reads the resource again and checks its fleet id right before the delete. An expired row is deleted through its own row, as a call to [`delete`](reference/resources.md#delete) would be, so its status events follow. A reserved IP that a live server still holds is reported (`held`), never deleted for its expiry.
+
+## What it only reports
+
+Everything else of interest is reported, as a finding on the run and a `sweepReported` event, with a reason that starts with a word naming the case:
+
+| Reason prefix | What it found                                                                                             |
+| ------------- | --------------------------------------------------------------------------------------------------------- |
+| `unlabelled`  | a resource carrying no fleet id at all: made outside the fleet, or its label was removed                  |
+| `otherFleet`  | a resource carrying another fleet's id (another deployment's)                                             |
+| `carrierNone` | a resource of a kind its provider can't label (DigitalOcean's and Linode's reserved IPs) with no live row |
+| `protected`   | a protected row's resource that would otherwise be deleted                                                |
+| `held`        | an expired reserved IP that a live server holds                                                           |
+| `missing`     | a live row whose resource the provider no longer lists                                                    |
+| `refused`     | a delete the provider or the fleet-id check refused, or whose retries ran out                             |
+
+Reports repeat on every sweep while their condition holds. To quiet an `unlabelled` resource you mean to keep, [adopt](adoption.md) it: a live adopted row is silent.
+
+A live row whose resource is missing gets `observed.missing` and `missingSince`, the time it was first found missing, which [usage](usage.md#how-time-is-counted) stops counting at. The missing check runs only after a complete listing, and skips rows made within the last minute. A row is never deleted for being missing: your app decides.
+
+The sweep also finishes what reconciliation would: a listed resource matching an `unknown` row by its token makes the row `created`.
+
+## A dry run first
+
+With `sweep.dryRun`, every delete becomes a `wouldDelete` finding and a `sweepReported` event whose reason starts `dryRun: would delete`, and nothing is deleted. Start a new deployment this way, read its reports, then turn it off:
+
+```ts
+/** A new deployment's sweep: it reports what it would delete, and touches nothing younger than two hours. */
+export const watchFirst: FleetOptions["sweep"] = { dryRun: true, grace: "2h" };
+```
+
+## Reading a run
+
+[`sweepReport`](reference/background.md#sweepreport) returns a run's counters and its first 1,000 findings (`more` when there are more), each with the provider id, the location, the row id if there is one, the action (`deleted`, `wouldDelete` or `reported`) and the reason:
+
+```ts
+/** What one sweep run (an account and a kind) found. */
+export const sweepFindings = internalQuery({
+  args: { runId: v.string() },
+  returns: v.union(vSweepReport, v.null()),
+  handler: async (ctx, { runId }): Promise<SweepReport | null> => {
+    return await fleet.sweepReport(ctx, runId);
+  },
+});
+```
+
+- `finishedAt` is set once the run has listed everything and checked for missing rows. An orphan's delete lands after that, asynchronously, and its finding is written when it does.
+- `incomplete` says why a listing stopped early (a page cap, a repeated cursor). Missing resources weren't looked for on that run.
+- `failure` says why a run stopped: the credentials or the provider refused the listing.
+
+## Why not delete by name
+
+Deleting what looks like the app's by name prefix is unsafe while two deployments share a provider account: dev would delete prod's servers. The sweep deletes by fleet id only, and every delete, swept or called, checks the fleet id on the resource itself first. Give each deployment its own fleet id ([Security](security.md#a-fleet-id-per-deployment)).

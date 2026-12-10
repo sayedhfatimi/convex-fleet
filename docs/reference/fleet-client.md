@@ -1,0 +1,252 @@
+# Fleet client
+
+The `Fleet` class and the options you construct it with. Import it with `import { Fleet } from "@sayedhfatimi/convex-fleet"`. Its methods are on the other reference pages, grouped by what they do; the [overview](README.md#which-context-each-method-takes) lists which `ctx` each takes. The three handle options, `credentials`, `bootScript` and `onEvent`, are on [Hooks](hooks.md).
+
+## `Fleet`
+
+```ts
+new (component: ComponentApi, options: FleetOptions): Fleet;
+```
+
+Construct one `Fleet` per mount of the component, at module level in a file of your Convex functions, and import it everywhere. The constructor doesn't call Convex and needs no `ctx`: it checks every declaration and keeps both arguments as the public properties `component` and `options`.
+
+**Parameters:**
+
+- `component` ([`ComponentApi`](mounting.md#componentapi)), required. The mounted component, `components.<name>` from your generated `api` file, where `<name>` is the name you mounted it under (`fleet` by default).
+- `options` ([`FleetOptions`](types.md#fleetoptions)), required. The declarations and handles; each key has its entry below.
+
+**Returns:** a `Fleet`.
+
+**Errors:** the constructor throws `FleetError` with code `VALIDATION` for a declaration the component can't serve:
+
+- `a fleet id is 1 to 16 lower-case letters and digits`: `fleetId` is set but malformed. An empty one is accepted here and refused at the first create or delete (`NO_FLEET_ID`).
+- `duplicate`: two accounts, regions, firewalls or key sets share a name. The message names which.
+- `an account needs an id`: an account's `id` is empty.
+- `: concurrency must be a positive integer`: an account's `concurrency` isn't one.
+- `must be a type, or a prefix ending in "*"`: a `catalog.types` entry has a `*` anywhere but at its end.
+- `must be a location code`: a `catalog.locations` entry is empty or has a `*`.
+- `a simulated account needs an endpoint`: `simulated` without `endpoint`.
+- `an endpoint needs`: `endpoint` without `simulated`; a real account's override goes in `testEndpoints`.
+- `must be an http(s) URL`: a simulated account's `endpoint` is not an `http` or `https` URL; it may carry no user, password, query or fragment either.
+- `testEndpoints: undeclared account "`: a `testEndpoints` key names no declared account.
+- `a simulated account takes its`: a `testEndpoints` key names a simulated account.
+- `must be http:// (to a private IP or a single-label host)`: a test endpoint uses another scheme.
+- `must name a private IP or a single-label host, not "`: a test endpoint names a public host.
+- `names undeclared account`: a region candidate names an account not declared.
+- `bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler`: `bootUrlBase` isn't one.
+- `invalid duration: "`: `sweep.grace` or `bootDeadline` isn't a duration.
+
+**Behaviour:**
+
+- Every declaration is checked here, so a bad one fails when your functions load, not at the first create.
+- Each method call sends the component the declarations and the handles as plain data, never a credential. The component records them under their hash; each row keeps the hash it was created under, so a create's background work uses the declarations it was created with, while deletes, power changes, `tick` and the sweep use the calling deployment's.
+- Construct one `Fleet` per mount. Two instances whose declarations differ, on one mount, each bring a firewall they both declare back to their own rules on every call ([Firewalls and SSH keys](../firewalls-and-keys.md#kept-to-the-declared-rules)).
+
+**Example:**
+
+```ts
+/**
+ * The app's servers. Every account, region, firewall and key set is
+ * declared here, in code; credentials are not: the `credentials` query
+ * below reads them per call. `FLEET_ID` differs per deployment (`dev`,
+ * `prod`), so a deployment only ever deletes what it made.
+ */
+export const fleet = new Fleet(components.fleet, {
+  fleetId: process.env.FLEET_ID ?? "",
+  accounts: [
+    {
+      id: "hetzner-main",
+      provider: "hetzner",
+      catalog: { locations: ["fsn1", "nbg1"] },
+    },
+    {
+      id: "aws-main",
+      provider: "aws",
+      catalog: { types: ["t3.*"], locations: ["eu-central-1"] },
+    },
+  ],
+  regions: [
+    {
+      name: "eu",
+      candidates: [
+        {
+          account: "hetzner-main",
+          location: "fsn1",
+          serverType: "cx22",
+          image: "ubuntu-24.04",
+        },
+        {
+          account: "hetzner-main",
+          location: "nbg1",
+          serverType: "cx22",
+          image: "ubuntu-24.04",
+        },
+        {
+          account: "aws-main",
+          location: "eu-central-1",
+          serverType: "t3.small",
+          image: "ubuntu-24.04",
+        },
+      ],
+    },
+  ],
+  firewalls: [
+    {
+      name: "web",
+      inbound: [
+        { protocol: "tcp", ports: "22", sources: ["203.0.113.0/24"] },
+        { protocol: "tcp", ports: "443", sources: ["0.0.0.0/0", "::/0"] },
+      ],
+    },
+  ],
+  keySets: [
+    {
+      name: "ops",
+      publicKeys: [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyExampleOnlyExampleOnly ops@example.com",
+      ],
+    },
+  ],
+  credentials: { query: internal.fleet.credentials },
+  bootScript: { query: internal.bootScript.render },
+  onEvent: internal.fleet.onEvent,
+  bootUrlBase: `${process.env.CONVEX_SITE_URL}/fleet/booted`,
+});
+```
+
+**See also:** [What your app writes](../what-your-app-writes.md#the-client), [Get started](../get-started/README.md).
+
+## `component`
+
+```ts
+public component: ComponentApi,
+```
+
+The first constructor argument, kept as a public property. The methods of `Fleet` call the component's functions through it.
+
+## `options`
+
+```ts
+public options: FleetOptions,
+```
+
+The second constructor argument, kept as a public property, as given.
+
+## `options.fleetId`
+
+```ts
+fleetId: string;
+```
+
+This deployment's fleet id: 1 to 16 lower-case letters and digits. Required.
+
+**Behaviour:**
+
+- Every resource the component makes carries it, and nothing is deleted, by a call or by the sweep, unless it carries it. Dev and prod must have different fleet ids.
+- An empty fleet id is accepted by the constructor, so a deployment without the variable set still loads; every create, delete, power change, `tick`, sweep and adoption then throws `NO_FLEET_ID`.
+- Read it from an environment variable: `fleetId: process.env.FLEET_ID ?? ""`.
+
+**See also:** [Security](../security.md#a-fleet-id-per-deployment).
+
+## `options.accounts`
+
+```ts
+accounts: AccountDecl[];
+```
+
+The provider accounts the fleet uses. Required; it may be empty. Each ([`AccountDecl`](types.md#accountdecl)) has these fields:
+
+**Fields:**
+
+- `id` (`string`), required. Your id for the account, unique among them. Rows, calls, region candidates and the `credentials` handle name it.
+- `provider` ([`ProviderName`](types.md#providername)), required. The account's provider.
+- `catalog` (`{ types?: string[]; locations?: string[] }`), optional. What the catalog sync keeps: server types, each a name or a prefix ending in `*`, and location codes. Without `types`, AWS keeps the types its candidates in the declared regions name, and every other provider every type.
+- `concurrency` (`number`), default `4`. The most provider calls in flight for the account at once.
+- `simulated` (`true`), optional. The account talks to a stand-in at `endpoint`, never to the provider, and the `credentials` handle is never asked for it.
+- `endpoint` (`string`), optional. A simulated account's stand-in: an `http` or `https` URL without a query or fragment. Required with `simulated`, refused without it.
+
+**See also:** [Accounts and credentials](../accounts-and-credentials.md).
+
+## `options.regions`
+
+```ts
+regions?: RegionDecl[];
+```
+
+Declared regions, each a name and its ordered candidates ([`RegionDecl`](types.md#regiondecl), [`RegionCandidate`](types.md#regioncandidate)). Optional; region names must be unique, and every candidate must name a declared account.
+
+**See also:** [Regions and failover](../regions-and-failover.md).
+
+## `options.firewalls`
+
+```ts
+firewalls?: FirewallDecl[];
+```
+
+Declared firewalls, each a name, its inbound rules and optional outbound rules ([`FirewallDecl`](types.md#firewalldecl)). Optional; names must be unique. A firewall is made in each account (or location) the first time a server there names it, and kept to these rules by `tick`.
+
+**See also:** [Firewalls and SSH keys](../firewalls-and-keys.md).
+
+## `options.keySets`
+
+```ts
+keySets?: KeySetDecl[];
+```
+
+Declared SSH key sets, each a name and its public keys ([`KeySetDecl`](types.md#keysetdecl)). Optional; names must be unique.
+
+**See also:** [Firewalls and SSH keys](../firewalls-and-keys.md).
+
+## `options.sweep`
+
+```ts
+sweep?: { dryRun?: boolean; grace?: string };
+```
+
+How the sweep behaves. Optional.
+
+**Fields:**
+
+- `dryRun` (`boolean`), default `false`. Every delete becomes a `wouldDelete` finding and a `sweepReported` event; nothing is deleted.
+- `grace` (`string`), default `"1h"`. Nothing younger is touched or reported by the sweep, and an `unknown` server row is given up on (`failed`) only after it. A duration such as `"30m"` or `"2h"`; [`DEFAULT_SWEEP_GRACE`](types.md#default_sweep_grace).
+
+**See also:** [The sweep](../the-sweep.md#a-dry-run-first).
+
+## `options.bootDeadline`
+
+```ts
+bootDeadline?: string;
+```
+
+How long after a server becomes `created` it has to call its booted URL before `bootMissed` is raised. Optional; defaults to `"15m"` ([`DEFAULT_BOOT_DEADLINE`](types.md#default_boot_deadline)). Only servers created while a `bootScript` handle is declared have a deadline.
+
+**See also:** [Boot scripts](../boot-scripts.md#the-deadline).
+
+## `options.bootUrlBase`
+
+```ts
+bootUrlBase: string;
+```
+
+The URL your app mounts [`bootedHandler`](background.md#bootedhandler) at, such as `` `${process.env.CONVEX_SITE_URL}/fleet/booted` ``. Required: an `http` or `https` URL without a query or fragment. Each server's booted URL is this with `?t=<token>` appended.
+
+**See also:** [Boot scripts](../boot-scripts.md#the-booted-url).
+
+## `options.testEndpoints`
+
+```ts
+testEndpoints?: Record<string, string>;
+```
+
+Per real account (by id), a stand-in for its provider's API, for tests and CI probes. Optional. The app's real credentials go with each call, so only `http://` to a private IP literal (`10/8`, `172.16/12`, `192.168/16`, `127/8`, `::1`, `fc00::/7`) or to a single-label host name is accepted, checked at construction and again before every call. A simulated account takes its `endpoint` instead.
+
+**Example:**
+
+```ts
+/** CI: a real account's calls go to a mock on the job's own network, with the app's real credentials. */
+export const ciEndpoints: FleetOptions["testEndpoints"] = {
+  "hetzner-main": "http://hetzner-mock:4010",
+};
+```
+
+**See also:** [Test endpoints](../accounts-and-credentials.md#test-endpoints).

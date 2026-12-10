@@ -1,0 +1,183 @@
+# Accounts and credentials
+
+This page covers declared accounts, the `credentials` handle that hands the component a provider token for each call, what each provider's token needs, and the two stand-ins for a provider: simulated accounts and test endpoints.
+
+## Accounts
+
+An account is a provider account, declared in code with an id your app chooses and its provider: one of `hetzner`, `aws`, `vultr`, `linode` and `digitalocean`. A deployment may declare several per provider, two Hetzner projects, say:
+
+```ts
+  accounts: [
+    {
+      id: "hetzner-main",
+      provider: "hetzner",
+      catalog: { locations: ["fsn1", "nbg1"] },
+    },
+    {
+      id: "aws-main",
+      provider: "aws",
+      catalog: { types: ["t3.*"], locations: ["eu-central-1"] },
+    },
+  ],
+```
+
+- **The id** is what every row records, what region candidates and calls name (`account: "hetzner-main"`), and what the `credentials` handle is asked about. Account ids must be unique; the constructor refuses a duplicate. Keep an account declared while rows use it: the sweep and the catalog visit declared accounts only, so an account no longer declared is never swept.
+- **`catalog`** narrows what the catalog sync holds for the account, by server type (`"t3.*"` ends in one `*` for a prefix) and by location. It limits what the catalog holds, not what can be created. See [Catalog and prices](catalog-and-prices.md#what-the-catalog-holds).
+- **`concurrency`** caps how many provider calls the component makes for the account at once, across every kind of work (creates, deletes, the sweep's pages, the catalog). It defaults to 4. A job that finds every slot taken waits a few seconds and queues itself again.
+
+The sweep visits every declared account, including those with no rows left, and the catalog syncs every one.
+
+## The credentials handle
+
+The component calls your `credentials` handle before every provider call, with three arguments ([`CredentialsArgs`](reference/types.md#credentialsargs)):
+
+- `account`: the declared account's id;
+- `purpose`: what the call is for (below);
+- `fleetId`: the fleet id of the configuration the job runs under.
+
+It returns the account's [`ProviderCredentials`](reference/types.md#providercredentials), `{ token }` for Hetzner, Vultr, Linode and DigitalOcean and `{ accessKeyId, secretAccessKey, sessionToken? }` for AWS, or `null` when it has none. The answer is used in memory for that one call and never written to a table, a job, a log line, an event or an error message; provider error texts are scrubbed of it before they are kept.
+
+`null`, an answer of the wrong shape, or a throw fails the call with `CREDENTIALS`. Whatever the handle throws is dropped, since its message might carry a secret: only the component's own text (`CREDENTIALS: credentials callback failed`) reaches the row.
+
+### Purposes
+
+Each call names its purpose, so a handle can hand out narrower tokens where the provider has them (Hetzner's read-only project tokens, an AWS role per purpose):
+
+| Purpose   | Used for                                                                                                                                                                |
+| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `create`  | every create (servers, reserved IPs, firewalls, keys, snapshots), attaching IPs and firewalls, image copies, firewall rule updates, and adoption's in-place label write |
+| `read`    | finding a create whose reply was lost, by its token, and reading a pending image                                                                                        |
+| `delete`  | deletes, from a call or the sweep                                                                                                                                       |
+| `power`   | power on, off and reboot                                                                                                                                                |
+| `list`    | the sweep's and adoption's listings                                                                                                                                     |
+| `catalog` | the catalog sync: locations, server types, prices and base images                                                                                                       |
+| `quota`   | the catalog sync's account limits                                                                                                                                       |
+| `price`   | reserved; prices currently arrive with `catalog` credentials                                                                                                            |
+
+A handle that hands out a read-only token where reading is all the call does:
+
+```ts
+/** The purposes a read-only token can serve. */
+const READS: CredentialPurpose[] = ["read", "list", "catalog", "quota"];
+```
+
+```ts
+/**
+ * A `credentials` handle that hands out a read-only token where reading is
+ * all the call does, and the read-write one otherwise. It refuses jobs
+ * carrying another deployment's fleet id first.
+ */
+export const scopedCredentials = internalQuery({
+  args: credentialsArgs,
+  handler: async (_ctx, args): Promise<ProviderCredentials | null> => {
+    if (args.fleetId !== process.env.FLEET_ID) return null;
+    if (args.account !== "hetzner-main") return null;
+    const name = READS.includes(args.purpose)
+      ? "HETZNER_READ_TOKEN"
+      : "HETZNER_TOKEN";
+    const token = process.env[name];
+    return token === undefined || token === "" ? null : { token };
+  },
+});
+```
+
+### The fleet id check
+
+Every call carries the fleet id of the configuration its job runs under. A handle should compare it with the deployment's own and return `null` on a mismatch: a job that arrived in a data import from another deployment then gets no credentials and makes no provider call. [`envCredentials`](reference/hooks.md#envcredentials) does this for you: its `fleetId` option names the environment variable that holds the deployment's fleet id, and it returns `null` when that variable is unset or differs.
+
+```ts
+/**
+ * The only place a secret is read. The component calls it for each
+ * provider call, with the account, the purpose and the fleet id of the
+ * config the job runs under, uses the answer in memory and keeps nothing.
+ * A job carrying another deployment's fleet id (imported data) gets `null`.
+ */
+export const credentials = internalQuery({
+  args: credentialsArgs,
+  handler: envCredentials(
+    {
+      "hetzner-main": { token: "HETZNER_TOKEN" },
+      "aws-main": {
+        accessKeyId: "AWS_ACCESS_KEY_ID",
+        secretAccessKey: "AWS_SECRET_ACCESS_KEY",
+      },
+    },
+    { fleetId: "FLEET_ID" },
+  ),
+});
+```
+
+### Credentials that need a network call
+
+A handle may be an action, for credentials fetched from a secret store or minted by a token service. Declare it with `{ action }` instead of `{ query }`:
+
+```ts
+/**
+ * Credentials from the app's own secret store, over the network: an action
+ * handle, declared as `credentials: { action: internal.readmeExamples.vaultCredentials }`.
+ */
+export const vaultCredentials = internalAction({
+  args: credentialsArgs,
+  handler: async (_ctx, args): Promise<ProviderCredentials | null> => {
+    if (args.fleetId !== process.env.FLEET_ID) return null;
+    const response = await fetch(
+      `${process.env.SECRETS_URL}/fleet/${encodeURIComponent(args.account)}`,
+      { headers: { authorization: `Bearer ${process.env.SECRETS_TOKEN}` } },
+    );
+    if (!response.ok) return null;
+    return (await response.json()) as ProviderCredentials;
+  },
+});
+```
+
+Every provider call already runs in an action, so an action handle costs one more function call per provider call, nothing else.
+
+## What each account needs
+
+The component calls each provider's HTTP API directly with `fetch`; there is no SDK and no Node runtime. What each provider's credentials must allow:
+
+- **Hetzner Cloud:** a project API token, read and write. One fleet per Hetzner project, or a distinct SSH key per fleet: Hetzner refuses a second key with the same fingerprint in one project, and names are unique per project. A read-only token serves the `read`, `list`, `catalog` and `quota` purposes.
+- **AWS:** an IAM user's or role's access keys (with a `sessionToken` for temporary ones). The adapter calls these EC2 actions: `RunInstances`, `DescribeInstances`, `CreateTags`, `StartInstances`, `StopInstances`, `RebootInstances`, `TerminateInstances`, `ModifyInstanceAttribute`, `AllocateAddress`, `AssociateAddress`, `DisassociateAddress`, `DescribeAddresses`, `ReleaseAddress`, `CreateSecurityGroup`, `DescribeSecurityGroups`, `AuthorizeSecurityGroupIngress`, `AuthorizeSecurityGroupEgress`, `RevokeSecurityGroupIngress`, `RevokeSecurityGroupEgress`, `DeleteSecurityGroup`, `ImportKeyPair`, `DescribeKeyPairs`, `DeleteKeyPair`, `CreateImage`, `CopyImage`, `DescribeImages`, `DeregisterImage` (with its snapshots), `DescribeInstanceTypes`, `DescribeInstanceTypeOfferings` and `DescribeRegions`. The catalog's prices use `pricing:GetProducts`, and its limits `servicequotas:GetServiceQuota` and `servicequotas:GetAWSDefaultServiceQuota`.
+- **Vultr:** a personal API key. Don't turn on Vultr's API IP allowlist for it: Convex's functions call out from addresses that change, so an allowlist breaks the fleet's calls at random (see [Security](security.md#provider-ip-allowlists)).
+- **Linode:** a personal access token that can read and write Linodes, IPs, firewalls and images.
+- **DigitalOcean:** a personal access token with read and write.
+
+None of the providers' live tests has run yet: the scopes above follow each provider's documentation, and [Verified live](verified-live.md) lists what the live tests will prove.
+
+## Simulated accounts
+
+A simulated account talks to a stand-in for its provider's API, never to the provider. It is for demos and staging: a deployment that should show the fleet at work without a provider account behind it.
+
+```ts
+/**
+ * A demo deployment's account: it talks to a stand-in for Hetzner's API at
+ * `endpoint`, never to Hetzner, and the app's `credentials` handle is never
+ * asked for it.
+ */
+export const demoAccounts: AccountDecl[] = [
+  {
+    id: "demo",
+    provider: "hetzner",
+    simulated: true,
+    endpoint: "https://hetzner-sim.example.com",
+  },
+];
+```
+
+- `simulated: true` and `endpoint` go together; the constructor refuses either without the other. The endpoint is any `http` or `https` URL without a query or fragment, and it must speak the provider's own API, since the provider's adapter talks to it.
+- The app's `credentials` handle is never called for a simulated account. Every call gets a fixed placeholder credential in its provider's shape instead, so no real credential can reach the stand-in.
+- Never point a simulated account at a real provider's API, and never use simulated accounts with real credentials: the placeholder is all a simulated account ever sends.
+- Don't reuse a simulated account's id for a real account. Its rows would then be acted on with real credentials: a later delete of an old simulated row would go to the real provider.
+
+## Test endpoints
+
+`testEndpoints` sends a **real** account's calls to a stand-in, for CI and probes against a mock provider. The app's real credentials go with each call, so the rule is strict: only `http://` to a private IP literal (`10/8`, `172.16/12`, `192.168/16`, `127/8`, `::1`, `fc00::/7`) or to a single-label host name (a container's name on a CI network) is accepted, checked when the fleet is constructed and again before every call. A public host, `https`, link-local addresses (the cloud metadata address among them) and anything with credentials in the URL are refused with `VALIDATION`, before the handle is asked.
+
+```ts
+/** CI: a real account's calls go to a mock on the job's own network, with the app's real credentials. */
+export const ciEndpoints: FleetOptions["testEndpoints"] = {
+  "hetzner-main": "http://hetzner-mock:4010",
+};
+```
+
+A single-label name is accepted because Convex's runtime has no DNS lookup with which to check where a name leads. The residual risk is a network whose resolver answers a single-label name with a public address (a search domain, say): keep test endpoints to networks you control. A simulated account takes its `endpoint` instead; naming one in `testEndpoints` is refused.

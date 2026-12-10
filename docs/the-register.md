@@ -1,0 +1,88 @@
+# The register
+
+This page covers the register: the component's table of every resource it has made or adopted, written before each provider call, compared with the providers by reconciliation and the sweep, and read with `get` and `list`.
+
+## A row before every call
+
+Every create writes its row first, with a fresh random token, and only then calls the provider. The resource is made carrying the deployment's fleet id and the row's token, in the place its adapter declares for that kind ([`IdCarrier`](reference/types.md#idcarrier)):
+
+- **labels** (Hetzner): `convex-fleet/fleet` and `convex-fleet/token`;
+- **tags**: the same two keys on AWS; on DigitalOcean, Vultr and Linode, whose tags are bare strings, `convex-fleet-fleet:<fleet id>` and `convex-fleet-token:<token>`;
+- **name** or **description**: `cf-<fleet id>-<token>` at the end, after your name and a hyphen;
+- **none**, where the provider has nowhere to put it (DigitalOcean's reserved IPs, Linode's for now, and Linode's inline keys, which make no object at all).
+
+So a resource whose create reply was lost can always be found again by its token, and nothing is ever deleted unless it carries this deployment's fleet id. Each row also keeps the fleet id and the configuration it was created under.
+
+## What a row holds
+
+[`get`](reference/register.md#get) and [`list`](reference/register.md#list) return rows as [`ResourceInfo`](reference/types.md#resourceinfo). Among its fields:
+
+- `kind`, `account`, `provider`, `location`, `tenant`, `name` and `status`;
+- `providerId`, the provider's id once it is known, and `ip` for servers and reserved IPs;
+- `protected` and `adopted`;
+- `group`: a declared firewall's or key set's name, or for images the first image's row id;
+- `region`, `attempt` and `attemptOf` on a region create's rows;
+- `costAtCreation`, `createdAt`, `startedAt`, `bootedAt`, `deletedAt` and `expiresAt`;
+- `failure`: why a row failed, or what is going wrong with it;
+- `observed`: what the provider last reported (`state`), when (`at`), and `missing` with `missingSince` once the sweep found it gone.
+
+Rows stay in the register after their resource is deleted, as `deleted`, so [usage](usage.md) can count them.
+
+## Reconciliation
+
+A create whose reply was lost (a timeout, a dropped connection, a provider error that doesn't say whether it acted) marks its row `unknown`, never `failed`: the provider may have made it. [`tick`](reference/background.md#tick), run every minute, looks each `unknown` row up by its token a minute later and every minute after:
+
+- found, carrying this deployment's fleet id: the row is `created`, with its provider id, as if the reply had arrived;
+- not found once the sweep's grace has passed (an hour by default): the row is `failed`. A firewall or key row waits only a minute, so a server create waiting on it can go ahead with a fresh one.
+
+A row stuck `creating` for 15 minutes (its action died) becomes `unknown` and is looked up the same way. A kind that carries no fleet id can't be found by token, so its ambiguous create is `failed` as `unverifiable` at once. `tick` also retries stuck deletes, reads pending images, brings made firewalls to their declared rules, and is the backstop for boot deadlines.
+
+The sweep is the other half: it lists what each account holds and compares it with the rows ([The sweep](the-sweep.md)).
+
+## Listing rows
+
+[`list`](reference/register.md#list) reads one page of rows through one index, newest first among rows whose keys are equal, reactively from a query. The first of these filters given chooses the index, and only the filters listed with it may be given; any other is refused with `VALIDATION`, never ignored:
+
+| First filter given | May also take                 | Rows                                                                  |
+| ------------------ | ----------------------------- | --------------------------------------------------------------------- |
+| `region`           | `status`; `kind` (`"server"`) | the servers a declared region's creates made, every attempt           |
+| `group`            | `kind` (required), `account`  | a declared firewall's or key set's copies, or an image and its copies |
+| `account`          | `kind` (required), `status`   | an account's rows of one kind                                         |
+| `tenant`           | `kind`                        | a tenant's rows                                                       |
+| `kind`             | nothing                       | every row of one kind                                                 |
+| none               | nothing                       | every row                                                             |
+
+`status` alone is refused: it needs `region`, or `account` and `kind`.
+
+```ts
+/** The `eu` region's booted servers, newest first; each failover attempt is its own row. */
+export const euServers = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: vListResult,
+  handler: async (ctx, { paginationOpts }): Promise<ListResult> => {
+    return await fleet.list(ctx, {
+      region: "eu",
+      status: "booted",
+      paginationOpts,
+    });
+  },
+});
+```
+
+```ts
+/** The caller's servers, in every status, newest first. */
+export const myServers = query({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: vListResult,
+  handler: async (ctx, { paginationOpts }): Promise<ListResult> => {
+    const tenant = await tenantOf(ctx);
+    return await fleet.list(ctx, { tenant, kind: "server", paginationOpts });
+  },
+});
+```
+
+## Imported data
+
+A deployment's data imported into another (prod's into dev, say) brings prod's rows, and with them the power to read them, but not the power to act on prod's resources: deletes, power changes and reconciliation run under the calling deployment's own configuration and fleet id, so a delete of an imported row is refused at the provider (`deleteRefused`), and the deployment's `credentials` handle refuses jobs carrying another fleet id.
+
+Leave the component's Workpool tables out of an import. A job in flight when the export was taken carries the configuration it was queued under, prod's, and would act under prod's fleet id once imported. Scheduled functions aren't imported either; `tick` is the backstop for the checks they would have run.

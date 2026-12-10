@@ -1,0 +1,75 @@
+# Firewalls and SSH keys
+
+This page covers firewalls and SSH key sets: declared once by name, made in each provider account (or location) the first time a server there names them, kept to their declared rules, and never deleted by the component.
+
+## Declaring them
+
+A firewall is a name and its rules; a key set is a name and its public keys:
+
+```ts
+  firewalls: [
+    {
+      name: "web",
+      inbound: [
+        { protocol: "tcp", ports: "22", sources: ["203.0.113.0/24"] },
+        { protocol: "tcp", ports: "443", sources: ["0.0.0.0/0", "::/0"] },
+      ],
+    },
+  ],
+  keySets: [
+    {
+      name: "ops",
+      publicKeys: [
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleOnlyExampleOnlyExampleOnly ops@example.com",
+      ],
+    },
+  ],
+```
+
+- A rule ([`FirewallRule`](reference/types.md#firewallrule)) is a protocol (`tcp`, `udp` or `icmp`), the ports (`"22"`, or a range such as `"8000-8100"`; absent, every port) and its sources as CIDRs.
+- `outbound` rules are optional; on an outbound rule, the CIDRs are the destinations. A firewall that declares none leaves outbound traffic open on every provider. Vultr's firewall groups take no outbound rules, so a firewall that declares them can't be made on Vultr (`CAPABILITY "firewalls.outbound"`), and a region's Vultr candidates are skipped for a create that names it.
+- Names must be unique among firewalls, and among key sets; the constructor refuses a duplicate.
+
+## Made where they are needed
+
+A server create names firewalls and key sets (`firewalls: ["web"]`, `keySets: ["ops"]`). Before the server create, the component makes each one in the server's account, or on AWS in its location (security groups and key pairs belong to a region), if it isn't there yet, and registers each provider object as a row of its own, grouped under the declared name. So a region create that fails over to another provider carries the same rules and keys there.
+
+- A firewall is one provider object, kind `firewall`, `group` the declared name.
+- A key set is one provider object per public key, kind `sshKey`, `group` the set's name, named `<set>-<8 characters of the key's hash>`. On Linode keys go inline in the server create, so a key set makes no provider object and no row there.
+- List a declaration's copies with [`list`](reference/register.md#list) by `group` and `kind`:
+
+```ts
+/** Every copy of the declared `web` firewall: one per account, or per location where firewalls are regional. */
+export const webFirewalls = internalQuery({
+  args: { paginationOpts: paginationOptsValidator },
+  returns: vListResult,
+  handler: async (ctx, { paginationOpts }): Promise<ListResult> => {
+    return await fleet.list(ctx, {
+      group: "web",
+      kind: "firewall",
+      paginationOpts,
+    });
+  },
+});
+```
+
+How a firewall reaches a server is the adapter's business: named in the create on Hetzner, AWS, Vultr and Linode, and on DigitalOcean by a tag the firewall selects, which the server is created with.
+
+## Kept to the declared rules
+
+Change a firewall's rules in the declarations and deploy: the next [`tick`](reference/background.md#tick) finds every copy made from an older declaration and updates its rules at the provider. An update the provider refuses is noted on the row's `failure` and retried with a growing pause, up to an hour apart, until it lands. An adopted firewall's rules are never rewritten: they are its owner's ([Adoption](adoption.md)).
+
+While two deployed versions of the app with different rules for one firewall both run (a rollout), each one's calls queue an update back to its own rules, so the rules flap until the old version stops calling. Finish a rollout before you judge a firewall's rules.
+
+## Never deleted by the component
+
+The component never deletes a firewall or key it made, even when its declaration is removed or a key leaves its set: a server elsewhere may still use it. Delete such a row yourself with [`delete`](reference/resources.md#delete), which deletes the provider object once it shows this deployment's fleet id. A firewall still attached to a server the fleet doesn't own is refused by Hetzner (`resource_in_use`): the delete is retried, then raises `deleteStuck`; detach the firewall from that server, or delete the server, and it lands.
+
+A `created` firewall or key row whose provider object was deleted outside the fleet is still reused, and the next server create that names it fails at the provider. Delete the row, and the next create makes a new object.
+
+## Provider limits
+
+- **Vultr and Linode take one firewall per server.** A create naming more than one fails with `VALIDATION`.
+- **AWS takes one key pair per instance.** A key set of more than one key fails an AWS create with `VALIDATION`; declare a one-key set for AWS.
+- **Hetzner names and key fingerprints are unique per project.** Two fleets (dev and prod) in one Hetzner project can't register the same public key: the second is refused with `VALIDATION`. Use one Hetzner project per fleet, or a distinct key per fleet.
+- **Names carry the fleet id on some providers** (Hetzner's firewall and key names, Vultr's key names and firewall descriptions, DigitalOcean's firewall and key names), so keep firewall names to 1 to 26 lower-case letters, digits and hyphens, and key-set names to 17, to leave room for the key's hash.
