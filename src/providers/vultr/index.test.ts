@@ -1660,6 +1660,37 @@ describe("images, more", () => {
 // Catalog
 // ---------------------------------------------------------------------------
 
+/** `/regions` listing the regions the plan fixtures use. */
+const REGIONS_SEA: Step = {
+  method: "GET",
+  path: "/regions",
+  query: { per_page: "500" },
+  json: {
+    regions: [
+      { id: "sea", city: "Seattle", country: "US", continent: "North America" },
+      { id: "ams", city: "Amsterdam", country: "NL", continent: "Europe" },
+    ],
+    meta: { total: 2, links: { next: "", prev: "" } },
+  },
+};
+
+/** A plan offered in `locations`, at one price everywhere. */
+const planIn = (locations: string[]) => ({
+  plans: [
+    {
+      id: "vc2-1c-1gb",
+      vcpu_count: 1,
+      ram: 1024,
+      disk: 25,
+      monthly_cost: 5,
+      hourly_cost: 0.007,
+      type: "vc2",
+      locations,
+    },
+  ],
+  meta: { total: 1, links: { next: "", prev: "" } },
+});
+
 describe("catalog", () => {
   test("locations come from /regions", async () => {
     const s = stub([
@@ -1690,6 +1721,7 @@ describe("catalog", () => {
         query: { per_page: "500", type: "all" },
         fixture: "listPlans",
       },
+      REGIONS_SEA,
       {
         method: "GET",
         path: "/regions/sea/availability",
@@ -1723,6 +1755,7 @@ describe("catalog", () => {
         query: { per_page: "500", type: "all" },
         fixture: "listPlans",
       },
+      REGIONS_SEA,
       {
         method: "GET",
         path: "/regions/sea/availability",
@@ -1740,6 +1773,88 @@ describe("catalog", () => {
       { code: "sea", available: false, hourly: "0.26", monthly: "192" },
     ]);
     s.done();
+  });
+
+  test("a plan listing a region /regions doesn't know is skipped", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/plans",
+        query: { per_page: "500", type: "all" },
+        json: planIn(["sea", "stl"]),
+      },
+      REGIONS_SEA,
+      {
+        method: "GET",
+        path: "/regions/sea/availability",
+        query: { type: "all" },
+        json: { available_plans: ["vc2-1c-1gb"] },
+      },
+    ]);
+    const warn = vi.fn();
+    const [t] = await vultrAdapter.catalog.types(context(s, warn), {});
+    // No availability call for stl, which /regions doesn't list.
+    expect(t?.locations).toEqual([
+      { code: "sea", available: true, hourly: "0.007", monthly: "5" },
+    ]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("stl"));
+    s.done();
+  });
+
+  test("a refused availability call leaves stock unknown, not the sync failed", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/plans",
+        query: { per_page: "500", type: "all" },
+        json: planIn(["sea", "ams"]),
+      },
+      REGIONS_SEA,
+      {
+        method: "GET",
+        path: "/regions/sea/availability",
+        query: { type: "all" },
+        json: { available_plans: ["vc2-1c-1gb"] },
+      },
+      {
+        method: "GET",
+        path: "/regions/ams/availability",
+        query: { type: "all" },
+        status: 400,
+        json: { error: "Invalid region.", status: 400 },
+      },
+    ]);
+    const warn = vi.fn();
+    const [t] = await vultrAdapter.catalog.types(context(s, warn), {});
+    expect(t?.locations).toEqual([
+      { code: "sea", available: true, hourly: "0.007", monthly: "5" },
+      { code: "ams", available: null, hourly: "0.007", monthly: "5" },
+    ]);
+    expect(warn).toHaveBeenCalledWith(
+      expect.stringMatching(/ams.*availability|availability.*ams/),
+    );
+    s.done();
+
+    // A refused token is not a refused region: it still fails the sync.
+    const denied = stub([
+      {
+        method: "GET",
+        path: "/plans",
+        query: { per_page: "500", type: "all" },
+        json: planIn(["sea"]),
+      },
+      REGIONS_SEA,
+      {
+        method: "GET",
+        path: "/regions/sea/availability",
+        query: { type: "all" },
+        status: 401,
+        json: { error: "Invalid API token.", status: 401 },
+      },
+    ]);
+    await expect(
+      vultrAdapter.catalog.types(context(denied), {}),
+    ).rejects.toMatchObject({ status: 401 });
   });
 
   test("the filter narrows types and locations, and skips unneeded availability calls", async () => {

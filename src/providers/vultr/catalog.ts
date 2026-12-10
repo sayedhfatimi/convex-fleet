@@ -1,4 +1,10 @@
-import type { CatalogLocation, CatalogType, FleetAdapter } from "../types.js";
+import { isProviderCallError } from "../../shared/classify.js";
+import type {
+  AdapterContext,
+  CatalogLocation,
+  CatalogType,
+  FleetAdapter,
+} from "../types.js";
 import { call, listAll } from "./http.js";
 
 /** A Vultr region (list-regions). No coordinates are given. */
@@ -21,6 +27,42 @@ type VultrPlan = Cost & {
   locations?: string[];
   location_cost?: Record<string, Cost>;
 };
+
+/**
+ * A region's own refusal of its availability call (Vultr answers 400 for a
+ * region `/plans` lists that can't be queried): any 4xx but the
+ * credentials, timeout and rate-limit ones, which still fail the sync.
+ */
+const refusedHere = (e: unknown) =>
+  isProviderCallError(e) &&
+  e.status >= 400 &&
+  e.status < 500 &&
+  ![401, 403, 408, 429].includes(e.status);
+
+/**
+ * A region's stocked plans, or `undefined` (stock unknown, with a warning)
+ * when the region refuses the call. Any other error still throws.
+ */
+async function stockIn(
+  ctx: AdapterContext,
+  code: string,
+): Promise<Set<string> | undefined> {
+  try {
+    const reply = await call<{ available_plans?: string[] }>(
+      ctx,
+      "GET",
+      `/regions/${encodeURIComponent(code)}/availability`,
+      { query: { type: "all" } },
+    );
+    return new Set(reply?.available_plans ?? []);
+  } catch (e) {
+    if (!refusedHere(e)) throw e;
+    ctx.warn(
+      `GET /regions/${code}/availability refused (${(e as { status: number }).status}): its stock is unknown`,
+    );
+    return undefined;
+  }
+}
 
 const matchesType = (type: string, patterns: string[]) =>
   patterns.some((p) =>
@@ -55,10 +97,13 @@ export function catalog(): FleetAdapter["catalog"] {
     },
 
     /**
-     * Every plan type (`type=all`), narrowed by the filter. Stock is the
-     * region's `available_plans` (one call per region in use); a plan only in
-     * `available_vpc_only_plans` counts as out of stock, since a create here
-     * asks for a public address.
+     * Every plan type (`type=all`), narrowed by the filter, in the regions
+     * `/regions` lists (a plan may name one it doesn't, which is skipped,
+     * with a warning). Stock is the region's `available_plans` (one call
+     * per region in use); a plan only in `available_vpc_only_plans` counts
+     * as out of stock, since a create here asks for a public address. A
+     * region that refuses its availability call leaves its stock unknown
+     * (`null`), with a warning; the rest of the catalog still syncs.
      */
     async types(ctx, filter) {
       const plans = await listAll<VultrPlan>(
@@ -68,7 +113,7 @@ export function catalog(): FleetAdapter["catalog"] {
         { type: "all" },
         { complete: true },
       );
-      const chosen = plans
+      const wanted = plans
         .filter((p) => !filter.types || matchesType(p.id, filter.types))
         .map((p) => ({
           plan: p,
@@ -77,16 +122,39 @@ export function catalog(): FleetAdapter["catalog"] {
           ),
         }))
         .filter((c) => c.codes.length > 0);
+      if (wanted.length === 0) return [];
+
+      // Only regions /regions lists are queried and kept.
+      const known = new Set(
+        (
+          await listAll<VultrRegion>(
+            ctx,
+            "/regions",
+            "regions",
+            {},
+            { complete: true },
+          )
+        ).map((r) => r.id),
+      );
+      const unknown = [...new Set(wanted.flatMap((c) => c.codes))].filter(
+        (code) => !known.has(code),
+      );
+      if (unknown.length > 0) {
+        ctx.warn(
+          `/plans lists regions /regions doesn't: ${unknown.join(", ")}; skipped`,
+        );
+      }
+      const chosen = wanted
+        .map((c) => ({
+          ...c,
+          codes: c.codes.filter((code) => known.has(code)),
+        }))
+        .filter((c) => c.codes.length > 0);
 
       const stock = new Map<string, Set<string>>();
       for (const code of new Set(chosen.flatMap((c) => c.codes))) {
-        const reply = await call<{ available_plans?: string[] }>(
-          ctx,
-          "GET",
-          `/regions/${encodeURIComponent(code)}/availability`,
-          { query: { type: "all" } },
-        );
-        stock.set(code, new Set(reply?.available_plans ?? []));
+        const plansHere = await stockIn(ctx, code);
+        if (plansHere !== undefined) stock.set(code, plansHere);
       }
 
       return chosen.map(({ plan, codes }): CatalogType => {
