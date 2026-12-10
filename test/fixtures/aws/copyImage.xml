@@ -1,0 +1,4 @@
+<CopyImageResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+   <requestId>60bc441d-fa2c-494d-b155-5d6a3EXAMPLE</requestId>
+   <imageId>ami-4d3c2b1a</imageId>
+</CopyImageResponse>

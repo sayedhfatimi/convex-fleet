@@ -1,0 +1,1 @@
+{"__type":"com.amazonaws.servicequotas.model#NoSuchResourceException","message":"The request failed because the specified service quota does not exist."}

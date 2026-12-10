@@ -1,0 +1,1957 @@
+/**
+ * The AWS adapter over a stub `fetch` that serves recorded replies and
+ * asserts every request: POST, the endpoint, the EC2 `Action` and
+ * `Version` (or the JSON `X-Amz-Target`), the SigV4 credential scope
+ * (region and service named explicitly), the form parameters, and the
+ * carrier tags on creates.
+ *
+ * Fixtures (test/fixtures/aws/), by source:
+ * - Documented examples from the EC2 API Reference
+ *   (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/), copied and
+ *   extended only with elements the same reply documents (tagSet,
+ *   clientToken, nextToken, keyPairId, createTime):
+ *   runInstances.xml (RunInstances Example 15; its `<instanceType>`
+ *   placeholder set to t3.small, clientToken and the carrier tagSet added),
+ *   describeInstances.xml (Task 3), describeInstances.pending.xml (the
+ *   RunInstances example's instance in a DescribeInstances reply),
+ *   terminateInstances.xml, startInstances.xml, stopInstances.xml,
+ *   rebootInstances.xml, allocateAddress.xml, describeAddresses.xml (+ tagSet),
+ *   associateAddress.xml, createSecurityGroup.xml,
+ *   describeSecurityGroups.xml (Example 1 + tagSet),
+ *   describeSecurityGroups.new.xml (Example 3's egress on a fresh group),
+ *   importKeyPair.xml, describeKeyPairs.xml (+ keyPairId, createTime, tagSet),
+ *   deleteKeyPair.xml, createImage.xml, copyImage.xml, deregisterImage.xml,
+ *   describeImages.xml (Example 1 + tagSet), describeRegions.xml (Example 3),
+ *   terminateInstances.notFound.xml ("Example error response").
+ * - Built from the documented response elements, where the reference gives
+ *   no example reply (`requestId` + `return`): disassociateAddress.xml,
+ *   releaseAddress.xml, authorizeSecurityGroup{Ingress,Egress}.xml,
+ *   revokeSecurityGroup{Ingress,Egress}.xml, deleteSecurityGroup.xml,
+ *   modifyInstanceAttribute.xml, createTags.xml, and the empty sets
+ *   (describeInstances.empty.xml, describeAddresses.empty.xml,
+ *   describeImages.empty.xml).
+ * - Errors in the documented `<Response><Errors><Error>` shape with codes
+ *   from the error-code table: runInstances.insufficientCapacity.xml,
+ *   describeInstances.requestLimitExceeded.xml.
+ * - UNVERIFIED (no documented example; element names from the
+ *   InstanceTypeInfo / InstanceTypeOffering data types; prove in Task 19):
+ *   describeInstanceTypes*.xml, describeInstanceTypeOfferings*.xml,
+ *   describeImages.canonical.xml (Example 1's shape, Canonical's names).
+ * - JSON: getServiceQuota*.json (the GetServiceQuota response syntax, Service
+ *   Quotas API Reference; the NoSuchResourceException body shape is the
+ *   awsJson1_1 `__type` convention, UNVERIFIED), getProducts.json (the
+ *   GetProducts example, AWS Price List API Reference, with an EC2 instance
+ *   product in place of its EBS one; the attribute filter set is UNVERIFIED).
+ */
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+  vi,
+} from "vitest";
+import allocateAddress from "../../../test/fixtures/aws/allocateAddress.xml?raw";
+import associateAddress from "../../../test/fixtures/aws/associateAddress.xml?raw";
+import authorizeEgress from "../../../test/fixtures/aws/authorizeSecurityGroupEgress.xml?raw";
+import authorizeIngress from "../../../test/fixtures/aws/authorizeSecurityGroupIngress.xml?raw";
+import copyImage from "../../../test/fixtures/aws/copyImage.xml?raw";
+import createImage from "../../../test/fixtures/aws/createImage.xml?raw";
+import createSecurityGroup from "../../../test/fixtures/aws/createSecurityGroup.xml?raw";
+import createTags from "../../../test/fixtures/aws/createTags.xml?raw";
+import deleteKeyPair from "../../../test/fixtures/aws/deleteKeyPair.xml?raw";
+import deleteSecurityGroup from "../../../test/fixtures/aws/deleteSecurityGroup.xml?raw";
+import deregisterImage from "../../../test/fixtures/aws/deregisterImage.xml?raw";
+import describeAddressesEmpty from "../../../test/fixtures/aws/describeAddresses.empty.xml?raw";
+import describeAddresses from "../../../test/fixtures/aws/describeAddresses.xml?raw";
+import describeImagesCanonical from "../../../test/fixtures/aws/describeImages.canonical.xml?raw";
+import describeImagesEmpty from "../../../test/fixtures/aws/describeImages.empty.xml?raw";
+import describeImages from "../../../test/fixtures/aws/describeImages.xml?raw";
+import describeInstancesEmpty from "../../../test/fixtures/aws/describeInstances.empty.xml?raw";
+import describeInstancesPending from "../../../test/fixtures/aws/describeInstances.pending.xml?raw";
+import describeInstancesThrottled from "../../../test/fixtures/aws/describeInstances.requestLimitExceeded.xml?raw";
+import describeInstances from "../../../test/fixtures/aws/describeInstances.xml?raw";
+import describeInstanceTypeOfferingsUsEast1 from "../../../test/fixtures/aws/describeInstanceTypeOfferings.usEast1.xml?raw";
+import describeInstanceTypeOfferings from "../../../test/fixtures/aws/describeInstanceTypeOfferings.xml?raw";
+import describeInstanceTypesPage from "../../../test/fixtures/aws/describeInstanceTypes.page.xml?raw";
+import describeInstanceTypes from "../../../test/fixtures/aws/describeInstanceTypes.xml?raw";
+import describeKeyPairs from "../../../test/fixtures/aws/describeKeyPairs.xml?raw";
+import describeRegions from "../../../test/fixtures/aws/describeRegions.xml?raw";
+import describeSecurityGroupsNew from "../../../test/fixtures/aws/describeSecurityGroups.new.xml?raw";
+import describeSecurityGroups from "../../../test/fixtures/aws/describeSecurityGroups.xml?raw";
+import disassociateAddress from "../../../test/fixtures/aws/disassociateAddress.xml?raw";
+import getProducts from "../../../test/fixtures/aws/getProducts.json?raw";
+import getServiceQuotaEips from "../../../test/fixtures/aws/getServiceQuota.elasticIps.json?raw";
+import getServiceQuota from "../../../test/fixtures/aws/getServiceQuota.json?raw";
+import getServiceQuotaMissing from "../../../test/fixtures/aws/getServiceQuota.noSuchResource.json?raw";
+import importKeyPair from "../../../test/fixtures/aws/importKeyPair.xml?raw";
+import modifyInstanceAttribute from "../../../test/fixtures/aws/modifyInstanceAttribute.xml?raw";
+import rebootInstances from "../../../test/fixtures/aws/rebootInstances.xml?raw";
+import releaseAddress from "../../../test/fixtures/aws/releaseAddress.xml?raw";
+import revokeEgress from "../../../test/fixtures/aws/revokeSecurityGroupEgress.xml?raw";
+import revokeIngress from "../../../test/fixtures/aws/revokeSecurityGroupIngress.xml?raw";
+import runInstancesCapacity from "../../../test/fixtures/aws/runInstances.insufficientCapacity.xml?raw";
+import runInstances from "../../../test/fixtures/aws/runInstances.xml?raw";
+import startInstances from "../../../test/fixtures/aws/startInstances.xml?raw";
+import stopInstances from "../../../test/fixtures/aws/stopInstances.xml?raw";
+import terminateInstancesNotFound from "../../../test/fixtures/aws/terminateInstances.notFound.xml?raw";
+import terminateInstances from "../../../test/fixtures/aws/terminateInstances.xml?raw";
+import {
+  type ErrorClass,
+  isProviderCallError,
+  type ProviderHttpError,
+} from "../../shared/classify.js";
+import type { FleetError } from "../../shared/types.js";
+import { deleteOwned } from "../guard.js";
+import type { AdapterContext, CreateServerInput } from "../types.js";
+import { awsAdapter } from "./index.js";
+import { ATTACH_POLL } from "./ips.js";
+
+// ---------------------------------------------------------------------------
+// The stub
+// ---------------------------------------------------------------------------
+
+const ENDPOINT = "https://aws.test";
+const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
+const KEYS = {
+  accessKeyId: "AKIDEXAMPLE",
+  secretAccessKey: "wJalrXUtnFEMI/K7MDENG+bPxRfiCYEXAMPLEKEY",
+};
+const OURS = { fleetId: "prod", token: "abcdefgh234567qz" };
+
+type Reply = { status?: number; body: string };
+type Expected = {
+  /** EC2 Query `Action`, or the JSON `X-Amz-Target`. */
+  action?: string;
+  target?: string;
+  region: string;
+  service?: string;
+  /** Form parameters (EC2) that must be present with these values. */
+  params?: Record<string, string>;
+  /** Form parameters that must be absent. */
+  absent?: string[];
+  /** The JSON body (Service Quotas, Pricing), compared whole. */
+  json?: unknown;
+  reply: Reply;
+};
+type Seen = {
+  url: string;
+  headers: Headers;
+  params: Record<string, string>;
+  json?: unknown;
+};
+
+/**
+ * Every mismatch the stub finds, also thrown: a caller that swallows errors
+ * (pricing is best effort) cannot hide one, because `afterEach` checks this.
+ */
+const problems: string[] = [];
+
+function stub(expected: Expected[]) {
+  const queue = [...expected];
+  const seen: Seen[] = [];
+  const fetchStub = (async (input: RequestInfo | URL) => {
+    try {
+      return await check(input as Request);
+    } catch (e) {
+      problems.push(e instanceof Error ? e.message : String(e));
+      throw e;
+    }
+  }) as typeof fetch;
+  async function check(req: Request): Promise<Response> {
+    const next = queue.shift();
+    if (next === undefined) throw new Error(`unexpected request ${req.url}`);
+    if (req.method !== "POST") throw new Error(`method ${req.method}`);
+    const auth = req.headers.get("authorization") ?? "";
+    const service = next.service ?? "ec2";
+    const scope = `Credential=AKIDEXAMPLE/20261210/${next.region}/${service}/aws4_request`;
+    if (!auth.startsWith("AWS4-HMAC-SHA256 ") || !auth.includes(scope)) {
+      throw new Error(`auth ${auth} lacks ${scope}`);
+    }
+    if (req.headers.get("x-amz-date") !== "20261210T120000Z") {
+      throw new Error(`x-amz-date ${req.headers.get("x-amz-date")}`);
+    }
+    const text = await req.text();
+    const s: Seen = { url: req.url, headers: req.headers, params: {} };
+    if (next.target !== undefined) {
+      if (req.headers.get("x-amz-target") !== next.target) {
+        throw new Error(`target ${req.headers.get("x-amz-target")}`);
+      }
+      if (req.headers.get("content-type") !== "application/x-amz-json-1.1") {
+        throw new Error(`content-type ${req.headers.get("content-type")}`);
+      }
+      s.json = JSON.parse(text);
+      if (
+        next.json !== undefined &&
+        JSON.stringify(s.json) !== JSON.stringify(next.json)
+      ) {
+        throw new Error(`${next.target} body ${text}`);
+      }
+    } else {
+      s.params = Object.fromEntries(new URLSearchParams(text));
+      if (s.params.Action !== next.action) {
+        throw new Error(`Action ${s.params.Action}, expected ${next.action}`);
+      }
+      if (s.params.Version !== "2016-11-15") {
+        throw new Error(`Version ${s.params.Version}`);
+      }
+      for (const [k, v] of Object.entries(next.params ?? {})) {
+        if (s.params[k] !== v) {
+          throw new Error(`${next.action} ${k}=${s.params[k]}, expected ${v}`);
+        }
+      }
+      for (const k of next.absent ?? []) {
+        if (k in s.params) throw new Error(`${next.action} has ${k}`);
+      }
+    }
+    seen.push(s);
+    return new Response(next.reply.body, {
+      status: next.reply.status ?? 200,
+      headers: {
+        "content-type": next.target ? "application/x-amz-json-1.1" : "text/xml",
+      },
+    });
+  }
+  return {
+    seen,
+    left: () => queue.length,
+    ctx(over: Partial<AdapterContext> = {}): AdapterContext {
+      return {
+        credentials: KEYS,
+        fetch: fetchStub,
+        now: NOW,
+        endpoint: ENDPOINT,
+        warn: () => {},
+        ...over,
+      };
+    },
+  };
+}
+
+const ok = (body: string): Reply => ({ body });
+
+/** The carrier tags of tag specification `n`, as the stub saw them. */
+function tagsOf(params: Record<string, string>, n: number) {
+  const out: Record<string, string> = {};
+  for (let i = 1; params[`TagSpecification.${n}.Tag.${i}.Key`]; i++) {
+    out[params[`TagSpecification.${n}.Tag.${i}.Key`] as string] = params[
+      `TagSpecification.${n}.Tag.${i}.Value`
+    ] as string;
+  }
+  return out;
+}
+
+async function caught(p: Promise<unknown>): Promise<unknown> {
+  try {
+    await p;
+  } catch (e) {
+    return e;
+  }
+  throw new Error("expected a rejection");
+}
+
+const fleetCode = async (p: Promise<unknown>) =>
+  ((await caught(p)) as FleetError).data.code;
+
+const servers = awsAdapter.servers;
+const ips = awsAdapter.reservedIps as NonNullable<
+  typeof awsAdapter.reservedIps
+>;
+const firewalls = awsAdapter.firewalls as NonNullable<
+  typeof awsAdapter.firewalls
+>;
+const keys = awsAdapter.sshKeys as NonNullable<typeof awsAdapter.sshKeys>;
+const images = awsAdapter.images as NonNullable<typeof awsAdapter.images>;
+
+const serverInput = (over: Partial<CreateServerInput> = {}) =>
+  ({
+    name: "web",
+    location: "eu-west-1",
+    serverType: "t3.small",
+    image: "ami-beb0caec",
+    bootScript: "#!/bin/sh\necho hi\n",
+    firewallIds: ["sg-0a42d66a", "sg-1a2b3c4d"],
+    sshKeys: { providerIds: ["deploy-cf-prod-abcdefgh234567qz"], inline: [] },
+    ...OURS,
+    ...over,
+  }) satisfies CreateServerInput;
+
+afterEach(() => {
+  const found = problems.splice(0);
+  expect(found).toEqual([]);
+});
+
+// ---------------------------------------------------------------------------
+// Capabilities and classification
+// ---------------------------------------------------------------------------
+
+describe("capabilities", () => {
+  test("are the audit's", () => {
+    expect(awsAdapter.provider).toBe("aws");
+    expect(awsAdapter.capabilities).toEqual({
+      reservedIps: { attach: "afterReady", pinsLocation: true },
+      firewalls: { attach: "atCreate" },
+      sshKeys: "object",
+      images: { regional: true, copy: true, snapshotReboots: true },
+      power: true,
+      stock: false,
+      quotas: true,
+      prices: "bestEffort",
+      bootScript: { encoding: "base64", maxBytes: 16384, gate: "none" },
+      carriers: {
+        server: "tags",
+        reservedIp: "tags",
+        firewall: "tags",
+        sshKey: "tags",
+        image: "tags",
+      },
+      failover: { capacity: true, quota: true },
+    });
+  });
+});
+
+describe("classify", () => {
+  const table: [string, number, ErrorClass][] = [
+    ["InsufficientInstanceCapacity", 400, "capacity"],
+    ["InsufficientAddressCapacity", 400, "capacity"],
+    ["Unsupported", 400, "capacity"],
+    ["VcpuLimitExceeded", 400, "quota"],
+    ["InstanceLimitExceeded", 400, "quota"],
+    ["AddressLimitExceeded", 400, "quota"],
+    ["SecurityGroupLimitExceeded", 400, "quota"],
+    ["AuthFailure", 401, "credentials"],
+    ["UnauthorizedOperation", 403, "credentials"],
+    ["SignatureDoesNotMatch", 403, "credentials"],
+    ["InvalidClientTokenId", 403, "credentials"],
+    ["OptInRequired", 401, "credentials"],
+    ["AccessDeniedException", 400, "credentials"],
+    ["IncorrectInstanceState", 400, "busy"],
+    ["DependencyViolation", 400, "busy"],
+    ["InvalidIPAddress.InUse", 400, "busy"],
+    // A server-class code: the code wins over the 503.
+    ["RequestLimitExceeded", 503, "rateLimited"],
+    ["TooManyRequestsException", 400, "rateLimited"],
+    ["ThrottlingException", 400, "rateLimited"],
+    ["InvalidInstanceID.NotFound", 400, "notFound"],
+    ["InvalidAllocationID.NotFound", 400, "notFound"],
+    ["InvalidAssociationID.NotFound", 400, "notFound"],
+    ["InvalidAddress.NotFound", 400, "notFound"],
+    ["InvalidGroup.NotFound", 400, "notFound"],
+    ["InvalidKeyPair.NotFound", 400, "notFound"],
+    ["InvalidAMIID.NotFound", 400, "notFound"],
+    ["NoSuchResourceException", 400, "notFound"],
+    // Not mapped: the status decides.
+    ["InvalidParameterValue", 400, "validation"],
+    ["InvalidGroup.Duplicate", 400, "validation"],
+    ["InternalError", 500, "transient"],
+    ["constructor", 400, "validation"],
+    ["toString", 400, "validation"],
+  ];
+  test.each(table)("%s (%i) is %s", (code, status, cls) => {
+    expect(awsAdapter.classify({ status, code, message: "m" })).toBe(cls);
+  });
+
+  test("no code falls back to the status", () => {
+    expect(awsAdapter.classify({ status: 0, message: "no reply" })).toBe(
+      "transient",
+    );
+    expect(awsAdapter.classify({ status: 403, message: "m" })).toBe(
+      "credentials",
+    );
+  });
+
+  test("an EC2 error body is read as <Response><Errors><Error>", async () => {
+    const s = stub([
+      {
+        action: "RunInstances",
+        region: "eu-west-1",
+        reply: { status: 400, body: runInstancesCapacity },
+      },
+    ]);
+    const e = (await caught(
+      servers.create(s.ctx(), serverInput()),
+    )) as ProviderHttpError;
+    expect(isProviderCallError(e)).toBe(true);
+    expect(e.code).toBe("InsufficientInstanceCapacity");
+    expect(e.message).toBe(
+      "There is not enough capacity to fulfill your request.",
+    );
+    expect(awsAdapter.classify(e)).toBe("capacity");
+  });
+
+  test("a throttled 503 is rateLimited, not transient", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: { status: 503, body: describeInstancesThrottled },
+      },
+    ]);
+    const e = (await caught(
+      servers.list(s.ctx(), { location: "eu-west-1" }),
+    )) as ProviderHttpError;
+    expect(e.status).toBe(503);
+    expect(awsAdapter.classify(e)).toBe("rateLimited");
+  });
+
+  test("a JSON error's __type is the code", async () => {
+    const s = stub([
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        reply: { status: 400, body: getServiceQuotaMissing },
+      },
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        reply: ok(getServiceQuotaEips),
+      },
+    ]);
+    const warn = vi.fn();
+    const quotas = await awsAdapter.catalog.quotas?.(
+      s.ctx({ warn }),
+      "eu-west-1",
+    );
+    // The missing quota is left out, with a warning naming its code.
+    expect(quotas).toEqual([{ name: "elasticIps", limit: 5 }]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("L-1216C47A"));
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Signing and endpoints
+// ---------------------------------------------------------------------------
+
+describe("signing", () => {
+  test("the real hosts, by service and region, when no endpoint is set", async () => {
+    const urls: string[] = [];
+    const fetchStub = (async (input: RequestInfo | URL) => {
+      const url = (input as Request).url;
+      urls.push(url);
+      if (url.includes("servicequotas")) return new Response(getServiceQuota);
+      if (url.includes("pricing")) return new Response(getProducts);
+      if ((await (input as Request).text()).includes("Offerings")) {
+        return new Response(describeInstanceTypeOfferings);
+      }
+      if (url.includes("us-east-1")) return new Response(describeInstanceTypes);
+      return new Response(describeInstancesEmpty);
+    }) as typeof fetch;
+    const ctx: AdapterContext = {
+      credentials: KEYS,
+      fetch: fetchStub,
+      now: NOW,
+      warn: () => {},
+    };
+    await servers.list(ctx, { location: "ap-south-1" });
+    await awsAdapter.catalog.quotas?.(ctx, "ap-south-1");
+    await awsAdapter.catalog.types(ctx, {
+      types: ["c7i.large"],
+      locations: ["eu-west-1"],
+    });
+    expect(urls).toEqual([
+      "https://ec2.ap-south-1.amazonaws.com/",
+      "https://servicequotas.ap-south-1.amazonaws.com/",
+      "https://servicequotas.ap-south-1.amazonaws.com/",
+      "https://ec2.us-east-1.amazonaws.com/",
+      "https://ec2.eu-west-1.amazonaws.com/",
+      // One Price List call per type offered (c7g.large, c7i.large).
+      "https://api.pricing.us-east-1.amazonaws.com/",
+      "https://api.pricing.us-east-1.amazonaws.com/",
+    ]);
+  });
+
+  test("a session token is sent, and never appears in an error", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: {
+          status: 400,
+          body: "<Response><Errors><Error><Code>AuthFailure</Code><Message>bad SESSIONTOKENVALUE</Message></Error></Errors></Response>",
+        },
+      },
+    ]);
+    const e = (await caught(
+      servers.get(
+        s.ctx({ credentials: { ...KEYS, sessionToken: "SESSIONTOKENVALUE" } }),
+        "i-1",
+        "eu-west-1",
+      ),
+    )) as ProviderHttpError;
+    expect(s.seen[0]?.headers.get("x-amz-security-token")).toBe(
+      "SESSIONTOKENVALUE",
+    );
+    expect(e.message).not.toContain("SESSIONTOKENVALUE");
+    expect(awsAdapter.classify(e)).toBe("credentials");
+  });
+
+  test("a token credential is refused before any request", async () => {
+    const s = stub([]);
+    expect(
+      await fleetCode(
+        servers.list(s.ctx({ credentials: { token: "t" } }), {
+          location: "eu-west-1",
+        }),
+      ),
+    ).toBe("CREDENTIALS");
+  });
+
+  test("a region-scoped call without a location is refused", async () => {
+    const s = stub([]);
+    expect(await fleetCode(servers.list(s.ctx(), {}))).toBe("VALIDATION");
+    expect(await fleetCode(servers.findByToken(s.ctx(), OURS.token))).toBe(
+      "VALIDATION",
+    );
+    expect(await fleetCode(ips.get(s.ctx(), "eipalloc-1"))).toBe("VALIDATION");
+    expect(s.left()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Servers
+// ---------------------------------------------------------------------------
+
+describe("servers", () => {
+  test("create sends RunInstances with the token as ClientToken and the carrier tags", async () => {
+    const s = stub([
+      {
+        action: "RunInstances",
+        region: "eu-west-1",
+        params: {
+          ImageId: "ami-beb0caec",
+          InstanceType: "t3.small",
+          MinCount: "1",
+          MaxCount: "1",
+          ClientToken: OURS.token,
+          KeyName: "deploy-cf-prod-abcdefgh234567qz",
+          "SecurityGroupId.1": "sg-0a42d66a",
+          "SecurityGroupId.2": "sg-1a2b3c4d",
+          UserData: btoa("#!/bin/sh\necho hi\n"),
+          "TagSpecification.1.ResourceType": "instance",
+          "TagSpecification.2.ResourceType": "volume",
+        },
+        reply: ok(runInstances),
+      },
+    ]);
+    const server = await servers.create(s.ctx(), serverInput());
+    const p = s.seen[0]?.params ?? {};
+    expect(tagsOf(p, 1)).toEqual({
+      Name: "web",
+      "convex-fleet/fleet": "prod",
+      "convex-fleet/token": OURS.token,
+    });
+    expect(tagsOf(p, 2)).toEqual({
+      "convex-fleet/fleet": "prod",
+      "convex-fleet/token": OURS.token,
+    });
+    expect(server).toMatchObject({
+      providerId: "i-05e4d39f17ac88e74",
+      name: "web",
+      location: "eu-west-1",
+      serverType: "t3.small",
+      state: "pending",
+      carrier: OURS,
+      createdAt: Date.parse("2026-01-07T12:19:54.000Z"),
+    });
+    expect(server.ipv4).toBeUndefined();
+  });
+
+  test("no boot script, no keys, no firewalls: those parameters are absent", async () => {
+    const s = stub([
+      {
+        action: "RunInstances",
+        region: "eu-west-1",
+        absent: ["UserData", "KeyName", "SecurityGroupId.1"],
+        reply: ok(runInstances),
+      },
+    ]);
+    const { bootScript: _, ...noScript } = serverInput({
+      firewallIds: [],
+      sshKeys: { providerIds: [], inline: [] },
+    });
+    await servers.create(s.ctx(), noScript);
+    expect(s.left()).toBe(0);
+  });
+
+  test("the boot script is refused above 16 KB, before any request", async () => {
+    const s = stub([]);
+    const e = (await caught(
+      servers.create(s.ctx(), serverInput({ bootScript: "x".repeat(16385) })),
+    )) as FleetError;
+    expect(e.data.code).toBe("BOOT_SCRIPT_TOO_LARGE");
+    expect(s.seen).toHaveLength(0);
+  });
+
+  test("exactly 16 KB is accepted, base64-encoded", async () => {
+    const script = "y".repeat(16384);
+    const s = stub([
+      {
+        action: "RunInstances",
+        region: "eu-west-1",
+        params: { UserData: btoa(script) },
+        reply: ok(runInstances),
+      },
+    ]);
+    await servers.create(s.ctx(), serverInput({ bootScript: script }));
+    expect(s.left()).toBe(0);
+  });
+
+  test("the boot script is scrubbed from a provider error", async () => {
+    const script = "#!/bin/sh\nexport SECRET=hunter2hunter2\n";
+    const s = stub([
+      {
+        action: "RunInstances",
+        region: "eu-west-1",
+        reply: {
+          status: 400,
+          body: `<Response><Errors><Error><Code>InvalidParameterValue</Code><Message>bad user data ${btoa(script)}</Message></Error></Errors></Response>`,
+        },
+      },
+    ]);
+    const e = (await caught(
+      servers.create(s.ctx(), serverInput({ bootScript: script })),
+    )) as ProviderHttpError;
+    expect(e.message).not.toContain(btoa(script));
+  });
+
+  test("what the adapter does not declare is refused before any request", async () => {
+    const s = stub([]);
+    const ip = {
+      providerId: "eipalloc-1",
+      ip: "198.51.100.1",
+      location: "eu-west-1",
+      carrier: OURS,
+    };
+    expect(
+      await fleetCode(servers.create(s.ctx(), serverInput({ reservedIp: ip }))),
+    ).toBe("CAPABILITY");
+    expect(
+      await fleetCode(
+        servers.create(
+          s.ctx(),
+          serverInput({
+            sshKeys: { providerIds: [], inline: ["ssh-ed25519 A"] },
+          }),
+        ),
+      ),
+    ).toBe("CAPABILITY");
+    // EC2 takes one key pair at launch.
+    expect(
+      await fleetCode(
+        servers.create(
+          s.ctx(),
+          serverInput({ sshKeys: { providerIds: ["a", "b"], inline: [] } }),
+        ),
+      ),
+    ).toBe("VALIDATION");
+    expect(
+      await fleetCode(servers.create(s.ctx(), serverInput({ token: "short" }))),
+    ).toBe("VALIDATION");
+    expect(s.seen).toHaveLength(0);
+  });
+
+  test("findByToken filters on the token tag and finds it", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        params: {
+          "Filter.1.Name": "tag:convex-fleet/token",
+          "Filter.1.Value.1": OURS.token,
+        },
+        reply: ok(describeInstances),
+      },
+    ]);
+    const found = await servers.findByToken(s.ctx(), OURS.token, "eu-west-1");
+    expect(found).toMatchObject({
+      providerId: "i-1234567890abcdef0",
+      name: "Server_1",
+      state: "running",
+      ipv4: "54.194.252.215",
+      ipv6: "2001:db6:1234:5678::1",
+      serverType: "t2.micro",
+      carrier: OURS,
+      labels: {
+        Name: "Server_1",
+        "convex-fleet/fleet": "prod",
+        "convex-fleet/token": OURS.token,
+      },
+    });
+  });
+
+  test("findByToken: none is null", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstancesEmpty),
+      },
+    ]);
+    expect(
+      await servers.findByToken(s.ctx(), OURS.token, "eu-west-1"),
+    ).toBeNull();
+  });
+
+  test("list reads every reservation and passes the cursor through", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        params: { NextToken: "tok-1", MaxResults: "100" },
+        reply: ok(describeInstances),
+      },
+    ]);
+    const page = await servers.list(s.ctx(), {
+      location: "eu-west-1",
+      cursor: "tok-1",
+    });
+    expect(page.cursor).toBeUndefined();
+    expect(
+      page.items.map((i) => [i.providerId, i.state, i.carrier?.fleetId]),
+    ).toEqual([
+      ["i-1234567890abcdef0", "running", "prod"],
+      ["i-0598c7d356eba48d7", "off", undefined],
+    ]);
+  });
+
+  test("get: InvalidInstanceID.NotFound is null", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-1a2b3c4d" },
+        reply: { status: 400, body: terminateInstancesNotFound },
+      },
+    ]);
+    expect(await servers.get(s.ctx(), "i-1a2b3c4d", "eu-west-1")).toBeNull();
+  });
+
+  test("delete terminates", async () => {
+    const s = stub([
+      {
+        action: "TerminateInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-1234567890abcdef0" },
+        reply: ok(terminateInstances),
+      },
+    ]);
+    await servers.delete(s.ctx(), "i-1234567890abcdef0", "eu-west-1");
+    expect(s.left()).toBe(0);
+  });
+
+  test("deleteOwned refuses another fleet's server and sends no terminate", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-1234567890abcdef0" },
+        reply: ok(describeInstances),
+      },
+    ]);
+    const e = (await caught(
+      deleteOwned(awsAdapter, "server", s.ctx(), {
+        id: "i-1234567890abcdef0",
+        location: "eu-west-1",
+        fleetId: "dev",
+      }),
+    )) as FleetError;
+    expect(e.data.code).toBe("FOREIGN");
+    expect(s.seen.map((x) => x.params.Action)).toEqual(["DescribeInstances"]);
+  });
+
+  test("deleteOwned deletes our own server", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstances),
+      },
+      {
+        action: "TerminateInstances",
+        region: "eu-west-1",
+        reply: ok(terminateInstances),
+      },
+    ]);
+    await expect(
+      deleteOwned(awsAdapter, "server", s.ctx(), {
+        id: "i-1234567890abcdef0",
+        location: "eu-west-1",
+        fleetId: "prod",
+      }),
+    ).resolves.toBe("deleted");
+  });
+
+  test("power on, off and reboot", async () => {
+    const s = stub([
+      {
+        action: "StartInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-1234567890abcdef0" },
+        reply: ok(startInstances),
+      },
+      {
+        action: "StopInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-1234567890abcdef0" },
+        reply: ok(stopInstances),
+      },
+      {
+        action: "RebootInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-1234567890abcdef0" },
+        reply: ok(rebootInstances),
+      },
+    ]);
+    for (const action of ["on", "off", "reboot"] as const) {
+      await servers.power?.(
+        s.ctx(),
+        "i-1234567890abcdef0",
+        action,
+        "eu-west-1",
+      );
+    }
+    expect(s.left()).toBe(0);
+  });
+
+  test("setCarrier tags the instance in place", async () => {
+    const s = stub([
+      {
+        action: "CreateTags",
+        region: "eu-west-1",
+        params: {
+          "ResourceId.1": "i-1234567890abcdef0",
+          "Tag.1.Key": "convex-fleet/fleet",
+          "Tag.1.Value": "prod",
+          "Tag.2.Key": "convex-fleet/token",
+          "Tag.2.Value": OURS.token,
+        },
+        reply: ok(createTags),
+      },
+    ]);
+    await servers.setCarrier?.(
+      s.ctx(),
+      "i-1234567890abcdef0",
+      "prod",
+      OURS.token,
+      "eu-west-1",
+    );
+    expect(s.left()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Reserved IPs (Elastic IPs)
+// ---------------------------------------------------------------------------
+
+describe("reserved IPs", () => {
+  const delay = ATTACH_POLL.delayMs;
+  beforeAll(() => {
+    ATTACH_POLL.delayMs = 0;
+  });
+  afterAll(() => {
+    ATTACH_POLL.delayMs = delay;
+  });
+
+  test("create allocates a VPC address tagged at create", async () => {
+    const s = stub([
+      {
+        action: "AllocateAddress",
+        region: "eu-west-1",
+        params: {
+          Domain: "vpc",
+          "TagSpecification.1.ResourceType": "elastic-ip",
+        },
+        reply: ok(allocateAddress),
+      },
+    ]);
+    const ip = await ips.create(s.ctx(), {
+      name: "edge",
+      location: "eu-west-1",
+      ...OURS,
+    });
+    expect(tagsOf(s.seen[0]?.params ?? {}, 1)).toEqual({
+      Name: "edge",
+      "convex-fleet/fleet": "prod",
+      "convex-fleet/token": OURS.token,
+    });
+    expect(ip).toEqual({
+      providerId: "eipalloc-5723d13e",
+      ip: "198.51.100.1",
+      location: "eu-west-1",
+      carrier: OURS,
+      labels: {
+        Name: "edge",
+        "convex-fleet/fleet": "prod",
+        "convex-fleet/token": OURS.token,
+      },
+    });
+  });
+
+  test("findByToken filters DescribeAddresses on the token tag", async () => {
+    const s = stub([
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        params: {
+          "Filter.1.Name": "tag:convex-fleet/token",
+          "Filter.1.Value.1": OURS.token,
+        },
+        reply: ok(describeAddresses),
+      },
+    ]);
+    expect(await ips.findByToken(s.ctx(), OURS.token, "eu-west-1")).toEqual({
+      providerId: "eipalloc-08229861",
+      ip: "203.0.113.41",
+      location: "eu-west-1",
+      serverId: "i-0598c7d356eba48d7",
+      carrier: OURS,
+      labels: {
+        "convex-fleet/fleet": "prod",
+        "convex-fleet/token": OURS.token,
+      },
+    });
+  });
+
+  test("list is one unpaginated page", async () => {
+    const s = stub([
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        absent: ["MaxResults", "NextToken"],
+        reply: ok(describeAddresses),
+      },
+    ]);
+    const page = await ips.list(s.ctx(), { location: "eu-west-1" });
+    expect(page.items).toHaveLength(1);
+    expect(page.cursor).toBeUndefined();
+  });
+
+  test("get of a missing address is null", async () => {
+    const s = stub([
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        params: { "AllocationId.1": "eipalloc-0" },
+        reply: ok(describeAddressesEmpty),
+      },
+    ]);
+    expect(await ips.get(s.ctx(), "eipalloc-0", "eu-west-1")).toBeNull();
+  });
+
+  test("deleteOwned refuses another fleet's address and sends no release", async () => {
+    const s = stub([
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        reply: ok(describeAddresses),
+      },
+    ]);
+    expect(
+      await fleetCode(
+        deleteOwned(awsAdapter, "reservedIp", s.ctx(), {
+          id: "eipalloc-08229861",
+          location: "eu-west-1",
+          fleetId: "dev",
+        }),
+      ),
+    ).toBe("FOREIGN");
+    expect(s.seen.map((x) => x.params.Action)).toEqual(["DescribeAddresses"]);
+  });
+
+  test("delete releases", async () => {
+    const s = stub([
+      {
+        action: "ReleaseAddress",
+        region: "eu-west-1",
+        params: { AllocationId: "eipalloc-08229861" },
+        reply: ok(releaseAddress),
+      },
+    ]);
+    await ips.delete(s.ctx(), "eipalloc-08229861", "eu-west-1");
+    expect(s.left()).toBe(0);
+  });
+
+  test("attach associates once the instance has left pending", async () => {
+    const s = stub([
+      {
+        // Not yet visible (eventual consistency): still pending.
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        params: { "InstanceId.1": "i-1234567890abcdef0" },
+        reply: { status: 400, body: terminateInstancesNotFound },
+      },
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstances),
+      },
+      {
+        action: "AssociateAddress",
+        region: "eu-west-1",
+        params: {
+          AllocationId: "eipalloc-5723d13e",
+          InstanceId: "i-1234567890abcdef0",
+        },
+        reply: ok(associateAddress),
+      },
+    ]);
+    await ips.attach?.(
+      s.ctx(),
+      "eipalloc-5723d13e",
+      "i-1234567890abcdef0",
+      "eu-west-1",
+    );
+    expect(s.left()).toBe(0);
+  });
+
+  test("attach gives up after a bounded number of polls with a busy error", async () => {
+    const s = stub(
+      Array.from({ length: ATTACH_POLL.attempts }, () => ({
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstancesPending),
+      })),
+    );
+    const e = (await caught(
+      ips.attach?.(
+        s.ctx(),
+        "eipalloc-5723d13e",
+        "i-05e4d39f17ac88e74",
+        "eu-west-1",
+      ) ?? Promise.resolve(),
+    )) as ProviderHttpError;
+    expect(isProviderCallError(e)).toBe(true);
+    expect(awsAdapter.classify(e)).toBe("busy");
+    expect(s.seen).toHaveLength(ATTACH_POLL.attempts);
+    expect(s.seen.map((x) => x.params.Action)).not.toContain(
+      "AssociateAddress",
+    );
+  });
+
+  test("detach disassociates the current association", async () => {
+    const s = stub([
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        params: { "AllocationId.1": "eipalloc-08229861" },
+        reply: ok(describeAddresses),
+      },
+      {
+        action: "DisassociateAddress",
+        region: "eu-west-1",
+        params: { AssociationId: "eipassoc-f0229899" },
+        reply: ok(disassociateAddress),
+      },
+    ]);
+    await ips.detach?.(s.ctx(), "eipalloc-08229861", "eu-west-1");
+    expect(s.left()).toBe(0);
+  });
+
+  test("detach of a gone address is a no-op", async () => {
+    const s = stub([
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        reply: ok(describeAddressesEmpty),
+      },
+    ]);
+    await ips.detach?.(s.ctx(), "eipalloc-0", "eu-west-1");
+    expect(s.left()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Firewalls (security groups)
+// ---------------------------------------------------------------------------
+
+describe("firewalls", () => {
+  test("create makes a tagged group in the default VPC, then its rules", async () => {
+    const s = stub([
+      {
+        action: "CreateSecurityGroup",
+        region: "eu-west-1",
+        params: {
+          GroupName: "web-cf-prod-abcdefgh234567qz",
+          GroupDescription: "convex-fleet web",
+          "TagSpecification.1.ResourceType": "security-group",
+        },
+        absent: ["VpcId"],
+        reply: ok(createSecurityGroup),
+      },
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        params: { "GroupId.1": "sg-0a42d66a" },
+        reply: ok(describeSecurityGroupsNew),
+      },
+      {
+        action: "AuthorizeSecurityGroupIngress",
+        region: "eu-west-1",
+        params: {
+          GroupId: "sg-0a42d66a",
+          "IpPermissions.1.IpProtocol": "tcp",
+          "IpPermissions.1.FromPort": "22",
+          "IpPermissions.1.ToPort": "22",
+          "IpPermissions.1.IpRanges.1.CidrIp": "203.0.113.0/24",
+          "IpPermissions.2.IpProtocol": "tcp",
+          "IpPermissions.2.FromPort": "8000",
+          "IpPermissions.2.ToPort": "8100",
+          "IpPermissions.2.Ipv6Ranges.1.CidrIpv6": "2001:db8::/32",
+          "IpPermissions.3.IpProtocol": "icmp",
+          "IpPermissions.3.FromPort": "-1",
+          "IpPermissions.3.ToPort": "-1",
+          "IpPermissions.3.IpRanges.1.CidrIp": "0.0.0.0/0",
+        },
+        absent: ["IpPermissions.4.IpProtocol"],
+        reply: ok(authorizeIngress),
+      },
+      {
+        action: "AuthorizeSecurityGroupEgress",
+        region: "eu-west-1",
+        params: {
+          GroupId: "sg-0a42d66a",
+          "IpPermissions.1.IpProtocol": "udp",
+          "IpPermissions.1.FromPort": "0",
+          "IpPermissions.1.ToPort": "65535",
+          "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
+        },
+        reply: ok(authorizeEgress),
+      },
+      {
+        // The fresh group's default allow-all egress, IPv4 and IPv6.
+        action: "RevokeSecurityGroupEgress",
+        region: "eu-west-1",
+        params: {
+          GroupId: "sg-0a42d66a",
+          "IpPermissions.1.IpProtocol": "-1",
+          "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
+          "IpPermissions.2.IpProtocol": "-1",
+          "IpPermissions.2.Ipv6Ranges.1.CidrIpv6": "::/0",
+        },
+        absent: ["IpPermissions.1.FromPort"],
+        reply: ok(revokeEgress),
+      },
+    ]);
+    const fw = await firewalls.create(s.ctx(), {
+      name: "web",
+      location: "eu-west-1",
+      inbound: [
+        // Host bits are zeroed the way AWS canonicalises a CIDR.
+        { protocol: "tcp", ports: "22", sources: ["203.0.113.7/24"] },
+        { protocol: "tcp", ports: "8000-8100", sources: ["2001:db8::/32"] },
+        { protocol: "icmp", sources: ["0.0.0.0/0"] },
+      ],
+      outbound: [{ protocol: "udp", sources: ["0.0.0.0/0"] }],
+      ...OURS,
+    });
+    expect(tagsOf(s.seen[0]?.params ?? {}, 1)).toEqual({
+      Name: "web",
+      "convex-fleet/fleet": "prod",
+      "convex-fleet/token": OURS.token,
+    });
+    expect(fw).toMatchObject({
+      providerId: "sg-0a42d66a",
+      name: "web-cf-prod-abcdefgh234567qz",
+      location: "eu-west-1",
+      carrier: OURS,
+    });
+    expect(s.left()).toBe(0);
+  });
+
+  test("a bad port is refused before any request", async () => {
+    const s = stub([]);
+    expect(
+      await fleetCode(
+        firewalls.create(s.ctx(), {
+          name: "web",
+          location: "eu-west-1",
+          inbound: [{ protocol: "tcp", ports: "ssh", sources: ["0.0.0.0/0"] }],
+          ...OURS,
+        }),
+      ),
+    ).toBe("VALIDATION");
+    expect(s.seen).toHaveLength(0);
+  });
+
+  test("rules that fail after the group was made are an ambiguous outcome", async () => {
+    const s = stub([
+      {
+        action: "CreateSecurityGroup",
+        region: "eu-west-1",
+        reply: ok(createSecurityGroup),
+      },
+      {
+        // A new group's id not yet visible (eventual consistency).
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        reply: {
+          status: 400,
+          body: "<Response><Errors><Error><Code>InvalidGroup.NotFound</Code><Message>The security group 'sg-0a42d66a' does not exist</Message></Error></Errors></Response>",
+        },
+      },
+    ]);
+    const e = (await caught(
+      firewalls.create(s.ctx(), {
+        name: "web",
+        location: "eu-west-1",
+        inbound: [],
+        ...OURS,
+      }),
+    )) as ProviderHttpError;
+    expect(isProviderCallError(e)).toBe(true);
+    expect(e.status).toBe(0);
+    expect(awsAdapter.classify(e)).toBe("transient");
+  });
+
+  test("create needs a location", async () => {
+    const s = stub([]);
+    expect(
+      await fleetCode(
+        firewalls.create(s.ctx(), { name: "web", inbound: [], ...OURS }),
+      ),
+    ).toBe("VALIDATION");
+  });
+
+  test("update adds what is missing, then revokes what is stale; outbound absent leaves egress alone", async () => {
+    const s = stub([
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        reply: ok(describeSecurityGroups),
+      },
+      {
+        action: "AuthorizeSecurityGroupIngress",
+        region: "eu-west-1",
+        params: {
+          "IpPermissions.1.IpProtocol": "tcp",
+          "IpPermissions.1.FromPort": "443",
+          "IpPermissions.1.ToPort": "443",
+          "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
+        },
+        absent: ["IpPermissions.2.IpProtocol"],
+        reply: ok(authorizeIngress),
+      },
+    ]);
+    // Port 22 from anywhere stays; the group-sourced ICMP rule is not ours to
+    // manage (only CIDR rules are), so nothing is revoked.
+    await firewalls.update(
+      s.ctx(),
+      "sg-1a2b3c4d",
+      {
+        inbound: [
+          { protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] },
+          { protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] },
+        ],
+      },
+      "eu-west-1",
+    );
+    expect(s.left()).toBe(0);
+  });
+
+  test("update revokes a stale rule", async () => {
+    const s = stub([
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        reply: ok(describeSecurityGroups),
+      },
+      {
+        action: "RevokeSecurityGroupIngress",
+        region: "eu-west-1",
+        params: {
+          GroupId: "sg-1a2b3c4d",
+          "IpPermissions.1.IpProtocol": "tcp",
+          "IpPermissions.1.FromPort": "22",
+          "IpPermissions.1.ToPort": "22",
+          "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
+        },
+        reply: ok(revokeIngress),
+      },
+    ]);
+    await firewalls.update(
+      s.ctx(),
+      "sg-1a2b3c4d",
+      { inbound: [] },
+      "eu-west-1",
+    );
+    expect(s.left()).toBe(0);
+  });
+
+  test("findByToken and get read the group and its carrier", async () => {
+    const s = stub([
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        params: {
+          "Filter.1.Name": "tag:convex-fleet/token",
+          "Filter.1.Value.1": OURS.token,
+        },
+        reply: ok(describeSecurityGroups),
+      },
+    ]);
+    expect(
+      await firewalls.findByToken(s.ctx(), OURS.token, "eu-west-1"),
+    ).toEqual({
+      providerId: "sg-1a2b3c4d",
+      name: "MySecurityGroup",
+      location: "eu-west-1",
+      carrier: OURS,
+      labels: {
+        "convex-fleet/fleet": "prod",
+        "convex-fleet/token": OURS.token,
+      },
+    });
+  });
+
+  test("deleteOwned refuses another fleet's group and sends no delete", async () => {
+    const s = stub([
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        params: { "GroupId.1": "sg-1a2b3c4d" },
+        reply: ok(describeSecurityGroups),
+      },
+    ]);
+    expect(
+      await fleetCode(
+        deleteOwned(awsAdapter, "firewall", s.ctx(), {
+          id: "sg-1a2b3c4d",
+          location: "eu-west-1",
+          fleetId: "dev",
+        }),
+      ),
+    ).toBe("FOREIGN");
+    expect(s.seen).toHaveLength(1);
+  });
+
+  test("delete; a group still in use is busy", async () => {
+    const s = stub([
+      {
+        action: "DeleteSecurityGroup",
+        region: "eu-west-1",
+        params: { GroupId: "sg-1a2b3c4d" },
+        reply: ok(deleteSecurityGroup),
+      },
+      {
+        action: "DeleteSecurityGroup",
+        region: "eu-west-1",
+        reply: {
+          status: 400,
+          body: "<Response><Errors><Error><Code>DependencyViolation</Code><Message>resource sg-1a2b3c4d has a dependent object</Message></Error></Errors></Response>",
+        },
+      },
+    ]);
+    await firewalls.delete(s.ctx(), "sg-1a2b3c4d", "eu-west-1");
+    const e = (await caught(
+      firewalls.delete(s.ctx(), "sg-1a2b3c4d", "eu-west-1"),
+    )) as ProviderHttpError;
+    expect(awsAdapter.classify(e)).toBe("busy");
+  });
+
+  test("attach and detach replace the instance's group set", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstances),
+      },
+      {
+        action: "ModifyInstanceAttribute",
+        region: "eu-west-1",
+        params: {
+          InstanceId: "i-1234567890abcdef0",
+          "GroupId.1": "sg-e4076980",
+          "GroupId.2": "sg-0a42d66a",
+        },
+        absent: ["GroupId.3"],
+        reply: ok(modifyInstanceAttribute),
+      },
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstances),
+      },
+    ]);
+    await firewalls.attach(
+      s.ctx(),
+      "sg-0a42d66a",
+      "i-1234567890abcdef0",
+      "eu-west-1",
+    );
+    // Detaching the instance's only group is refused: EC2 needs one.
+    expect(
+      await fleetCode(
+        firewalls.detach(
+          s.ctx(),
+          "sg-e4076980",
+          "i-1234567890abcdef0",
+          "eu-west-1",
+        ),
+      ),
+    ).toBe("VALIDATION");
+    expect(s.left()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// SSH keys (key pairs)
+// ---------------------------------------------------------------------------
+
+describe("ssh keys", () => {
+  const publicKey = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@example";
+
+  test("create imports the key, base64, tagged at create", async () => {
+    const s = stub([
+      {
+        action: "ImportKeyPair",
+        region: "eu-west-1",
+        params: {
+          KeyName: "deploy-cf-prod-abcdefgh234567qz",
+          PublicKeyMaterial: btoa(publicKey),
+          "TagSpecification.1.ResourceType": "key-pair",
+        },
+        reply: ok(importKeyPair),
+      },
+    ]);
+    const key = await keys.create(s.ctx(), {
+      name: "deploy",
+      publicKey,
+      location: "eu-west-1",
+      ...OURS,
+    });
+    expect(tagsOf(s.seen[0]?.params ?? {}, 1)).toEqual({
+      Name: "deploy",
+      "convex-fleet/fleet": "prod",
+      "convex-fleet/token": OURS.token,
+    });
+    // The key's name is its id: RunInstances takes a KeyName.
+    expect(key).toEqual({
+      providerId: "deploy-cf-prod-abcdefgh234567qz",
+      name: "deploy-cf-prod-abcdefgh234567qz",
+      location: "eu-west-1",
+      fingerprint:
+        "1f:51:ae:28:bf:89:e9:d8:1f:25:5d:37:2d:7d:b8:ca:9f:f5:f1:6f",
+      carrier: OURS,
+      labels: {
+        "convex-fleet/fleet": "prod",
+        "convex-fleet/token": OURS.token,
+      },
+    });
+  });
+
+  test("findByToken filters on the token tag", async () => {
+    const s = stub([
+      {
+        action: "DescribeKeyPairs",
+        region: "eu-west-1",
+        params: {
+          "Filter.1.Name": "tag:convex-fleet/token",
+          "Filter.1.Value.1": OURS.token,
+        },
+        reply: ok(describeKeyPairs),
+      },
+    ]);
+    expect(
+      await keys.findByToken(s.ctx(), OURS.token, "eu-west-1"),
+    ).toMatchObject({
+      providerId: "my-key-pair",
+      carrier: OURS,
+      createdAt: Date.parse("2026-12-01T09:30:00.000Z"),
+    });
+  });
+
+  test("deleteOwned refuses another fleet's key and sends no delete", async () => {
+    const s = stub([
+      {
+        action: "DescribeKeyPairs",
+        region: "eu-west-1",
+        params: { "KeyName.1": "my-key-pair" },
+        reply: ok(describeKeyPairs),
+      },
+    ]);
+    expect(
+      await fleetCode(
+        deleteOwned(awsAdapter, "sshKey", s.ctx(), {
+          id: "my-key-pair",
+          location: "eu-west-1",
+          fleetId: "dev",
+        }),
+      ),
+    ).toBe("FOREIGN");
+    expect(s.seen).toHaveLength(1);
+  });
+
+  test("get: InvalidKeyPair.NotFound is null; delete by name", async () => {
+    const s = stub([
+      {
+        action: "DescribeKeyPairs",
+        region: "eu-west-1",
+        reply: {
+          status: 400,
+          body: "<Response><Errors><Error><Code>InvalidKeyPair.NotFound</Code><Message>The key pair 'x' does not exist</Message></Error></Errors></Response>",
+        },
+      },
+      {
+        action: "DeleteKeyPair",
+        region: "eu-west-1",
+        params: { KeyName: "my-key-pair" },
+        reply: ok(deleteKeyPair),
+      },
+    ]);
+    expect(await keys.get(s.ctx(), "x", "eu-west-1")).toBeNull();
+    await keys.delete(s.ctx(), "my-key-pair", "eu-west-1");
+    expect(s.left()).toBe(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Images (AMIs)
+// ---------------------------------------------------------------------------
+
+describe("images", () => {
+  test("snapshot creates a tagged image (and its snapshots), NoReboot from the call", async () => {
+    const s = stub([
+      {
+        action: "CreateImage",
+        region: "eu-west-1",
+        params: {
+          InstanceId: "i-1234567890abcdef0",
+          Name: "base-cf-prod-abcdefgh234567qz",
+          NoReboot: "true",
+          "TagSpecification.1.ResourceType": "image",
+          "TagSpecification.2.ResourceType": "snapshot",
+        },
+        reply: ok(createImage),
+      },
+    ]);
+    const img = await images.snapshot(s.ctx(), {
+      serverId: "i-1234567890abcdef0",
+      name: "base",
+      location: "eu-west-1",
+      noReboot: true,
+      ...OURS,
+    });
+    expect(tagsOf(s.seen[0]?.params ?? {}, 1)).toEqual({
+      Name: "base",
+      "convex-fleet/fleet": "prod",
+      "convex-fleet/token": OURS.token,
+    });
+    expect(tagsOf(s.seen[0]?.params ?? {}, 2)).toEqual({
+      "convex-fleet/fleet": "prod",
+      "convex-fleet/token": OURS.token,
+    });
+    expect(img).toMatchObject({
+      providerId: "ami-4fa54026",
+      location: "eu-west-1",
+      state: "pending",
+      carrier: OURS,
+    });
+  });
+
+  test("a create whose 200 reply has no id is an ambiguous outcome", async () => {
+    const s = stub([
+      {
+        action: "CreateImage",
+        region: "eu-west-1",
+        reply: ok(createImage.replace(/<imageId>.*<\/imageId>/, "")),
+      },
+    ]);
+    const e = (await caught(
+      images.snapshot(s.ctx(), {
+        serverId: "i-1",
+        name: "base",
+        location: "eu-west-1",
+        ...OURS,
+      }),
+    )) as ProviderHttpError;
+    expect(e.status).toBe(0);
+    expect(awsAdapter.classify(e)).toBe("transient");
+  });
+
+  test("snapshot without noReboot leaves EC2's default (reboot)", async () => {
+    const s = stub([
+      {
+        action: "CreateImage",
+        region: "eu-west-1",
+        absent: ["NoReboot"],
+        reply: ok(createImage),
+      },
+    ]);
+    await images.snapshot(s.ctx(), {
+      serverId: "i-1",
+      name: "base",
+      location: "eu-west-1",
+      ...OURS,
+    });
+    expect(s.left()).toBe(0);
+  });
+
+  test("copy runs in the destination region with the token as ClientToken", async () => {
+    const s = stub([
+      {
+        action: "CopyImage",
+        region: "us-east-1",
+        params: {
+          SourceRegion: "eu-west-1",
+          SourceImageId: "ami-1a2b3c4d",
+          Name: "base-cf-prod-abcdefgh234567qz",
+          ClientToken: OURS.token,
+          "TagSpecification.1.ResourceType": "image",
+          "TagSpecification.2.ResourceType": "snapshot",
+        },
+        reply: ok(copyImage),
+      },
+    ]);
+    const img = await images.copy?.(s.ctx(), {
+      imageId: "ami-1a2b3c4d",
+      name: "base",
+      from: "eu-west-1",
+      to: "us-east-1",
+      ...OURS,
+    });
+    expect(img).toMatchObject({
+      providerId: "ami-4d3c2b1a",
+      location: "us-east-1",
+      state: "pending",
+      carrier: OURS,
+    });
+  });
+
+  test("findByToken reads our own images, deprecated ones included", async () => {
+    const s = stub([
+      {
+        action: "DescribeImages",
+        region: "eu-west-1",
+        params: {
+          "Owner.1": "self",
+          IncludeDeprecated: "true",
+          "Filter.1.Name": "tag:convex-fleet/token",
+          "Filter.1.Value.1": OURS.token,
+        },
+        reply: ok(describeImages),
+      },
+    ]);
+    expect(
+      await images.findByToken(s.ctx(), OURS.token, "eu-west-1"),
+    ).toMatchObject({
+      providerId: "ami-1234567890EXAMPLE",
+      name: "RHEL-8.0.0_HVM-20190618-x86_64-1-Hourly2-GP2",
+      location: "eu-west-1",
+      state: "available",
+      carrier: OURS,
+      createdAt: Date.parse("2019-05-10T13:17:12.000Z"),
+    });
+  });
+
+  test("deleteOwned refuses another fleet's image and sends no deregister", async () => {
+    const s = stub([
+      {
+        action: "DescribeImages",
+        region: "eu-west-1",
+        params: { "ImageId.1": "ami-1234567890EXAMPLE" },
+        reply: ok(describeImages),
+      },
+    ]);
+    expect(
+      await fleetCode(
+        deleteOwned(awsAdapter, "image", s.ctx(), {
+          id: "ami-1234567890EXAMPLE",
+          location: "eu-west-1",
+          fleetId: "dev",
+        }),
+      ),
+    ).toBe("FOREIGN");
+    expect(s.seen).toHaveLength(1);
+  });
+
+  test("delete deregisters and deletes the snapshots", async () => {
+    const s = stub([
+      {
+        action: "DeregisterImage",
+        region: "eu-west-1",
+        params: {
+          ImageId: "ami-4fa54026",
+          DeleteAssociatedSnapshots: "true",
+        },
+        reply: ok(deregisterImage),
+      },
+    ]);
+    await images.delete(s.ctx(), "ami-4fa54026", "eu-west-1");
+    expect(s.left()).toBe(0);
+  });
+
+  test("get of a missing image is null", async () => {
+    const s = stub([
+      {
+        action: "DescribeImages",
+        region: "eu-west-1",
+        reply: ok(describeImagesEmpty),
+      },
+    ]);
+    expect(await images.get(s.ctx(), "ami-0", "eu-west-1")).toBeNull();
+  });
+
+  test("resolveBase picks Canonical's newest image for the ref and arch", async () => {
+    const s = stub([
+      {
+        action: "DescribeImages",
+        region: "eu-west-1",
+        params: {
+          "Owner.1": "099720109477",
+          "Filter.1.Name": "name",
+          "Filter.1.Value.1":
+            "ubuntu/images/hvm-ssd*/ubuntu-noble-24.04-amd64-server-*",
+          "Filter.2.Name": "architecture",
+          "Filter.2.Value.1": "x86_64",
+          "Filter.3.Name": "state",
+          "Filter.3.Value.1": "available",
+          "Filter.4.Name": "root-device-type",
+          "Filter.4.Value.1": "ebs",
+          "Filter.5.Name": "virtualization-type",
+          "Filter.5.Value.1": "hvm",
+        },
+        reply: ok(describeImagesCanonical),
+      },
+      {
+        action: "DescribeImages",
+        region: "eu-west-1",
+        params: {
+          "Filter.1.Value.1":
+            "ubuntu/images/hvm-ssd*/ubuntu-noble-24.04-arm64-server-*",
+          "Filter.2.Value.1": "arm64",
+        },
+        reply: ok(describeImagesCanonical),
+      },
+    ]);
+    expect(await images.resolveBase(s.ctx(), "ubuntu-24.04", "eu-west-1")).toBe(
+      "ami-0bbbbbbbbbbbbbbb2",
+    );
+    expect(
+      await images.resolveBase(s.ctx(), "ubuntu-24.04:arm", "eu-west-1"),
+    ).toBe("ami-0bbbbbbbbbbbbbbb2");
+  });
+
+  test("resolveBase: an unknown ref, or none found, is refused", async () => {
+    const s = stub([
+      {
+        action: "DescribeImages",
+        region: "eu-west-1",
+        reply: ok(describeImagesEmpty),
+      },
+    ]);
+    expect(
+      await fleetCode(images.resolveBase(s.ctx(), "debian-12", "eu-west-1")),
+    ).toBe("VALIDATION");
+    expect(
+      await fleetCode(images.resolveBase(s.ctx(), "ubuntu-24.04", "eu-west-1")),
+    ).toBe("NOT_FOUND");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Catalog
+// ---------------------------------------------------------------------------
+
+describe("catalog", () => {
+  test("locations are the enabled regions, each taking a boot script", async () => {
+    const s = stub([
+      {
+        action: "DescribeRegions",
+        region: "us-east-1",
+        absent: ["AllRegions"],
+        reply: ok(describeRegions),
+      },
+    ]);
+    expect(await awsAdapter.catalog.locations(s.ctx())).toEqual([
+      { code: "us-east-1", bootScript: true },
+      { code: "eu-west-1", bootScript: true },
+    ]);
+  });
+
+  test("types: specs once, offerings per region, prices for the declared types; stock unknown", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstanceTypes",
+        region: "us-east-1",
+        params: {
+          IncludeUnsupportedInRegion: "true",
+          "Filter.1.Name": "instance-type",
+          "Filter.1.Value.1": "c7i.large",
+          "Filter.1.Value.2": "c7g*",
+          MaxResults: "100",
+        },
+        reply: ok(describeInstanceTypes),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "eu-west-1",
+        params: {
+          LocationType: "region",
+          "Filter.1.Name": "instance-type",
+          "Filter.1.Value.1": "c7i.large",
+          "Filter.1.Value.2": "c7g*",
+        },
+        reply: ok(describeInstanceTypeOfferings),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "us-east-1",
+        reply: ok(describeInstanceTypeOfferingsUsEast1),
+      },
+      {
+        target: "AWSPriceListService.GetProducts",
+        region: "us-east-1",
+        service: "pricing",
+        json: {
+          ServiceCode: "AmazonEC2",
+          FormatVersion: "aws_v1",
+          MaxResults: 100,
+          Filters: [
+            { Type: "TERM_MATCH", Field: "instanceType", Value: "c7g.large" },
+            { Type: "TERM_MATCH", Field: "operatingSystem", Value: "Linux" },
+            { Type: "TERM_MATCH", Field: "tenancy", Value: "Shared" },
+            { Type: "TERM_MATCH", Field: "preInstalledSw", Value: "NA" },
+            { Type: "TERM_MATCH", Field: "capacitystatus", Value: "Used" },
+          ],
+        },
+        reply: ok('{"FormatVersion":"aws_v1","PriceList":[]}'),
+      },
+      {
+        target: "AWSPriceListService.GetProducts",
+        region: "us-east-1",
+        service: "pricing",
+        reply: ok(getProducts),
+      },
+    ]);
+    const types = await awsAdapter.catalog.types(s.ctx(), {
+      types: ["c7i.large", "c7g*"],
+      locations: ["eu-west-1", "us-east-1"],
+    });
+    expect(types).toEqual([
+      {
+        type: "c7g.large",
+        family: "c7g",
+        cpus: 2,
+        memoryMb: 4096,
+        arch: "arm",
+        locations: [{ code: "eu-west-1", available: null }],
+        currency: "USD",
+        pricesComplete: false,
+      },
+      {
+        type: "c7i.large",
+        family: "c7i",
+        cpus: 2,
+        memoryMb: 4096,
+        arch: "x86",
+        locations: [
+          { code: "eu-west-1", available: null, hourly: "0.0995" },
+          { code: "us-east-1", available: null, hourly: "0.0893" },
+        ],
+        currency: "USD",
+        pricesComplete: false,
+      },
+    ]);
+  });
+
+  test("types: a listing past its page cap stops with a warning", async () => {
+    const warn = vi.fn();
+    // Each page empty with a fresh token (a repeated token is its own stop).
+    const pages = Array.from({ length: 50 }, (_, n) => ({
+      action: "DescribeInstanceTypes",
+      region: "us-east-1",
+      reply: ok(
+        describeInstanceTypesPage.replace(
+          "AAEAAexampleNextToken",
+          `AAEAAexampleNextToken${n}`,
+        ),
+      ),
+    }));
+    const s = stub([
+      ...pages,
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "eu-west-1",
+        reply: ok(describeInstanceTypeOfferings),
+      },
+    ]);
+    const types = await awsAdapter.catalog.types(s.ctx({ warn }), {
+      locations: ["eu-west-1"],
+    });
+    expect(types).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("page cap"));
+    // An empty page with a token is followed, never taken as the end.
+    expect(
+      s.seen.filter((x) => x.params.Action === "DescribeInstanceTypes"),
+    ).toHaveLength(50);
+    expect(s.seen[1]?.params.NextToken).toBe("AAEAAexampleNextToken0");
+  });
+
+  test("types without a type filter skip pricing, with a warning", async () => {
+    const warn = vi.fn();
+    const s = stub([
+      {
+        action: "DescribeRegions",
+        region: "us-east-1",
+        reply: ok(describeRegions),
+      },
+      {
+        action: "DescribeInstanceTypes",
+        region: "us-east-1",
+        absent: ["Filter.1.Name"],
+        reply: ok(describeInstanceTypes),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "us-east-1",
+        reply: ok(describeInstanceTypeOfferingsUsEast1),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "eu-west-1",
+        reply: ok(describeInstanceTypeOfferings),
+      },
+    ]);
+    const types = await awsAdapter.catalog.types(s.ctx({ warn }), {});
+    expect(types.map((t) => t.type)).toEqual(["c7g.large", "c7i.large"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("price"));
+    expect(s.left()).toBe(0);
+  });
+
+  test("quotas: vCPUs and Elastic IPs from Service Quotas, in the location's region", async () => {
+    const s = stub([
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        json: { ServiceCode: "ec2", QuotaCode: "L-1216C47A" },
+        reply: ok(getServiceQuota),
+      },
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        json: { ServiceCode: "ec2", QuotaCode: "L-0263D0A3" },
+        reply: ok(getServiceQuotaEips),
+      },
+    ]);
+    expect(await awsAdapter.catalog.quotas?.(s.ctx(), "eu-west-1")).toEqual([
+      { name: "onDemandStandardVcpus", limit: 5 },
+      { name: "elasticIps", limit: 5 },
+    ]);
+    // The target is signed, not only sent.
+    expect(s.seen[0]?.headers.get("authorization")).toContain(
+      "SignedHeaders=host;x-amz-date;x-amz-target",
+    );
+  });
+
+  test("quotas need a location", async () => {
+    const s = stub([]);
+    expect(
+      await fleetCode(awsAdapter.catalog.quotas?.(s.ctx()) as Promise<unknown>),
+    ).toBe("VALIDATION");
+  });
+});

@@ -1,0 +1,30 @@
+<DescribeSecurityGroupsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+    <requestId>1d62eae0-acdd-481d-88c9-example</requestId>
+    <securityGroupInfo>
+        <item>
+            <ownerId>123456789012</ownerId>
+            <groupId>sg-0a42d66a</groupId>
+            <groupName>web-cf-prod-abcdefgh234567qz</groupName>
+            <groupDescription>convex-fleet web</groupDescription>
+            <vpcId>vpc-31896b55</vpcId>
+            <ipPermissions/>
+            <ipPermissionsEgress>
+                <item>
+                    <ipProtocol>-1</ipProtocol>
+                    <groups/>
+                    <ipRanges>
+                        <item>
+                            <cidrIp>0.0.0.0/0</cidrIp>
+                        </item>
+                    </ipRanges>
+                    <ipv6Ranges>
+                        <item>
+                            <cidrIpv6>::/0</cidrIpv6>
+                        </item>
+                    </ipv6Ranges>
+                    <prefixListIds/>
+                </item>
+            </ipPermissionsEgress>
+        </item>
+    </securityGroupInfo>
+</DescribeSecurityGroupsResponse>

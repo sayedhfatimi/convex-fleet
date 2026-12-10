@@ -1,0 +1,13 @@
+{
+   "Quota": {
+      "Adjustable": true,
+      "GlobalQuota": false,
+      "QuotaArn": "arn:aws:servicequotas:eu-west-1:123456789012:ec2/L-0263D0A3",
+      "QuotaCode": "L-0263D0A3",
+      "QuotaName": "EC2-VPC Elastic IPs",
+      "ServiceCode": "ec2",
+      "ServiceName": "Amazon Elastic Compute Cloud (Amazon EC2)",
+      "Unit": "None",
+      "Value": 5.0
+   }
+}

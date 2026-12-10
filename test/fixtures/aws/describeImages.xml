@@ -1,0 +1,46 @@
+<DescribeImagesResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+  <requestId>59dbff89-35bd-4eac-99ed-be587EXAMPLE</requestId> 
+  <imagesSet>
+    <item>
+      <virtualizationType>hvm</virtualizationType> 
+      <description>Provided by Red Hat, Inc.</description> 
+      <platformDetails>Red Hat Enterprise Linux</platformDetails> 
+      <enaSupport>true</enaSupport>
+      <hypervisor>xen</hypervisor> 
+      <imageState>available</imageState>
+      <sriovNetSupport>simple</sriovNetSupport> 
+      <imageId>ami-1234567890EXAMPLE</imageId> 
+      <usageOperation>RunInstances:0010</usageOperation>
+      <blockDeviceMapping>
+        <item>
+          <deviceName>/dev/sda1</deviceName>
+          <ebs>
+            <snapshotId>snap-1234567890abcdef0</snapshotId>
+            <volumeSize>15</volumeSize>
+            <deleteOnTermination>false</deleteOnTermination>
+            <volumeType>standard</volumeType>
+          </ebs>
+        </item>
+      </blockDeviceMapping>
+      <architecture>x86_64</architecture>
+      <imageLocation>123456789012/RHEL-8.0.0_HVM-20190618-x86_64-1-Hourly2-GP2</imageLocation> 
+      <rootDeviceType>ebs</rootDeviceType>
+      <ownerId>123456789012</ownerId>
+      <rootDeviceName>/dev/sda1</rootDeviceName>           
+      <creationDate>2019-05-10T13:17:12.000Z</creationDate>       
+      <public>true</public>        
+      <imageType>machine</imageType>          
+      <name>RHEL-8.0.0_HVM-20190618-x86_64-1-Hourly2-GP2</name>
+      <tagSet>
+        <item>
+          <key>convex-fleet/fleet</key>
+          <value>prod</value>
+        </item>
+        <item>
+          <key>convex-fleet/token</key>
+          <value>abcdefgh234567qz</value>
+        </item>
+      </tagSet>
+    </item>
+  </imagesSet>
+</DescribeImagesResponse>

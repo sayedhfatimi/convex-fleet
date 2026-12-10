@@ -1,0 +1,166 @@
+import { ProviderCallError } from "../../shared/classify.js";
+import { xmlChild, xmlChildText, xmlItems } from "../../shared/xml.js";
+import type {
+  AdapterContext,
+  FleetAdapter,
+  ProviderReservedIp,
+} from "../types.js";
+import { isNotFound } from "./errors.js";
+import {
+  ec2,
+  filterParams,
+  listParams,
+  type Params,
+  regionOf,
+  tagSpecParams,
+} from "./query.js";
+import { describeInstance } from "./servers.js";
+import {
+  createdId,
+  createdLabels,
+  labelled,
+  namedCarrierTags,
+  tokenFilter,
+} from "./tags.js";
+
+/**
+ * How `attach` waits for the instance to leave `pending`: at most
+ * `attempts` DescribeInstances calls, `delayMs` apart (about a minute).
+ * Bounded by count, not by a clock (the adapter reads none). Still pending
+ * after the last is a `busy` error (`IncorrectInstanceState`, the code EC2
+ * gives AssociateAddress on a pending instance), so the caller's retry
+ * policy does the longer waiting. Mutable only so tests can set the delay
+ * to 0.
+ */
+export const ATTACH_POLL = { attempts: 12, delayMs: 5000 };
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** One `addressesSet` item as a reserved IP. EC2 gives no allocation time. */
+function parseAddress(item: string, location: string): ProviderReservedIp {
+  const { labels, carrier } = labelled(item);
+  const serverId = xmlChildText(item, "instanceId");
+  return {
+    providerId: xmlChildText(item, "allocationId") ?? "",
+    ip: xmlChildText(item, "publicIp") ?? "",
+    location,
+    ...(serverId ? { serverId } : {}),
+    carrier,
+    labels,
+  };
+}
+
+/** DescribeAddresses (never paginated), as items. */
+async function describeAddresses(
+  ctx: AdapterContext,
+  region: string,
+  params: Params,
+): Promise<string[]> {
+  const doc = await ec2(ctx, region, "DescribeAddresses", params);
+  return xmlItems(doc, "addressesSet");
+}
+
+async function addressItem(
+  ctx: AdapterContext,
+  region: string,
+  id: string,
+): Promise<string | undefined> {
+  try {
+    const [item] = await describeAddresses(
+      ctx,
+      region,
+      listParams("AllocationId", [id]),
+    );
+    return item;
+  } catch (e) {
+    if (isNotFound(e)) return undefined;
+    throw e;
+  }
+}
+
+export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
+  async create(ctx, i) {
+    const region = regionOf(i.location, "reserved IPs");
+    const tags = namedCarrierTags(i.name, i.fleetId, i.token);
+    // AllocateAddress takes no client token: an ambiguous outcome is
+    // resolved by findByToken (the tags are set atomically with the create).
+    const doc = await ec2(ctx, region, "AllocateAddress", [
+      ["Domain", "vpc"],
+      ...tagSpecParams(1, "elastic-ip", tags),
+    ]);
+    return {
+      providerId: createdId(doc, "allocationId", "AllocateAddress"),
+      ip: xmlChildText(doc, "publicIp") ?? "",
+      location: region,
+      ...createdLabels(doc, tags),
+    };
+  },
+
+  async get(ctx, id, location) {
+    const region = regionOf(location, "reserved IPs");
+    const item = await addressItem(ctx, region, id);
+    return item === undefined ? null : parseAddress(item, region);
+  },
+
+  async list(ctx, f) {
+    const region = regionOf(f.location, "reserved IPs");
+    // DescribeAddresses is not paginated: one page, no cursor.
+    const items = await describeAddresses(ctx, region, []);
+    return { items: items.map((i) => parseAddress(i, region)) };
+  },
+
+  async findByToken(ctx, token, location) {
+    const region = regionOf(location, "reserved IPs");
+    const [item] = await describeAddresses(
+      ctx,
+      region,
+      filterParams([tokenFilter(token)]),
+    );
+    return item === undefined ? null : parseAddress(item, region);
+  },
+
+  async delete(ctx, id, location) {
+    const region = regionOf(location, "reserved IPs");
+    // In the default VPC, releasing also disassociates.
+    await ec2(ctx, region, "ReleaseAddress", [["AllocationId", id]]);
+  },
+
+  async attach(ctx, id, serverId, location) {
+    const region = regionOf(location, "reserved IPs");
+    for (let attempt = 1; ; attempt++) {
+      // Not found yet is "still pending" too: a new instance's id takes a
+      // moment to be visible (eventual consistency).
+      const item = await describeInstance(ctx, region, serverId);
+      const state =
+        item === undefined
+          ? "pending"
+          : (xmlChildText(xmlChild(item, "instanceState") ?? "", "name") ??
+            "pending");
+      if (state !== "pending") break;
+      if (attempt >= ATTACH_POLL.attempts) {
+        throw new ProviderCallError({
+          status: 400,
+          code: "IncorrectInstanceState",
+          message: `the instance was still pending after ${attempt} checks; the reserved IP is not attached yet`,
+        });
+      }
+      await sleep(ATTACH_POLL.delayMs);
+    }
+    await ec2(ctx, region, "AssociateAddress", [
+      ["AllocationId", id],
+      ["InstanceId", serverId],
+    ]);
+  },
+
+  async detach(ctx, id, location) {
+    const region = regionOf(location, "reserved IPs");
+    const item = await addressItem(ctx, region, id);
+    const associationId =
+      item === undefined ? undefined : xmlChildText(item, "associationId");
+    if (!associationId) return;
+    await ec2(ctx, region, "DisassociateAddress", [
+      ["AssociationId", associationId],
+    ]);
+  },
+};

@@ -1,0 +1,15 @@
+<DescribeInstanceTypeOfferingsResponse xmlns="http://ec2.amazonaws.com/doc/2016-11-15/">
+    <requestId>59dbff89-35bd-4eac-99ed-be587EXAMPLE</requestId>
+    <instanceTypeOfferingSet>
+        <item>
+            <instanceType>c7i.large</instanceType>
+            <locationType>region</locationType>
+            <location>eu-west-1</location>
+        </item>
+        <item>
+            <instanceType>c7g.large</instanceType>
+            <locationType>region</locationType>
+            <location>eu-west-1</location>
+        </item>
+    </instanceTypeOfferingSet>
+</DescribeInstanceTypeOfferingsResponse>

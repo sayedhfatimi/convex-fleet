@@ -1,0 +1,9 @@
+<Response>
+    <Errors>
+         <Error>
+           <Code>RequestLimitExceeded</Code>
+           <Message>Request limit exceeded.</Message>
+         </Error>
+    </Errors>
+    <RequestID>ea966190-f9aa-478e-9ede-example</RequestID>
+</Response>

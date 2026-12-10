@@ -1,0 +1,9 @@
+<Response>
+    <Errors>
+         <Error>
+           <Code>InsufficientInstanceCapacity</Code>
+           <Message>There is not enough capacity to fulfill your request.</Message>
+         </Error>
+    </Errors>
+    <RequestID>ea966190-f9aa-478e-9ede-example</RequestID>
+</Response>
