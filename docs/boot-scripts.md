@@ -65,7 +65,7 @@ It returns the script as a string: cloud-init, or anything else the provider's i
 - A script over its provider's limit fails the create with `BOOT_SCRIPT_TOO_LARGE`, naming the size and the limit.
 - Linode's limit is 65,535 bytes once encoded, read strictly; Vultr documents none, and 64 KiB is the adapters' assumption. Both are for the live tests to settle ([Verified live](verified-live.md)).
 - On Linode and DigitalOcean only some locations take a boot script. The catalog records which (`bootScript` on each location), and a region create passes over a candidate whose location takes none, once the catalog has synced it.
-- Hetzner runs user data only for servers created from its system images. A server created from a snapshot there may never run its script, and shows up only as `bootMissed`. Use base images for servers that need a boot script on Hetzner.
+- **Hetzner runs boot scripts only on its system images.** A server created from a snapshot (or any image other than a Hetzner system image) may never run its script, and shows up only as `bootMissed`. Use base images for servers that need a boot script on Hetzner.
 
 ## The booted URL
 

@@ -57,7 +57,9 @@ export const myUsagePage = query({
 });
 ```
 
-Pass the same period and the page's `cursor` back for each next page. The first page fixes the period's end, and the cursor carries it, so pages read at different times still agree. [`mergeUsage`](reference/register.md#mergeusage) turns every page of one read into exactly the report `usage` gives:
+Pass the same period and the page's `cursor` back for each next page. The first page fixes the period's end, and the cursor carries it, so pages read at different times still agree.
+
+The first page caps the period's end at `Date.now()`. In a query that is the time the query ran, and Convex doesn't run a query again only because time has passed, so a reactive page's running resources stop counting at that moment until something in the register changes. For figures up to a current `to`, call [`usage`](reference/register.md#usage) from an action. [`mergeUsage`](reference/register.md#mergeusage) turns every page of one read into exactly the report `usage` gives:
 
 ```ts
 /** The report `usage` gives, from pages the app read itself. */

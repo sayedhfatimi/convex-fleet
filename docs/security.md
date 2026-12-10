@@ -19,6 +19,7 @@ Keys can come from environment variables ([`envCredentials`](reference/hooks.md#
 - Put plain configuration in it, and the booted URL and the server's single-use boot token.
 - Let real secrets reach the server afterwards through your app's own channel, once the server has proved itself, for example by its booted call, or by a short-lived token your app issues to that server and revokes once used.
 - `bootParams` are stored on the row, readable by anything that reads the register, so they are for plain data too.
+- Only whole secrets are scrubbed: the credentials, the boot script and the boot token, each as the full string. A provider error that echoes part of a boot script (a line of it, say) is kept as it is, so any other secret your app embedded in the script can surface in a row's `failure`, an event or a log. One more reason to keep secrets out of boot scripts.
 
 ## The boot token is single use
 
