@@ -15,7 +15,7 @@ import {
 import { clock } from "../../test/harness.js";
 import { api, internal } from "./_generated/api";
 import { fleet } from "./fleet";
-import { demoAccounts, watchFirst } from "./readmeExamples";
+import { demoAccounts, keepTheRecent, watchFirst } from "./readmeExamples";
 import schema from "./schema";
 
 vi.hoisted(() => {
@@ -309,6 +309,10 @@ describe("the docs' samples against the fake", () => {
     });
     expect(report?.finishedAt).toBeDefined();
     expect(watchFirst).toEqual({ dryRun: true, grace: "2h" });
+  });
+
+  test("the retention sample keeps a month of rows and three of sweep history", () => {
+    expect(keepTheRecent).toEqual({ rows: "30d", sweep: "90d" });
   });
 
   test("credentials samples: a read-only token for reads, nothing for another fleet", async () => {

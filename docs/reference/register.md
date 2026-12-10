@@ -130,6 +130,7 @@ Resource-hours and cost over `[from, to)`, by tenant, account, kind and currency
 - The cost is the row's `costAtCreation`: `hourly` where given, else `monthly / 730` per hour, with no monthly cap. Each line is summed exactly over every row and page, then rounded half up to six places once.
 - A row of unknown cost counts in hours on a line with no `currency` and no `cost`, and its id is listed in `unpriced` (the first [`MAX_USAGE_UNPRICED`](types.md#max_usage_unpriced); `moreUnpriced` past that). It is never costed at zero.
 - It reads every row of its scope created before `to`, deleted ones included, so its cost grows with the register's history.
+- A row purged by [`retention.rows`](fleet-client.md#optionsretention) counts nothing, so with retention on, a period that ended longer ago than `rows` is incomplete.
 - It is an estimate from list prices, not the provider's invoice.
 
 **Example:**
