@@ -68,6 +68,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -171,6 +172,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -298,6 +300,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -353,6 +356,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -405,6 +409,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -458,6 +463,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -514,6 +520,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -576,6 +583,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -767,6 +775,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -818,6 +827,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };
@@ -903,6 +913,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               }>;
               name: string;
             }>;
+            retention?: { rows?: string; sweep?: string };
             sweep?: { dryRun?: boolean; grace?: string };
             testEndpoints?: Record<string, string>;
           };

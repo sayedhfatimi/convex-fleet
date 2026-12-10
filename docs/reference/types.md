@@ -271,6 +271,14 @@ export type FleetOptions = {
   onEvent?: FunctionReference<"mutation", "internal", OnEventArgs, null>;
   /** `dryRun` defaults to `false`, `grace` to `DEFAULT_SWEEP_GRACE`. */
   sweep?: { dryRun?: boolean; grace?: string };
+  /**
+   * Opt-in purging by `tick`, each a duration: `rows`, register rows
+   * `deleted` or `failed` longer ago (never a protected row, a live one, or
+   * one whose resource may still exist); `sweep`, sweep and adoption runs
+   * finished longer ago, with their findings, and sightings not seen for
+   * that long. Absent, nothing is ever purged.
+   */
+  retention?: { rows?: string; sweep?: string };
   /** Defaults to `DEFAULT_BOOT_DEADLINE`. */
   bootDeadline?: string;
   /** The URL the app mounts the booted handler at; servers POST their boot token to it. */
@@ -287,7 +295,7 @@ export type FleetOptions = {
 };
 ```
 
-The second argument of `new Fleet`. Each key has its entry: [`options.fleetId`](fleet-client.md#optionsfleetid), [`options.accounts`](fleet-client.md#optionsaccounts), [`options.regions`](fleet-client.md#optionsregions), [`options.firewalls`](fleet-client.md#optionsfirewalls), [`options.keySets`](fleet-client.md#optionskeysets), [`options.credentials`](hooks.md#optionscredentials), [`options.bootScript`](hooks.md#optionsbootscript), [`options.onEvent`](hooks.md#optionsonevent), [`options.sweep`](fleet-client.md#optionssweep), [`options.bootDeadline`](fleet-client.md#optionsbootdeadline), [`options.bootUrlBase`](fleet-client.md#optionsbooturlbase) and [`options.testEndpoints`](fleet-client.md#optionstestendpoints).
+The second argument of `new Fleet`. Each key has its entry: [`options.fleetId`](fleet-client.md#optionsfleetid), [`options.accounts`](fleet-client.md#optionsaccounts), [`options.regions`](fleet-client.md#optionsregions), [`options.firewalls`](fleet-client.md#optionsfirewalls), [`options.keySets`](fleet-client.md#optionskeysets), [`options.credentials`](hooks.md#optionscredentials), [`options.bootScript`](hooks.md#optionsbootscript), [`options.onEvent`](hooks.md#optionsonevent), [`options.sweep`](fleet-client.md#optionssweep), [`options.retention`](fleet-client.md#optionsretention), [`options.bootDeadline`](fleet-client.md#optionsbootdeadline), [`options.bootUrlBase`](fleet-client.md#optionsbooturlbase) and [`options.testEndpoints`](fleet-client.md#optionstestendpoints).
 
 ### `AccountDecl`
 

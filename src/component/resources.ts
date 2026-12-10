@@ -138,6 +138,13 @@ export function failedByMiss(
   return row.failure?.startsWith(NOT_FOUND_BY_TOKEN) === true;
 }
 
+/**
+ * How the `failure` of a row whose create's outcome could not be known
+ * starts (a kind that carries no token to find it by): its resource may
+ * exist, and nothing can tell.
+ */
+export const UNVERIFIABLE = "unverifiable:";
+
 /** A pending image (or a `sameObject` copy still transferring) is read again this often. */
 export const IMAGE_POLL_MS = 60_000;
 /** A `sameObject` transfer still not held after this many reads is given up. */
@@ -159,7 +166,7 @@ export async function transition(
   config: FleetConfig | null,
   marks: { failingOver?: true } = {},
 ): Promise<void> {
-  await ctx.db.patch(row._id, patch);
+  await ctx.db.patch(row._id, { ...patch, ...retentionClock(row, patch) });
   if (patch.status !== undefined && patch.status !== row.status) {
     await emit(ctx, config, {
       type: "status",
@@ -170,6 +177,22 @@ export async function transition(
       ...marks,
     });
   }
+}
+
+/**
+ * Retention's clock across a status change (`retainedSince`): it starts
+ * when the row ends, `deleted` (at its `deletedAt`) or `failed` (at its new
+ * `failedAt`), and is cleared should the row go live again.
+ */
+function retentionClock(row: Row, patch: Patch): Patch {
+  const to = patch.status;
+  if (to === undefined || to === row.status) return {};
+  if (to === "failed") {
+    const now = Date.now();
+    return { failedAt: now, retainedSince: now };
+  }
+  if (to === "deleted") return { retainedSince: patch.deletedAt ?? Date.now() };
+  return row.retainedSince === undefined ? {} : { retainedSince: undefined };
 }
 
 /** A later attempt's `attemptOf`, for its events; nothing on any other row. */
@@ -1141,7 +1164,7 @@ export async function becomeAmbiguous(
       row,
       {
         status: "failed",
-        failure: `unverifiable: the create's outcome is unknown and a ${row.kind} here carries no token to find it by (${reason})`,
+        failure: `${UNVERIFIABLE} the create's outcome is unknown and a ${row.kind} here carries no token to find it by (${reason})`,
         nextCheckAt: undefined,
       },
       config,

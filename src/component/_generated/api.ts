@@ -23,6 +23,7 @@ import type * as queries from "../queries.js";
 import type * as reconcile from "../reconcile.js";
 import type * as regions from "../regions.js";
 import type * as resources from "../resources.js";
+import type * as retention from "../retention.js";
 import type * as sweep from "../sweep.js";
 import type * as usage from "../usage.js";
 
@@ -49,6 +50,7 @@ const fullApi: ApiFromModules<{
   reconcile: typeof reconcile;
   regions: typeof regions;
   resources: typeof resources;
+  retention: typeof retention;
   sweep: typeof sweep;
   usage: typeof usage;
 }> = anyApi as any;
