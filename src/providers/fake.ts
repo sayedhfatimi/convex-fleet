@@ -356,6 +356,14 @@ export type FakeAdapter = FleetAdapter & {
   ): void;
   /** An account limit; `"servers"` is enforced on create (quota). `null` removes it. */
   setQuota(name: string, limit: number | null): void;
+  /** Deprecates a type, everywhere or at one location; `null` lifts it. */
+  setDeprecation(
+    type: string,
+    deprecation: { announced: number; unavailableAfter: number } | null,
+    location?: string,
+  ): void;
+  /** Stops offering a type at one location, or everywhere (creates there are then refused). */
+  withdraw(type: string, location?: string): void;
   /** Puts a resource in place directly, with no call: any carrier, any `createdAt`. */
   seed<K extends ResourceKind>(kind: K, s?: FakeSeed<K>): FakeResources[K];
   /** Changes a resource in place (its `state`, say), with no call. */
@@ -1069,6 +1077,22 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
       if (limit === null) quotas.delete(name);
       else quotas.set(name, limit);
     },
+    setDeprecation(type, deprecation, location) {
+      const target: { deprecation?: CatalogType["deprecation"] } =
+        location === undefined
+          ? typeOrThrow(type)
+          : offeredOrThrow(location, type);
+      if (deprecation === null) delete target.deprecation;
+      else target.deprecation = { ...deprecation };
+    },
+    withdraw(type, location) {
+      const t = typeOrThrow(type);
+      if (location !== undefined) offeredOrThrow(location, type);
+      t.locations = t.locations.filter(
+        (l) => location !== undefined && l.code !== location,
+      );
+      if (t.locations.length === 0) types.splice(types.indexOf(t), 1);
+    },
     seed(kind, s = {}) {
       const { carrier, ...fields } = s;
       const r = {
@@ -1092,6 +1116,12 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
       return [...store[kind].values()].map((r) => structuredClone(r));
     },
   };
+
+  function typeOrThrow(type: string) {
+    const t = types.find((x) => x.type === type);
+    if (!t) throw new Error(`the fake's catalog has no ${type}`);
+    return t;
+  }
 
   function offeredOrThrow(location: string, type: string) {
     const at = typeAt(location, type);

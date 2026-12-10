@@ -157,7 +157,9 @@ export default defineSchema({
       ),
     ),
     syncedAt: v.number(),
-  }).index("by_account_code", ["account", "code"]),
+  })
+    .index("by_account_code", ["account", "code"])
+    .index("by_code", ["code"]),
 
   /** Synced account limits, where the provider has them. */
   catalogQuotas: defineTable({
@@ -169,12 +171,19 @@ export default defineSchema({
     syncedAt: v.number(),
   }).index("by_account_location", ["account", "location"]),
 
-  /** Synced server types per account, inside the account's catalog filter. */
+  /**
+   * Synced server types per account, inside the account's catalog filter.
+   * `syncedAt`: the newest sync that listed it (rows older than a finished
+   * sync are no longer offered).
+   */
   catalogTypes: defineTable({
     account: v.string(),
     ...catalogTypeFields,
     syncedAt: v.number(),
-  }).index("by_account_type", ["account", "type"]),
+  })
+    .index("by_account_type", ["account", "type"])
+    .index("by_account_synced", ["account", "syncedAt"])
+    .index("by_type", ["type"]),
 
   /**
    * When the sweep first saw a provider resource that gives no creation

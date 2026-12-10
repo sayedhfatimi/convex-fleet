@@ -395,3 +395,54 @@ export const catalogTypeFields = {
 };
 
 export const vCatalogType = v.object(catalogTypeFields);
+
+/** `CatalogQuery`. */
+export const vCatalogQuery = {
+  account: v.optional(v.string()),
+  type: v.optional(v.string()),
+  location: v.optional(v.string()),
+};
+
+/** `CatalogView`. */
+export const vCatalogView = v.object({
+  locations: v.array(
+    v.object({
+      account: v.string(),
+      ...catalogLocationFields,
+      syncedAt: v.number(),
+    }),
+  ),
+  types: v.array(
+    v.object({
+      account: v.string(),
+      ...catalogTypeFields,
+      syncedAt: v.number(),
+    }),
+  ),
+  more: v.boolean(),
+});
+
+/** `QuotaHeadroom`. */
+export const vQuotaHeadroom = v.object({
+  name: v.string(),
+  limit: v.number(),
+  used: v.optional(v.number()),
+  headroom: v.union(v.number(), v.null()),
+  location: v.optional(v.string()),
+});
+
+/** `Availability`. */
+export const vAvailability = v.object({
+  region: v.string(),
+  candidates: v.array(
+    v.object({
+      index: v.number(),
+      account: v.string(),
+      provider: vProviderName,
+      location: v.string(),
+      serverType: v.string(),
+      available: v.union(v.boolean(), v.null()),
+      quotas: v.array(vQuotaHeadroom),
+    }),
+  ),
+});

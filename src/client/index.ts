@@ -10,6 +10,7 @@ import {
 } from "convex/server";
 import type { Value } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component.js";
+import { adapterFor } from "../providers/registry.js";
 import { defined } from "../shared/defined.js";
 import {
   accountEndpointProblem,
@@ -20,6 +21,10 @@ import { assertFleetId, BOOT_TOKEN } from "../shared/tokens.js";
 import {
   type AdoptMatch,
   type AdoptReport,
+  type Availability,
+  type Capabilities,
+  type CatalogQuery,
+  type CatalogView,
   type Cost,
   type CredentialsArgs,
   type FleetConfig,
@@ -27,6 +32,7 @@ import {
   type FleetOptions,
   type HandleRef,
   type ProviderCredentials,
+  type ProviderName,
   type QueryOrAction,
   type ResourceInfo,
   type ResourceKind,
@@ -40,8 +46,14 @@ export type {
   AdoptFinding,
   AdoptMatch,
   AdoptReport,
+  Availability,
+  AvailabilityCandidate,
   BootScriptArgs,
   Capabilities,
+  CatalogLocationInfo,
+  CatalogQuery,
+  CatalogTypeInfo,
+  CatalogView,
   Cost,
   CredentialPurpose,
   CredentialsArgs,
@@ -57,6 +69,7 @@ export type {
   OnEventArgs,
   ProviderCredentials,
   ProviderName,
+  QuotaHeadroom,
   RegionCandidate,
   RegionDecl,
   ResourceInfo,
@@ -71,6 +84,8 @@ export {
   credentialsArgs,
   onEventArgs,
   vAdoptReport,
+  vAvailability,
+  vCatalogView,
   vFleetEvent,
   vResourceInfo,
   vSweepReport,
@@ -600,6 +615,74 @@ export class Fleet {
   /** Lifts a row's protection; a delete is then a separate call. */
   async unprotect(ctx: RunMutationCtx, id: string): Promise<void> {
     await asMutation(ctx).runMutation(this.component.adopt.unprotect, { id });
+  }
+
+  /**
+   * Syncs the catalog, for the app's cron (hourly, say): one step per
+   * declared account, through its provider's pool, reads its locations and
+   * the server types inside its `catalog` filter (without declared types,
+   * a provider whose API is regional takes the types its candidates in the
+   * declared regions name; every other provider, every type), and, where
+   * the provider has them, its limits. Each type is compared with what the
+   * last sync stored: a price change, a new deprecation, or a type no
+   * longer offered raises `catalogChanged` once, naming the account, type,
+   * location and the old and new values. Base images the regions'
+   * candidates name are resolved and kept for an hour, for creates.
+   */
+  async syncCatalog(ctx: RunMutationCtx): Promise<void> {
+    await asMutation(ctx).runMutation(this.component.catalog.sync, {
+      config: await this.config(),
+    });
+  }
+
+  /**
+   * The synced catalog (reactive), narrowed by account, server type and
+   * location: locations with their metadata, and types with their specs,
+   * net prices per location as decimal strings in the account's currency
+   * (`pricesComplete: false` where they may be missing), deprecations, and
+   * the provider's stock signal, raw (`available: null` is unknown, never
+   * available). It decides nothing: a create stays authoritative.
+   */
+  async catalog(
+    ctx: RunQueryCtx,
+    input: CatalogQuery = {},
+  ): Promise<CatalogView> {
+    return await asQuery(ctx).runQuery(this.component.catalog.read, input);
+  }
+
+  /**
+   * A declared region's candidates, in order, each with the synced
+   * catalog's stock signal (raw; `null` for unknown) and the account's
+   * synced limits with their headroom. Advisory: whether to skip a
+   * candidate is the app's policy. `VALIDATION` for an undeclared region.
+   */
+  async availability(
+    ctx: RunQueryCtx,
+    input: { region: string },
+  ): Promise<Availability> {
+    const region = this.options.regions?.find((r) => r.name === input.region);
+    if (region === undefined) invalid(`unknown region "${input.region}"`);
+    const candidates = region.candidates.map((c) => {
+      const account = this.options.accounts.find((a) => a.id === c.account);
+      if (account === undefined) {
+        invalid(`region ${region.name}: undeclared account "${c.account}"`);
+      }
+      return {
+        account: c.account,
+        provider: account.provider,
+        location: c.location,
+        serverType: c.serverType,
+      };
+    });
+    return await asQuery(ctx).runQuery(this.component.catalog.availability, {
+      region: region.name,
+      candidates,
+    });
+  }
+
+  /** What a provider's adapter declares it can do (a copy; no database). */
+  capabilities(provider: ProviderName): Capabilities {
+    return structuredClone(adapterFor(provider).capabilities);
   }
 
   /** A sweep run and what it found (its first findings); `null` for no such run. */

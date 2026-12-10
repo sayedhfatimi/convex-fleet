@@ -304,6 +304,36 @@ describe("scripting", () => {
     await fake.servers.create(ctx, serverInput());
   });
 
+  test("setDeprecation marks a type, or one location of it, and null lifts it", async () => {
+    const fake = createFakeAdapter();
+    const at = { announced: 1, unavailableAfter: 2 };
+    fake.setDeprecation("large", at);
+    fake.setDeprecation("small", at, "loc-b");
+    let types = await fake.catalog.types(ctx, {});
+    expect(types.find((t) => t.type === "large")?.deprecation).toEqual(at);
+    const small = types.find((t) => t.type === "small");
+    expect(small?.deprecation).toBeUndefined();
+    expect(
+      small?.locations.find((l) => l.code === "loc-b")?.deprecation,
+    ).toEqual(at);
+    fake.setDeprecation("large", null);
+    types = await fake.catalog.types(ctx, {});
+    expect(types.find((t) => t.type === "large")?.deprecation).toBeUndefined();
+  });
+
+  test("withdraw stops offering a type at a location, or everywhere", async () => {
+    const fake = createFakeAdapter();
+    fake.withdraw("small", "loc-a");
+    fake.withdraw("large");
+    const types = await fake.catalog.types(ctx, {});
+    expect(types.map((t) => t.type)).toEqual(["small", "arm-small"]);
+    expect(
+      types.find((t) => t.type === "small")?.locations.map((l) => l.code),
+    ).toEqual(["loc-b", "loc-c"]);
+    const e = await providerError(fake.servers.create(ctx, serverInput()));
+    expect(fake.classify(e)).toBe("validation");
+  });
+
   test("setPrice changes the catalog's price for one location", async () => {
     const fake = createFakeAdapter();
     fake.setPrice("loc-b", "small", { hourly: "0.0123", monthly: "7.89" });

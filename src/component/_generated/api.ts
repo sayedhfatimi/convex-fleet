@@ -11,6 +11,7 @@
 import type * as adopt from "../adopt.js";
 import type * as boot from "../boot.js";
 import type * as calls from "../calls.js";
+import type * as catalog from "../catalog.js";
 import type * as config from "../config.js";
 import type * as credentials from "../credentials.js";
 import type * as events from "../events.js";
@@ -35,6 +36,7 @@ const fullApi: ApiFromModules<{
   adopt: typeof adopt;
   boot: typeof boot;
   calls: typeof calls;
+  catalog: typeof catalog;
   config: typeof config;
   credentials: typeof credentials;
   events: typeof events;

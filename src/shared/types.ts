@@ -1,5 +1,6 @@
 import type { FunctionReference } from "convex/server";
 import { ConvexError, type Value } from "convex/values";
+import type { CatalogLocation, CatalogType } from "../providers/types.js";
 
 // ---------------------------------------------------------------------------
 // Names and statuses
@@ -421,6 +422,82 @@ export type SweepReport = {
 
 /** The most findings one `sweepReport` returns. */
 export const MAX_REPORT_FINDINGS = 1000;
+
+// ---------------------------------------------------------------------------
+// The catalog, as read
+// ---------------------------------------------------------------------------
+
+/** What `catalog` narrows to; each given criterion must hold. */
+export type CatalogQuery = {
+  account?: string;
+  type?: string;
+  location?: string;
+};
+
+/** A synced location of an account, with its tidied metadata. */
+export type CatalogLocationInfo = CatalogLocation & {
+  account: string;
+  syncedAt: number;
+};
+
+/**
+ * A synced server type of an account: specs, and per location the net
+ * prices (decimal strings in `currency`, the account's billing currency)
+ * and the provider's raw stock signal (`available: null` is unknown, never
+ * available). `pricesComplete: false` where prices may be missing.
+ */
+export type CatalogTypeInfo = CatalogType & {
+  account: string;
+  syncedAt: number;
+};
+
+/**
+ * What `catalog` returns: the matching locations and types (each type's
+ * `locations` narrowed to `location` when given). `more`: there were more
+ * than `MAX_CATALOG_READ` of either, and only that many are here.
+ */
+export type CatalogView = {
+  locations: CatalogLocationInfo[];
+  types: CatalogTypeInfo[];
+  more: boolean;
+};
+
+/** The most locations, and the most types, one `catalog` read returns. */
+export const MAX_CATALOG_READ = 1000;
+
+/**
+ * An account limit as synced, with what is left of it (`limit - used`;
+ * `null` where the provider doesn't report use). `location` where the
+ * provider's limits are per location.
+ */
+export type QuotaHeadroom = {
+  name: string;
+  limit: number;
+  used?: number;
+  headroom: number | null;
+  location?: string;
+};
+
+/**
+ * A declared region's candidate, in order, with what the synced catalog
+ * says of it: the provider's stock signal, raw (`null`: unknown, or not in
+ * the catalog), and the account's limits there. Advisory only: a create
+ * stays authoritative, and what to do with these is the app's policy.
+ */
+export type AvailabilityCandidate = {
+  index: number;
+  account: string;
+  provider: ProviderName;
+  location: string;
+  serverType: string;
+  available: boolean | null;
+  quotas: QuotaHeadroom[];
+};
+
+export type Availability = {
+  region: string;
+  candidates: AvailabilityCandidate[];
+};
 
 /**
  * Which provider resources `adopt` brings in: every criterion given must

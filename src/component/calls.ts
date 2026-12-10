@@ -512,11 +512,15 @@ async function prepare(
       if (!adapter.images) {
         return { failed: "CAPABILITY: this provider has no images" };
       }
-      out.image = await adapter.images.resolveBase(
-        actx,
-        row.baseImage,
-        location,
-      );
+      // A catalog sync caches the base images region candidates name.
+      out.image =
+        (await ctx.runQuery(internal.catalog.cachedBase, {
+          account: row.account,
+          location,
+          ref: row.baseImage,
+          now: Date.now(),
+        })) ??
+        (await adapter.images.resolveBase(actx, row.baseImage, location));
     }
     if (
       row.reservedIp !== undefined &&

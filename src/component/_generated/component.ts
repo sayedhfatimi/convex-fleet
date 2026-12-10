@@ -180,6 +180,131 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    catalog: {
+      availability: FunctionReference<
+        "query",
+        "internal",
+        {
+          candidates: Array<{
+            account: string;
+            location: string;
+            provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            serverType: string;
+          }>;
+          region: string;
+        },
+        {
+          candidates: Array<{
+            account: string;
+            available: boolean | null;
+            index: number;
+            location: string;
+            provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            quotas: Array<{
+              headroom: number | null;
+              limit: number;
+              location?: string;
+              name: string;
+              used?: number;
+            }>;
+            serverType: string;
+          }>;
+          region: string;
+        },
+        Name
+      >;
+      read: FunctionReference<
+        "query",
+        "internal",
+        { account?: string; location?: string; type?: string },
+        {
+          locations: Array<{
+            account: string;
+            bootScript: boolean;
+            city?: string;
+            code: string;
+            continent?: string;
+            country?: string;
+            lat?: number;
+            lon?: number;
+            syncedAt: number;
+          }>;
+          more: boolean;
+          types: Array<{
+            account: string;
+            arch: "x86" | "arm";
+            cpus: number;
+            currency: string;
+            deprecation?: { announced: number; unavailableAfter: number };
+            diskGb?: number;
+            family?: string;
+            locations: Array<{
+              available: boolean | null;
+              code: string;
+              deprecation?: { announced: number; unavailableAfter: number };
+              gross?: { hourly?: string; monthly?: string };
+              hourly?: string;
+              monthly?: string;
+            }>;
+            memoryMb: number;
+            pricesComplete: boolean;
+            syncedAt: number;
+            type: string;
+          }>;
+        },
+        Name
+      >;
+      sync: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              endpoint?: string;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
+          };
+        },
+        null,
+        Name
+      >;
+    };
     queries: {
       ping: FunctionReference<"query", "internal", {}, any, Name>;
     };
