@@ -7,6 +7,8 @@
 
 <p align="center"><strong>Servers for Convex, any cloud.</strong></p>
 
+<p align="center"><a href="https://www.npmjs.com/package/@sayedhfatimi/convex-fleet"><img alt="npm" src="https://img.shields.io/npm/v/@sayedhfatimi/convex-fleet?logo=npm&label=npm&color=cb3837"></a></p>
+
 # @sayedhfatimi/convex-fleet
 
 <!-- START: Include on https://convex.dev/components -->
