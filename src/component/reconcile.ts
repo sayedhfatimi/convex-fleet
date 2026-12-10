@@ -80,6 +80,8 @@ const DUE: readonly ResourceStatus[] = [
  *   nothing due: its `nextCheckAt` is cleared;
  * - `booted` before its provider id was known (it called while `creating`
  *   or `unknown`): looked up by its token (`resolve`).
+ * A row to look up that is another fleet's (imported) is never looked up:
+ * it is left, with a warning, and no longer taken on.
  * Each taken row's `nextCheckAt` moves on first, so a step never takes a
  * row twice; past `TICK_BATCH` rows the rest go to a scheduled next step.
  */
@@ -157,12 +159,16 @@ async function take(
         "the create action never finished",
       );
       const after = await ctx.db.get(row._id);
-      if (after?.status === "unknown") {
+      if (
+        after?.status === "unknown" &&
+        !(await leftForeign(ctx, after, config))
+      ) {
         await enqueueResolve(ctx, row.provider, job);
       }
       return;
     }
     case "unknown":
+      if (await leftForeign(ctx, row, config)) return;
       await transition(
         ctx,
         row,
@@ -213,6 +219,7 @@ async function take(
       }
     case "booted":
       if (row.providerId === undefined) {
+        if (await leftForeign(ctx, row, config)) return;
         await lookUpBooted(ctx, row, config.hash);
       } else {
         await nothingDue(ctx, row);
@@ -220,6 +227,37 @@ async function take(
       return;
   }
 }
+
+/**
+ * Whether `row` is another fleet's (imported data, as the sweep reports
+ * it): its resource is that fleet's to look up, never this deployment's to
+ * write onto the row. It is left as it is, with a warning, and no longer
+ * taken on (its `nextCheckAt` is cleared).
+ */
+async function leftForeign(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+  config: Pick<FleetConfig, "fleetId">,
+): Promise<boolean> {
+  if (row.fleetId === config.fleetId) return false;
+  console.warn(
+    `[convex-fleet] the ${row.status} ${row.kind} ${row._id} is another fleet's row (${row.fleetId}, imported); it is not reconciled here`,
+  );
+  await ctx.db.patch(row._id, { nextCheckAt: undefined });
+  return true;
+}
+
+/** A lookup that found its row another fleet's: the row is left (`leftForeign`). */
+export const foreign = internalMutation({
+  args: vJob,
+  returns: v.null(),
+  handler: async (ctx, { rowId, configHash }) => {
+    const row = await ctx.db.get(rowId);
+    const config = await configByHash(ctx, configHash);
+    if (row !== null && config !== null) await leftForeign(ctx, row, config);
+    return null;
+  },
+});
 
 async function nothingDue(
   ctx: MutationCtx,
@@ -305,7 +343,8 @@ function unresolved(row: Doc<"resources">): boolean {
 
 /**
  * Looks an `unknown` row (or a `booted` one with no provider id yet) up at
- * the provider by its token. Found, carrying
+ * the provider by its token; another fleet's row (imported) is never
+ * looked up (`leftForeign`). Found, carrying
  * the row's own fleet id: `created`, with what the provider reports. Not
  * found: left `unknown` until the grace (`sweep.grace`) has passed since
  * the row was created, then `failed` (a provider may not list a resource
@@ -320,6 +359,11 @@ export const resolve = internalAction({
     const loaded = await ctx.runQuery(internal.resources.load, job);
     if (loaded === null || !unresolved(loaded.row)) return null;
     const { row, config } = loaded;
+    // Another fleet's row (imported): never looked up, never written onto.
+    if (row.fleetId !== config.fleetId) {
+      await ctx.runMutation(internal.reconcile.foreign, job);
+      return null;
+    }
     const adapter = adapterFor(row.provider);
     const requeue = async (runAfter: number) => {
       await ctx.runMutation(internal.resources.deferCheck, {

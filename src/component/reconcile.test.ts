@@ -4,6 +4,7 @@ import { resetScript } from "../../test/app/script.js";
 import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
 import { FAKE_ERRORS } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
+import { internal } from "./_generated/api.js";
 
 // Each test drives a whole pool through fake time; on a loaded machine
 // that can take longer than the 5 s default.
@@ -53,6 +54,68 @@ describe("reconciliation", () => {
     expect(callsOf(fake, "servers.findByToken")).toHaveLength(1);
     // Never created twice.
     expect(callsOf(fake, "servers.create")).toHaveLength(1);
+  });
+
+  test("imported row from another fleet is not reconciled", async () => {
+    const {
+      fake,
+      created,
+      row,
+      rows,
+      t,
+      fleet,
+      makeFleet,
+      until,
+      settle,
+      inComponent,
+    } = setup();
+    // Prod's ambiguous create, its row imported into dev's register: the
+    // resource carries prod's id, as the row does.
+    const prod = makeFleet({ fleetId: "prod" });
+    fake.loseResponse("servers.create");
+    const id = await created({}, prod);
+    const lost = await row(id);
+    expect(lost).toMatchObject({ status: "unknown", fleetId: "prod" });
+    expect(fake.resources("server")[0]?.carrier).toMatchObject({
+      fleetId: "prod",
+    });
+
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    await until(lost?.nextCheckAt as number);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    const after = await row(id);
+    // Dev never looks it up, never writes prod's resource onto the row,
+    // and stops taking it on.
+    expect(callsOf(fake, "servers.findByToken")).toEqual([]);
+    expect(after).toMatchObject({ status: "unknown", fleetId: "prod" });
+    expect(after?.providerId).toBeUndefined();
+    expect(after?.nextCheckAt).toBeUndefined();
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("another fleet"));
+
+    // A lookup already queued (under dev's config) finds the row foreign
+    // and does nothing.
+    const configs = (await rows("config")) as unknown as {
+      hash: string;
+      config: { fleetId: string };
+    }[];
+    const devHash = configs.find((c) => c.config.fleetId === "dev")?.hash;
+    expect(devHash).toBeDefined();
+    type Scheduling = {
+      scheduler: {
+        runAfter(ms: number, ref: unknown, args: unknown): Promise<unknown>;
+      };
+    };
+    await inComponent((ctx) =>
+      (ctx as unknown as Scheduling).scheduler.runAfter(
+        0,
+        internal.reconcile.resolve,
+        { rowId: id, configHash: devHash as string },
+      ),
+    );
+    await settle();
+    expect(callsOf(fake, "servers.findByToken")).toEqual([]);
+    expect((await row(id))?.providerId).toBeUndefined();
   });
 
   test("carrier-none ambiguous create fails as unverifiable", async () => {
