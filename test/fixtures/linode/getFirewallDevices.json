@@ -1,0 +1,49 @@
+{
+  "data": [
+    {
+      "created": "2018-01-01 00:01:01",
+      "entity": {
+        "id": 123,
+        "label": "my-linode",
+        "parent_entity": null,
+        "type": "linode",
+        "url": "/v4/linode/instances/123"
+      },
+      "id": 456,
+      "updated": "2018-01-02 00:01:01"
+    },
+    {
+      "created": "2018-01-01 00:01:01",
+      "entity": {
+        "id": 321,
+        "label": "my-nodebalancer",
+        "parent_entity": null,
+        "type": "nodebalancer",
+        "url": "/v4/nodebalancers/1234"
+      },
+      "id": 654,
+      "updated": "2018-01-02 00:01:01"
+    },
+    {
+      "created": "2025-01-01 00:01:01",
+      "entity": {
+        "id": 321,
+        "label": "my-interface",
+        "parent_entity": {
+          "id": 5000,
+          "label": "linode5000",
+          "parent_entity": null,
+          "type": "linode",
+          "url": "/v4/linode/instances/5000"
+        },
+        "type": "linode_interface",
+        "url": "/v4/linode/instances/123/linode_interface/12345"
+      },
+      "id": 654,
+      "updated": "2025-01-02 00:01:01"
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "results": 1
+}

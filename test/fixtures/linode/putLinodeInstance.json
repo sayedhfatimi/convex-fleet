@@ -1,0 +1,66 @@
+{
+  "alerts": {
+    "cpu": 180,
+    "io": 10000,
+    "network_in": 10,
+    "network_out": 10,
+    "system_alerts": [],
+    "transfer_quota": 80,
+    "user_alerts": []
+  },
+  "backups": {
+    "available": true,
+    "enabled": true,
+    "last_successful": "2018-01-01T00:01:01",
+    "schedule": {
+      "day": "Saturday",
+      "window": "W22"
+    }
+  },
+  "capabilities": [
+    "Block Storage Encryption"
+  ],
+  "created": "2018-01-01T00:01:01",
+  "disk_encryption": "disabled",
+  "has_user_data": true,
+  "host_uuid": "1a2bcd34e5f67gh8ij901234567kl89mn01opqr2",
+  "hypervisor": "kvm",
+  "id": 123,
+  "image": "linode/debian13",
+  "interface_generation": "linode",
+  "ipv4": [
+    "203.0.113.1",
+    "192.0.2.1"
+  ],
+  "ipv6": "2001:DB8::/128",
+  "label": "linode123",
+  "lke_cluster_id": 1,
+  "locks": [
+    "cannot_delete"
+  ],
+  "maintenance_policy": "linode/migrate",
+  "placement_group": {
+    "id": 528,
+    "label": "PG_Miami_failover",
+    "placement_group_policy": "strict",
+    "placement_group_type": "anti_affinity:local"
+  },
+  "region": "us-east",
+  "site_type": "core",
+  "specs": {
+    "accelerated_devices": 0,
+    "disk": 81920,
+    "gpus": 0,
+    "memory": 4096,
+    "transfer": 4000,
+    "vcpus": 2
+  },
+  "status": "running",
+  "tags": [
+    "example tag",
+    "another example"
+  ],
+  "type": "g6-standard-1",
+  "updated": "2018-01-01T00:01:01",
+  "watchdog_enabled": true
+}

@@ -1,0 +1,27 @@
+{
+  "data": [
+    {
+      "created": "2018-01-01T00:01:01",
+      "disk_encryption": "disabled",
+      "filesystem": "swap",
+      "id": 25675,
+      "label": "512 MB Swap Image",
+      "size": 512,
+      "status": "ready",
+      "updated": "2018-01-01T00:01:01"
+    },
+    {
+      "created": "2018-01-01T00:01:01",
+      "disk_encryption": "disabled",
+      "filesystem": "ext4",
+      "id": 25674,
+      "label": "Debian 13 Disk",
+      "size": 48640,
+      "status": "ready",
+      "updated": "2018-01-01T00:01:01"
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "results": 2
+}

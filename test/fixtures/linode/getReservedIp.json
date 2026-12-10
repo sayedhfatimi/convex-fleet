@@ -1,0 +1,19 @@
+{
+  "address": "192.0.2.141",
+  "assigned_entity": null,
+  "gateway": "192.0.2.1",
+  "interface_id": null,
+  "linode_id": null,
+  "prefix": 24,
+  "public": true,
+  "rdns": "",
+  "region": "us-east",
+  "reserved": true,
+  "subnet_mask": "255.255.255.0",
+  "tags": [
+    "convex-fleet-fleet:dev",
+    "convex-fleet-token:abcdefgh234567qz"
+  ],
+  "type": "ipv4",
+  "vpc_nat_1_1": null
+}

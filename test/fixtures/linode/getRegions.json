@@ -1,0 +1,144 @@
+{
+  "data": [
+    {
+      "capabilities": [
+        "Linodes",
+        "Block Storage Encryption",
+        "Disk Encryption",
+        "Backups",
+        "NodeBalancers",
+        "Block Storage",
+        "Object Storage",
+        "GPU Linodes",
+        "Kubernetes",
+        "Cloud Firewall",
+        "Vlans",
+        "Block Storage Migrations",
+        "Managed Databases",
+        "Metadata",
+        "NETINT Quadra T1U",
+        "Placement Group",
+        "StackScripts",
+        "Maintenance Policy",
+        "Linode Interfaces",
+        "NAT Gateway"
+      ],
+      "country": "us",
+      "id": "us-east",
+      "label": "Newark, NJ",
+      "monitors": {
+        "alerts": [
+          "Managed Databases",
+          "NodeBalancers"
+        ],
+        "metrics": [
+          "Managed Databases",
+          "NodeBalancers"
+        ]
+      },
+      "placement_group_limits": {
+        "maximum_linodes_per_flexible_pg": 5,
+        "maximum_linodes_per_pg": 5,
+        "maximum_pgs_per_customer": null
+      },
+      "resolvers": {
+        "ipv4": "66.228.42.5,96.126.106.5,50.116.53.5,50.116.58.5,50.116.61.5,50.116.62.5,66.175.211.5,97.107.133.4,173.255.225.5,66.228.35.5",
+        "ipv6": "2600:3c03::7,2600:3c03::4,2600:3c03::9,2600:3c03::6,2600:3c03::3,2600:3c03::c,2600:3c03::5,2600:3c03::b,2600:3c03::2,2600:3c03::8"
+      },
+      "site_type": "core",
+      "status": "ok"
+    },
+    {
+      "capabilities": [
+        "Linodes",
+        "Block Storage Encryption",
+        "Disk Encryption",
+        "Backups",
+        "NodeBalancers",
+        "Block Storage",
+        "Object Storage",
+        "GPU Linodes",
+        "Kubernetes",
+        "Cloud Firewall",
+        "Vlans",
+        "Block Storage Migrations",
+        "Managed Databases",
+        "Metadata",
+        "Placement Group",
+        "StackScripts",
+        "Maintenance Policy",
+        "Linode Interfaces"
+      ],
+      "country": "us",
+      "id": "us-southeast",
+      "label": "Atlanta, GA",
+      "monitors": {
+        "alerts": [
+          "Managed Databases",
+          "NodeBalancers"
+        ],
+        "metrics": [
+          "Managed Databases",
+          "NodeBalancers"
+        ]
+      },
+      "placement_group_limits": {
+        "maximum_linodes_per_flexible_pg": 5,
+        "maximum_linodes_per_pg": 5,
+        "maximum_pgs_per_customer": null
+      },
+      "resolvers": {
+        "ipv4": "74.207.231.5,173.230.128.5,173.230.129.5,173.230.136.5,173.230.140.5,66.228.59.5,66.228.62.5,50.116.35.5,50.116.41.5,23.239.18.5",
+        "ipv6": "2600:3c02::3,2600:3c02::5,2600:3c02::4,2600:3c02::6,2600:3c02::c,2600:3c02::7,2600:3c02::2,2600:3c02::9,2600:3c02::8,2600:3c02::b"
+      },
+      "site_type": "core",
+      "status": "ok"
+    },
+    {
+      "capabilities": [
+        "Linodes",
+        "Block Storage Encryption",
+        "Disk Encryption",
+        "Backups",
+        "NodeBalancers",
+        "Block Storage",
+        "Kubernetes",
+        "Cloud Firewall",
+        "Vlans",
+        "Block Storage Migrations",
+        "Managed Databases",
+        "Placement Group",
+        "StackScripts",
+        "Maintenance Policy",
+        "Linode Interfaces"
+      ],
+      "country": "us",
+      "id": "us-west",
+      "label": "Fremont, CA",
+      "monitors": {
+        "alerts": [
+          "Managed Databases",
+          "NodeBalancers"
+        ],
+        "metrics": [
+          "Managed Databases",
+          "NodeBalancers"
+        ]
+      },
+      "placement_group_limits": {
+        "maximum_linodes_per_flexible_pg": 5,
+        "maximum_linodes_per_pg": 5,
+        "maximum_pgs_per_customer": null
+      },
+      "resolvers": {
+        "ipv4": "173.230.145.5, 173.230.147.5, 173.230.155.5, 173.255.212.5, 173.255.219.5, 173.255.241.5, 173.255.243.5, 173.255.244.5, 74.207.241.5, 74.207.242.5",
+        "ipv6": "2600:3c01::2, 2600:3c01::9, 2600:3c01::5, 2600:3c01::7, 2600:3c01::3, 2600:3c01::8, 2600:3c01::4, 2600:3c01::b, 2600:3c01::c, 2600:3c01::6"
+      },
+      "site_type": "core",
+      "status": "ok"
+    }
+  ],
+  "page": 1,
+  "pages": 1,
+  "results": 3
+}
