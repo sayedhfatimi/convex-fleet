@@ -278,7 +278,7 @@ describe("classify", () => {
     expect(vultrAdapter.classify(e)).toBe(cls);
   });
 
-  test("never returns capacity or quota", () => {
+  test("a refusal other than the recorded plan message is neither capacity nor quota", () => {
     for (const status of [400, 403, 404, 409, 412, 422, 429, 500, 503]) {
       for (const message of [
         "Invalid plan chosen.",

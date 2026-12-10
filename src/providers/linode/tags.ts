@@ -10,8 +10,9 @@ import { call, getOrNull, segment } from "./http.js";
  * resource. The fleet tag is never deleted: every resource of the fleet
  * shares it, and a create landing between the read and the DELETE would
  * lose its carrier (an operator may remove an empty one by hand). Best
- * effort, after a delete that already succeeded: a tag still in use is
- * kept, and a failure is warned about, never thrown. A token without the
+ * effort, after a delete that already succeeded: a token tag still
+ * listing an object is kept, with a warning (it should list none), and a
+ * failure is warned about, never thrown. A token without the
  * account scope can't read or delete tags (401/403, found live in Task
  * 19); the rest are then skipped.
  */
@@ -23,7 +24,16 @@ export async function dropEmptyTags(
     const path = `/tags/${segment(tag)}`;
     try {
       const got = await getOrNull<{ data?: unknown[] }>(ctx, path);
-      if (got === null || (got.data?.length ?? 1) !== 0) continue;
+      if (got === null) continue;
+      const listed = got.data?.length;
+      if (listed !== 0) {
+        const what =
+          listed === undefined
+            ? "was not listed as empty"
+            : `still lists ${listed} object${listed === 1 ? "" : "s"}`;
+        ctx.warn(`the tag ${tag} ${what} after the delete; it was kept`);
+        continue;
+      }
       await call(ctx, "DELETE", path);
     } catch (e) {
       ctx.warn(

@@ -774,7 +774,9 @@ describe("servers", () => {
     s.done();
   });
 
-  test("a tag still on another object is kept", async () => {
+  // A token tag belongs to one resource, so one still listing an object
+  // after that resource's delete is unexpected: kept, and said so.
+  test("a token tag still listing an object is kept, with a warning", async () => {
     const s = stub([
       { json: getLinodeInstance },
       { json: {} },
@@ -791,6 +793,9 @@ describe("servers", () => {
     expect(
       s.calls.filter((c) => c.method === "DELETE").map((c) => c.path),
     ).toEqual(["/linode/instances/123"]);
+    expect(s.warnings).toEqual([
+      "the tag convex-fleet-token:abcdefgh234567qz still lists 1 object after the delete; it was kept",
+    ]);
     s.done();
   });
 

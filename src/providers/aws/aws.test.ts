@@ -1417,6 +1417,26 @@ describe("reserved IPs", () => {
     expect(s.left()).toBe(0);
   });
 
+  // An address listing a network interface but no instance is retried as
+  // busy (it can't be told apart from the release window); once the
+  // retries run out, the failure recorded must still say what EC2 refused.
+  test("attach to an address listing only a network interface carries EC2's refusal", async () => {
+    const s = refusedWith(
+      describeAddresses.replace(
+        "<instanceId>i-0598c7d356eba48d7</instanceId>",
+        "",
+      ),
+    );
+    const e = await attachRefused(s);
+    expect(
+      isProviderCallError(e) && awsAdapter.classify(e as ProviderHttpError),
+    ).toBe("busy");
+    expect((e as Error).message).toContain(
+      "Resource.AlreadyAssociated: resource eipalloc-08229861 is already associated with associate-id eipassoc-f0229899",
+    );
+    expect(s.left()).toBe(0);
+  });
+
   // A lost AssociateAddress reply: the retry is refused, and the address
   // already lists the instance asked for. That is the attach done.
   test("attach to an address this instance already holds succeeds", async () => {

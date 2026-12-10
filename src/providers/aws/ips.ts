@@ -97,8 +97,9 @@ const RELEASING = new Set(["shutting-down", "terminated"]);
  *   after a terminate (recorded live, Task 19), so the attach is worth
  *   retrying. One listing a network interface but no instance is retried
  *   too: what the release window lists besides "no instance" was not
- *   recorded, so it can't be told apart from an interface holder, whose
- *   refusal comes back once the retries run out.
+ *   recorded, so it can't be told apart from an interface holder. The
+ *   busy error carries EC2's refusal, so that is the failure recorded
+ *   once the retries run out.
  * - `refused`: anything else, including an address DescribeAddresses
  *   doesn't list (no release in progress). The refusal stands.
  */
@@ -210,11 +211,11 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
       const state = await refusalState(ctx, region, id, serverId, e);
       if (state === "attached") return;
       if (state === "releasing") {
+        const refusal = e as ProviderCallError;
         throw new ProviderCallError({
           status: 409,
           code: "AddressStillReleasing",
-          message:
-            "the Elastic IP is still associated, but with no running instance; the attach is retried",
+          message: `${refusal.code}: ${refusal.message} (the Elastic IP is still associated, but with no running instance; the attach is retried)`,
         });
       }
       throw e;

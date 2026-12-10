@@ -20,9 +20,9 @@ They also found what this release fixes:
 - **Every provider request** sends its body buffered (Convex sent a `Request`'s body chunked, which EC2 read as empty).
 - **Every provider request** times out (60 s; Linode 120 s), so a create left without a reply goes `unknown`, not `failed`.
 - **Every reserved IP attach** reads the IP again before each try: one the provider already shows on the server (an attach whose reply was lost) is marked attached, not sent again and refused. On AWS, `Resource.AlreadyAssociated` for the instance asked for is the attach done.
-- **AWS:** a stopping instance is not `off`. An Elastic IP still held by a terminating instance, or listing no instance while its release finishes, is retried. A type priced in every location is `pricesComplete` (a price sample matched AWS's public price data).
+- **AWS:** a stopping instance is not `off`. An Elastic IP still held by a terminating instance, or listing no instance while its release finishes, is retried; once the retries run out, the failure recorded is EC2's refusal. A type priced in every location is `pricesComplete` (a price sample matched AWS's public price data).
 - **DigitalOcean:** a reserved IP is deleted only once it is gone. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, go with it; a droplet's delete keeps its firewalls' selector tags. "subnet status is not available" is transient.
-- **Linode:** "Linode busy." is busy. A deleted resource's token tag goes with it (with a token that has the account scope); the shared fleet tag is never deleted.
+- **Linode:** "Linode busy." is busy. A deleted resource's token tag goes with it (with a token that has the account scope); one still listing an object is kept with a warning, and the shared fleet tag is never deleted.
 - **Vultr:** a reserved IP still held after its server's delete is busy, from the attach ("IP is already attached to a server") and from a create naming it.
 - **Capacity refusals** recorded live (a type or region the location can't take) fail over on Vultr, Linode and DigitalOcean. Quota refusals there don't, until one is recorded.
 
