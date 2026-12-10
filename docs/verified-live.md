@@ -1,6 +1,6 @@
 # Verified live, and what is not yet
 
-This page says what has been checked against real providers, and lists, adapter by adapter, what each one's live test had to prove and what it did.
+This page says what has been checked against real providers, what each adapter's live test proved, and the gaps still to prove.
 
 **Every adapter ran its live test on 2026-12-10**, against throwaway accounts on Hetzner, AWS, Vultr, Linode and DigitalOcean: [Results](#results) says what passed, what didn't, and what was fixed. All five passed, so all five are **supported, with the capabilities proven live listed per provider**: each provider's results below mark every capability its adapter declares as proven live, unit-tested only or not enabled.
 
@@ -16,90 +16,90 @@ None of that proves a provider behaves as its reference says. The live tests do.
 
 Each adapter's live test runs against a real, throwaway account of its provider: it creates, reads, powers and deletes each kind of resource the adapter claims, loses a reply on purpose and reconciles it, boots a server that calls its booted URL, runs the sweep and adoption, and syncs the catalog. **An adapter is supported once it has passed its live test.** Passing doesn't prove every capability: what the test proved, and what it left to the suites, is marked per capability in each provider's results, with the same rows and marks as [Capabilities by provider](providers/README.md#capabilities-by-provider). A capability that fails is fixed, or its declaration is narrowed.
 
-## What each live test must prove
+## Gaps still to prove
 
-### Hetzner
+What the live tests of 2026-12-10 left to the suites, for the next round. It covers every row marked **unit-tested only** in the providers' results below (a declared `no` apart: a live test can't show what a provider lacks), every item of their "Also not proven live" lists, and the fixes written after the run, which are unit-tested with a live retest pending ([Fixed from what the live tests found](#fixed-from-what-the-live-tests-found)).
 
-- That `422 placement_error` means capacity, so it fails over; it isn't in the reference's error table.
-- The primary IP create body: `location` without `assignee_type`, as the reference says for an unassigned IP.
-- That `423 locked` on a delete (a primary IP just unassigned, say) is retried, as busy.
-- That a tcp or udp rule with no ports is accepted as `1-65535`.
-- That a server create resolves the architecture from a base image's name.
-- That price strings keep one precision, so change events don't fire on a reformatted price.
-- That user data runs only for servers from system images, which no capability expresses yet.
-- That a firewall still applied elsewhere answers its delete with `422 resource_in_use`.
-- That a server's `ipv6` is the /64 network Hetzner reports (`2001:db8::/64`), not a single address.
-
-### AWS
-
-- The `DescribeInstanceTypes` and `DescribeInstanceTypeOfferings` reply shapes, which the reference gives no example of, and whether the offerings filter takes wildcards.
-- The Price List `GetProducts` filters and its `regionCode` attribute.
-- `DescribeImages` paging, and Canonical's image names for Ubuntu 22.04.
-- The `NoSuchResourceException` body, and the `GetAWSDefaultServiceQuota` reply.
-- Whether a `RunInstances` reply carries the tags it was given.
-- ICMPv6 rules, and the IPv6 form security groups store.
-- `ModifyInstanceAttribute` replacing an instance's security groups.
-- Whether tags can be added after create to Elastic IPs and key pairs; until then adoption can't label those two.
-- How long an Elastic IP's association takes once the instance leaves `pending`.
-
-### Vultr
-
-- Binding a reserved IP at create (`reserved_ipv4`); until then the adapter attaches it once the instance is `active`.
-- Whether a snapshot reboots the instance (declared not to).
-- The user data size limit (64 KiB assumed) and any location or OS gate.
-- Detaching a firewall group from an instance.
-- How firewall rules for every port and for `0.0.0.0/0` are echoed back, so rule updates don't churn.
-- That tags with a colon are accepted, and that the tag filter matches exactly.
-- Snapshot statuses beyond `pending` and `complete`, and plans' architecture (all reported `x86`).
-- The capacity and quota error codes. Capacity was recorded live and fails over; quota was not, so a quota refusal doesn't ([Failover matchers](#failover-matchers)).
-- That a plan offered only with a private network counts as out of stock, and that a `409` on delete is a busy resource.
-
-### Linode
-
-- Reserved IP tags, sent at create: once proven, reserved IPs carry the fleet id (`carriers.reservedIp` becomes `tags`); until then they are a kind the sweep only reports.
-- Reserved IP list paging, and the `X-Filter` forms for booleans and tags.
-- A firewall named at create on an account using Linode interfaces (the adapter asks for the legacy interface generation), and attaching one later.
-- Server labels starting with a digit, which the reference is unclear about.
-- Images captured with `cloud_init: true` keeping their boot script support.
-- The error replies for capacity, quota, busy and an invalid token. Capacity and busy were recorded live, and capacity fails over; quota was not, so a quota refusal doesn't ([Failover matchers](#failover-matchers)).
-- The boot script limit: 65,535 bytes once encoded (49,149 before) is assumed.
-- The region capability names for premium, GPU and accelerated types, and distributed regions.
-
-### DigitalOcean
-
-- The text of the `422` a locked droplet answers with.
-- Deleting a reserved IP while it is assigned (the adapter unassigns it first).
-- Re-creating a tag that already exists, which writing the fleet id onto an adopted resource does.
-- ICMP rules without ports, and `"0"` meaning every port.
-- The explicit allow-all outbound rules sent for a firewall that declares none.
-- Whether a pending snapshot is listed, and an image's regions during a transfer.
-- What `?tag_name=` answers for a tag nobody has.
-- Hourly prices rounded to five decimals, and sizes' architecture (all reported `x86`).
-- The capacity and quota error codes. Capacity was recorded live and fails over; quota was not, so a quota refusal doesn't ([Failover matchers](#failover-matchers)).
-
-### The component on a real deployment
-
-- The booted URL called by a real server, and that the token doesn't appear in the deployment's request logs.
-- Every kind created, swept and adopted under one fleet id, with a second fleet id's resources in the same account left alone.
+- **Every provider:**
+  - quota: no quota refusal was recorded anywhere (`failover.quota`). Hetzner's and AWS's quota failover rests on their documentation; `VcpuLimitExceeded` was not reproduced (an 8-vCPU type launched under a synced 5-vCPU quota); DigitalOcean's droplet limit (10) was not provoked;
+  - a create elsewhere than its reserved IP's location (`reservedIps.pinsLocation`);
+  - the boot script limit (`bootScript.maxBytes`);
+  - a reserved IP attach whose reply was lost, recognised on the retry (unit-tested; live retest pending).
+- **Hetzner:**
+  - capacity (`failover.capacity`): `resource_unavailable` is documented as capacity; `placement_error` is unverified (the create documents it, but not that it means capacity, and it was not seen live);
+  - outbound firewall rules (`firewalls.outbound`);
+  - the reserved IP and image carriers (`carriers.reservedIp`, `carriers.image`), not checked live;
+  - `423 locked` on a delete, retried;
+  - `422 resource_in_use` for a firewall still applied;
+  - a server's `ipv6` as its `/64` network;
+  - user data only for servers from system images (no capability expresses it);
+  - a create naming a primary IP before its last server's delete has released it.
+- **AWS:**
+  - capacity (`failover.capacity`): `InsufficientInstanceCapacity`, `InsufficientAddressCapacity` and `Unsupported`, from AWS's documentation only;
+  - a create from the copied image in its second region (`images.regional`), and a security group and key pair made there: IAM denied creates in eu-west-1;
+  - outbound and ICMPv6 rules, and the IPv6 form security groups store (`firewalls.outbound`);
+  - whether `CreateImage` reboots a running instance (`images.snapshotReboots`);
+  - the reserved IP and image carriers (`carriers.reservedIp`, `carriers.image`), not checked live;
+  - `ModifyInstanceAttribute` replacing an instance's security groups;
+  - tags added after create to Elastic IPs and key pairs, which adoption needs;
+  - the `NoSuchResourceException` body and the `GetAWSDefaultServiceQuota` reply;
+  - whether a `RunInstances` reply echoes the tags it was given;
+  - Canonical's image names for Ubuntu 22.04, and `DescribeImages` paging;
+  - the catalog for a key limited to one region (a 0.1.x follow-up: read in the account's region);
+  - an Elastic IP listing only a network interface, whose refusal now comes back once the retries run out (unit-tested; live retest pending).
+- **Vultr:**
+  - the stock signal (`stock`) and prices against the pricing page (`prices`: the page refused an automated read);
+  - the reserved IP and image carriers (`carriers.reservedIp`, `carriers.image`), not checked live;
+  - whether a snapshot reboots (`images.snapshotReboots`, declared no);
+  - `reserved_ipv4` at create: proven, but not enabled in 0.1.0;
+  - a plan offered only with a private network counted out of stock;
+  - firewall group detach, and how firewall rules echo back;
+  - the tag filter matching exactly, not by prefix (tags with a colon were accepted and found live, but no case told an exact match from a prefix one);
+  - snapshot statuses beyond `pending` and `complete`, and plans' architecture.
+- **Linode:**
+  - the stock signal (`stock`), and prices in `id-cgk` and `br-gru` against the pricing page;
+  - outbound firewall rules (`firewalls.outbound`);
+  - the image carrier (`carriers.image`), not checked live; reserved IPs carrying the fleet id (`carriers.reservedIp`: their tags are kept and found, but the adapter doesn't read them yet);
+  - a region without `Metadata` taking no boot script, and the region capability names;
+  - tag cleanup after a delete (unit-tested only: the live test's token lacked the account scope);
+  - a firewall on an account using Linode interfaces, and attaching a firewall after create;
+  - a create naming a reserved IP before its last server's delete has released it, and reserved-IP list paging;
+  - `X-Filter` boolean forms, labels starting with a digit, and images keeping `cloud_init`.
+- **DigitalOcean:**
+  - power (`power`): that run's create was refused;
+  - snapshots and image transfers (`images.regional`, `images.copy`, `images.snapshotReboots`, `carriers.image`), and a pending snapshot in the listing;
+  - the stock signal (`stock`) and the catalog's limits (`quotas`);
+  - outbound rules, and the allow-all outbound rules echoed back (`firewalls.outbound`); ICMP rules without ports and `"0"` ports;
+  - the SSH key carrier (`carriers.sshKey`), not checked live, and a droplet's keys read back;
+  - a region without `metadata` taking no boot script;
+  - a droplet deleted while its firewall stays: the selector tag is kept (unit-tested only; live, the firewall went first);
+  - re-creating a tag that already exists (adoption), and `?tag_name=` for an unknown tag;
+  - hourly price rounding beyond the five decimals the pricing page shows;
+  - the text of the `422` a locked droplet answers with.
+- **The component:**
+  - adoption, protection and usage against real billing, never run live;
+  - the booted token's absence from a cloud deployment's request logs (the self-hosted backend probe checks the logs it can read);
+  - two fleet ids sweeping one account at once.
 
 ## Results
 
-The live tests ran on 2026-12-10 from `test/live/` (its driver's header says how), on a Convex deployment of their own, one fleet id (`livetest`), and throwaway accounts: Hetzner hel1, AWS eu-central-1 (with eu-west-1 for image copies), Vultr ewr, Linode gb-lon and DigitalOcean fra1. Every resource was deleted, and each account was listed empty, apart from objects other apps own, which every sweep reported and left alone.
+The live tests ran on 2026-12-10 from `test/live/` (its driver's header says how), on a Convex deployment of their own, one fleet id (`livetest`), and throwaway accounts: Hetzner hel1, AWS eu-central-1 (with eu-west-1 for image copies), Vultr ewr, Linode gb-lon and DigitalOcean fra1. Every resource was deleted, and each account was listed empty, apart from objects other apps own, which every sweep reported and left alone. The run's evidence, per provider and step, with UTC times, provider ids cut to prefixes and each outcome, is committed as [`test/live/results/2026-12-10.md`](https://github.com/sayedhfatimi/convex-fleet/blob/main/test/live/results/2026-12-10.md); every proven, timing and "observed once" claim on this page rests on it.
 
 ### Fixed from what the live tests found
 
-Each fix came with a failing test first, and with the recorded reply as its fixture where there was one ([fixtures](https://github.com/sayedhfatimi/convex-fleet/blob/main/test/fixtures/README.md)).
+Each fix came with a failing test first, and with the recorded reply as its fixture where there was one ([fixtures](https://github.com/sayedhfatimi/convex-fleet/blob/main/test/fixtures/README.md)). Each says whether it was run live again once written; one that wasn't is unit-tested, with a live retest pending.
 
-- **Request bodies (every provider).** Convex's runtime sends a `Request` object's body chunked, with no `Content-Length`, and EC2's Query API reads such a body as empty, so every AWS call failed. Every request now goes out with its body buffered.
-- **Request timeout (every provider).** A Vultr create waited about 5 minutes on a reply that never came. Every request now times out: after 60 s, or 120 s on Linode, the slowest provider. A timed-out create is ambiguous: its row goes `unknown` and is found by its token, never `failed`.
-- **AWS: a stopping instance.** `stopping` read as `off`, and a snapshot of a stopping instance is refused. Only `stopped` is `off` now.
-- **AWS: an Elastic IP rebound after a terminate.** EC2 refuses the new association with `Resource.AlreadyAssociated` for about 25 s after the terminate. The address may already list no holder in that window. While its holder is shutting down, terminated or not yet listed, the refusal is busy and the attach is retried; a live holder's refusal stands.
-- **DigitalOcean: a reserved IP deleted while its droplet is destroyed.** The unassign ran, the DELETE answered 204, and the IP stayed, while its row went `deleted`. The delete now waits for the unassign to finish, and reads the IP after the DELETE: still listed is busy, and the delete is retried.
-- **DigitalOcean: leftover tags.** Every create left its own tags behind. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, are now removed, but only once DigitalOcean reports nothing carries them. A droplet's delete never removes its firewalls' selector tags: a firewall isn't counted as a tagged resource, so its tag reads empty while the firewall still exists, and only the firewall's own delete removes it. The fleet tag is never removed.
-- **DigitalOcean: "subnet status is not available".** A region's first droplet on a new account was refused with this, and the same create worked minutes later. It is `transient` now, so the row goes `unknown`, not `failed`.
-- **Linode: "Linode busy."** A shutdown sent just after a reboot is answered 400 "Linode busy." for about 50 s. It is busy now, and power calls are retried.
-- **Vultr: a reserved IP still held after its server's delete.** Vultr answers 400 "IP is already attached to a server" (from the attach) or "Floating IPv4 address is already attached to another server" (from a create) for 30 to 124 s. Both are busy now, and the attach is retried.
-- **Capacity refusals (Vultr, Linode, DigitalOcean).** Each live test recorded one capacity refusal, and capacity now fails over on all three (see Failover matchers below).
+- **Request bodies (every provider).** Convex's runtime sends a `Request` object's body chunked, with no `Content-Length`, and EC2's Query API reads such a body as empty, so every AWS call failed. Every request now goes out with its body buffered. Re-verified live: every AWS call after the redeploy, the catalog sync first.
+- **Request timeout (every provider).** A Vultr create waited about 5 minutes on a reply that never came. Every request now times out: after 60 s, or 120 s on Linode, the slowest provider. A timed-out create is ambiguous: its row goes `unknown` and is found by its token, never `failed`. Unit-tested; live retest pending: no reply hung again.
+- **AWS: a stopping instance.** `stopping` read as `off`, and a snapshot of a stopping instance is refused. Only `stopped` is `off` now. Re-verified live: the retest's snapshot, taken after a power off, made its image.
+- **AWS: an Elastic IP rebound after a terminate.** EC2 refuses the new association with `Resource.AlreadyAssociated` for about 25 s after the terminate. The address may already list no holder in that window. While its holder is shutting down, terminated or not yet listed, the refusal is busy and the attach is retried; a live holder's refusal stands. Re-verified live after both fixes: one Elastic IP bound to three servers in turn. An address listing only a network interface, and one already on the instance asked for, were written after the run: unit-tested; live retest pending.
+- **DigitalOcean: a reserved IP deleted while its droplet is destroyed.** The unassign ran, the DELETE answered 204, and the IP stayed, while its row went `deleted`. The delete now waits for the unassign to finish, and reads the IP after the DELETE: still listed is busy, and the delete is retried. Run live once after the fix, through the adapter alone: it released the held IP, and its read after the DELETE answered busy while the IP was still listed. Through the component (`deleteStuck` and its recheck): unit-tested; live retest pending.
+- **DigitalOcean: leftover tags.** Every create left its own tags behind. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, are now removed, but only once DigitalOcean reports nothing carries them. A droplet's delete never removes its firewalls' selector tags: a firewall isn't counted as a tagged resource, so its tag reads empty while the firewall still exists, and only the firewall's own delete removes it. The fleet tag is never removed. Re-verified live: a droplet's delete removed its token tag and kept the fleet tag. The selector-tag rule was written after the run: unit-tested; live retest pending. Known limit: a firewall deleted while droplets still carry its selector tag leaves the tag on them, and once they are gone it stays behind, empty, since no delete owns it any more.
+- **DigitalOcean: "subnet status is not available".** A region's first droplet on a new account was refused with this, and the same create worked minutes later. It is `transient` now, so the row goes `unknown`, not `failed`. Unit-tested; live retest pending: the refusal was not seen again.
+- **Linode: leftover tags.** Every create left its tags behind as account objects. A delete now removes its resource's token tag once nothing carries it, keeps (with a warning) one still listing an object, and never removes the fleet tag. Unit-tested only: the live test's token lacked the account scope, so tags couldn't be read or deleted live.
+- **Linode: "Linode busy."** A shutdown sent just after a reboot is answered 400 "Linode busy." for about 50 s. It is busy now, and power calls are retried. Re-verified live after the fix: an off went through about 50 s of "Linode busy.".
+- **Vultr: a reserved IP still held after its server's delete.** Vultr answers 400 "IP is already attached to a server" (from the attach) or "Floating IPv4 address is already attached to another server" (from a create) for 30 to 124 s. Both are busy now, and the attach is retried. Re-verified live after both fixes: one reserved IP bound to three servers in turn.
+- **Capacity refusals (Vultr, Linode, DigitalOcean).** Each live test recorded one capacity refusal, and capacity now fails over on all three (see Failover matchers below). The refusals are live recordings; the failover on them is unit-tested, with a live retest pending.
 
 ### The component, live
 
@@ -125,45 +125,45 @@ The failover rows show the adapter's flags: `yes` fails over on that class, `no`
 
 #### Hetzner results (hel1, cpx02)
 
-| Capability                                         | Declared   | Status           | Evidence                                                                                                         |
-| -------------------------------------------------- | ---------- | ---------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `reservedIps.attach`                               | `atCreate` | proven live      | a primary IP bound at create, kept through its server's delete, and bound again                                  |
-| `reservedIps.pinsLocation`                         | yes        | unit-tested only | the live creates named the IP's own location; a create elsewhere was not tried                                   |
-| `scope.firewall`                                   | `account`  | proven live      | the firewall made on first need in the project                                                                   |
-| `scope.sshKey`                                     | `account`  | proven live      | the key set made on first need in the project                                                                    |
-| `firewalls.attach`                                 | `atCreate` | proven live      | the firewall named in the create                                                                                 |
-| `firewalls.outbound`                               | yes        | unit-tested only | the live firewall declared no outbound rules                                                                     |
-| `sshKeys`                                          | `object`   | proven live      | the key made as an object and named in the create                                                                |
-| `images.regional`                                  | no         | unit-tested only | no create from the snapshot was made                                                                             |
-| `images.copy`                                      | no         | unit-tested only | declared no: nothing to copy                                                                                     |
-| `images.snapshotReboots`                           | no         | unit-tested only | the snapshot was taken while the server was off                                                                  |
-| `power`                                            | yes        | proven live      | reboot, off and on, each confirmed in Hetzner's actions                                                          |
-| `stock`                                            | yes        | proven live      | the catalog read `cpx02` available in hel1 and `cx23` unavailable in fsn1, hel1 and nbg1                         |
-| `quotas`                                           | no         | unit-tested only | declared no: Hetzner has no limits API                                                                           |
-| `prices`                                           | `complete` | proven live      | `cpx02` hel1 matches the price page; two syncs kept one precision                                                |
-| `bootScript.encoding`                              | `plain`    | proven live      | the boot script ran                                                                                              |
-| `bootScript.maxBytes`                              | 32768      | unit-tested only | the 32 KiB limit was not tried                                                                                   |
-| `bootScript.gate`                                  | `none`     | proven live      | a boot script ran with no location check                                                                         |
-| `carriers.server`                                  | `labels`   | proven live      | carried the fleet id and token, which the sweep and reconciliation read                                          |
-| `carriers.reservedIp`                              | `labels`   | unit-tested only | not checked live                                                                                                 |
-| `carriers.firewall`                                | `labels`   | proven live      | carried the fleet id; the sweep told this fleet's firewall from another's                                        |
-| `carriers.sshKey`                                  | `labels`   | proven live      | carried the fleet id                                                                                             |
-| `carriers.image`                                   | `labels`   | unit-tested only | not checked live                                                                                                 |
-| `failover.capacity`                                | yes        | unit-tested only | `resource_unavailable` and `placement_error`, from Hetzner's documentation and field evidence; neither seen live |
-| `failover.quota`                                   | yes        | unit-tested only | `resource_limit_exceeded`, from Hetzner's documentation; not seen live                                           |
-| A snapshot taken while off, then deleted           |            | proven live      | `available` within 20 s                                                                                          |
-| A `udp` rule with no ports stored as `1-65535`     |            | proven live      | read back with a GET                                                                                             |
-| The architecture resolved from the image name      |            | proven live      | the create resolved it                                                                                           |
-| A second key with the same public key refused      |            | proven live      | Hetzner refused it                                                                                               |
-| `423 locked` on a delete retried                   |            | unit-tested only | no `423` was seen                                                                                                |
-| `422 resource_in_use` for a firewall still applied |            | unit-tested only | not provoked                                                                                                     |
-| A server's `ipv6` as its `/64` network             |            | unit-tested only | not checked                                                                                                      |
-| The booted URL called by a real server             |            | proven live      | the boot script ran and the row moved to `booted`                                                                |
-| A lost create reply reconciled by token            |            | proven live      | an `unknown` row found its server by token on the next `tick`, then was deleted                                  |
-| The sweep keeps to its own fleet                   |            | proven live      | planted orphans deleted; another fleet's firewall and other apps' objects only reported                          |
-| Adoption                                           |            | unit-tested only | never run live                                                                                                   |
-| Protection                                         |            | unit-tested only | never run live                                                                                                   |
-| Usage against real billing                         |            | unit-tested only | never run live                                                                                                   |
+| Capability                                         | Declared   | Status           | Evidence                                                                                                   |
+| -------------------------------------------------- | ---------- | ---------------- | ---------------------------------------------------------------------------------------------------------- |
+| `reservedIps.attach`                               | `atCreate` | proven live      | a primary IP bound at create, kept through its server's delete, and bound again                            |
+| `reservedIps.pinsLocation`                         | yes        | unit-tested only | the live creates named the IP's own location; a create elsewhere was not tried                             |
+| `scope.firewall`                                   | `account`  | proven live      | the firewall made on first need in the project                                                             |
+| `scope.sshKey`                                     | `account`  | proven live      | the key set made on first need in the project                                                              |
+| `firewalls.attach`                                 | `atCreate` | proven live      | the firewall named in the create                                                                           |
+| `firewalls.outbound`                               | yes        | unit-tested only | the live firewall declared no outbound rules                                                               |
+| `sshKeys`                                          | `object`   | proven live      | the key made as an object and named in the create                                                          |
+| `images.regional`                                  | no         | unit-tested only | no create from the snapshot was made                                                                       |
+| `images.copy`                                      | no         | unit-tested only | declared no: nothing to copy                                                                               |
+| `images.snapshotReboots`                           | no         | unit-tested only | the snapshot was taken while the server was off                                                            |
+| `power`                                            | yes        | proven live      | reboot, off and on, each confirmed in Hetzner's actions                                                    |
+| `stock`                                            | yes        | proven live      | the catalog read `cpx02` available in hel1 and `cx23` unavailable in fsn1, hel1 and nbg1                   |
+| `quotas`                                           | no         | unit-tested only | declared no: Hetzner has no limits API                                                                     |
+| `prices`                                           | `complete` | proven live      | `cpx02` hel1 matches the price page; two syncs kept one precision                                          |
+| `bootScript.encoding`                              | `plain`    | proven live      | the boot script ran                                                                                        |
+| `bootScript.maxBytes`                              | 32768      | unit-tested only | the 32 KiB limit was not tried                                                                             |
+| `bootScript.gate`                                  | `none`     | proven live      | a boot script ran with no location check                                                                   |
+| `carriers.server`                                  | `labels`   | proven live      | carried the fleet id and token, which the sweep and reconciliation read                                    |
+| `carriers.reservedIp`                              | `labels`   | unit-tested only | not checked live                                                                                           |
+| `carriers.firewall`                                | `labels`   | proven live      | carried the fleet id; the sweep told this fleet's firewall from another's                                  |
+| `carriers.sshKey`                                  | `labels`   | proven live      | carried the fleet id                                                                                       |
+| `carriers.image`                                   | `labels`   | unit-tested only | not checked live                                                                                           |
+| `failover.capacity`                                | yes        | unit-tested only | `resource_unavailable`, from Hetzner's documentation, and `placement_error`, unverified; neither seen live |
+| `failover.quota`                                   | yes        | unit-tested only | `resource_limit_exceeded`, from Hetzner's documentation; not seen live                                     |
+| A snapshot taken while off, then deleted           |            | proven live      | `available` within 20 s                                                                                    |
+| A `udp` rule with no ports stored as `1-65535`     |            | proven live      | read back with a GET                                                                                       |
+| The architecture resolved from the image name      |            | proven live      | the create resolved it                                                                                     |
+| A second key with the same public key refused      |            | proven live      | Hetzner refused it                                                                                         |
+| `423 locked` on a delete retried                   |            | unit-tested only | no `423` was seen                                                                                          |
+| `422 resource_in_use` for a firewall still applied |            | unit-tested only | not provoked                                                                                               |
+| A server's `ipv6` as its `/64` network             |            | unit-tested only | not checked                                                                                                |
+| The booted URL called by a real server             |            | proven live      | the boot script ran and the row moved to `booted`                                                          |
+| A lost create reply reconciled by token            |            | proven live      | an `unknown` row found its server by token on the next `tick`, then was deleted                            |
+| The sweep keeps to its own fleet                   |            | proven live      | planted orphans deleted; another fleet's firewall and other apps' objects only reported                    |
+| Adoption                                           |            | unit-tested only | never run live                                                                                             |
+| Protection                                         |            | unit-tested only | never run live                                                                                             |
+| Usage against real billing                         |            | unit-tested only | never run live                                                                                             |
 
 Also not proven live:
 
@@ -322,7 +322,7 @@ Also not proven live:
 
 Found:
 
-- **Tags are account objects on Linode.** A delete removes its resource's token tag once nothing carries it; the fleet tag is never deleted, since a create could take it up between the check and the delete (an operator may remove an empty one by hand). A token without the account scope can't read or delete tags, so a deleted resource's token tag stays behind, empty. Give the token that scope, or have an operator remove empty `convex-fleet-token:` tags.
+- **Tags are account objects on Linode.** A delete removes its resource's token tag once nothing carries it (unit-tested only: the live token lacked the scope); the fleet tag is never deleted, since a create could take it up between the check and the delete (an operator may remove an empty one by hand). A token without the account scope can't read or delete tags, so a deleted resource's token tag stays behind, empty. Give the token that scope, or have an operator remove empty `convex-fleet-token:` tags.
 
 #### DigitalOcean results (fra1, s-1vcpu-512mb-10gb)
 
@@ -371,7 +371,7 @@ Also not proven live:
 
 Observed once, cause unclear:
 
-- **A reserved IP held for about 35 minutes.** After its droplet was destroyed, every unassign errored, and every DELETE was refused 422 or answered 204 without effect, until DigitalOcean released it 34m39s after the destroy. In the same window DigitalOcean's API misbehaved elsewhere too, so this is likely a transient on DigitalOcean's side. With the fix above, such a delete stays `deleting` (busy, then `deleteStuck` and a retry every 15 minutes) until the IP is gone, and the row never says `deleted` over a live IP.
+- **A reserved IP held for about 35 minutes.** After its droplet was destroyed, every unassign errored, and every DELETE was refused 422 or answered 204 without effect, until DigitalOcean released it 34m39s after the destroy. In the same window DigitalOcean's API misbehaved elsewhere too, so this is likely a transient on DigitalOcean's side. With the fix (unit-tested; live retest pending through the component), such a delete stays `deleting` (busy, then `deleteStuck` and a retry every 15 minutes) until the IP is gone, and the row never says `deleted` over a live IP.
 - **A key still listed about 70 s after its delete.** GET by fingerprint already answered 404, while GET by id and the key listing still showed it. A repeat delete was gone everywhere within 5 s.
 
 ### Price samples
@@ -394,7 +394,7 @@ A provider's `failover.capacity` or `failover.quota` is `true` only for a class 
 | Provider     | Class    | Matches                                                                                                  | Status                                                          | Flag             |
 | ------------ | -------- | -------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- | ---------------- |
 | Hetzner      | capacity | code `resource_unavailable`                                                                              | documented                                                      | `capacity: true` |
-| Hetzner      | capacity | code `placement_error`                                                                                   | documented (field evidence)                                     |                  |
+| Hetzner      | capacity | code `placement_error`                                                                                   | unverified (a documented create error; capacity assumed)        |                  |
 | Hetzner      | quota    | code `resource_limit_exceeded`                                                                           | documented                                                      | `quota: true`    |
 | AWS          | capacity | codes `InsufficientInstanceCapacity`, `InsufficientAddressCapacity`, `Unsupported`                       | documented                                                      | `capacity: true` |
 | AWS          | quota    | codes `VcpuLimitExceeded`, `InstanceLimitExceeded`, `AddressLimitExceeded`, `SecurityGroupLimitExceeded` | documented (`VcpuLimitExceeded` not reproduced live)            | `quota: true`    |
@@ -430,73 +430,3 @@ Seconds, one or two runs each, as measured; not service levels.
 - **The retry window for attach, power and delete (8 attempts, counting the first, so 7 backoffs from 2 s, doubling: 254 s, about 4.2 minutes)** covers the busy spells and release lags seen: Linode about 50 s, Vultr up to 124 s, EC2 about 27 s. DigitalOcean's 35-minute IP hold was longer, and is covered by `deleteStuck` and its 15-minute recheck, which retries until the resource is gone.
 - **The image miss window (24 hours) and the sweep grace (1 hour)**: no image took more than about 6 minutes to become available, and the grace made AWS's untimed security groups wait for a second sweep, as designed.
 - **Linode's delete while provisioning** went through at once, and a 5-minute `expiresAt` raised no `deleteStuck`.
-
-### Still unproven
-
-Everything the live tests did not prove, for the next round. None of these was run again.
-
-- **Every provider: quota.** No quota refusal was recorded anywhere. Hetzner's and AWS's quota failover rests on their documentation. `VcpuLimitExceeded` was not reproduced: an 8-vCPU type launched under a synced 5-vCPU quota. DigitalOcean's droplet limit (10) was not provoked.
-- **Hetzner and AWS: capacity.** Their capacity codes come from their documentation only: Hetzner's `resource_unavailable` and `placement_error`, and AWS's `InsufficientInstanceCapacity`, `InsufficientAddressCapacity` and `Unsupported`.
-- **Hetzner:**
-  - `423 locked` retried;
-  - `422 resource_in_use` for a firewall still applied;
-  - user data only for system images;
-  - the IPv6 `/64`;
-  - outbound firewall rules;
-  - the 32 KiB boot script limit;
-  - a create naming a primary IP before its release.
-- **AWS:**
-  - a create pinned to a copied image's location;
-  - outbound rules, and whether `CreateImage` reboots a running instance;
-  - the 16 KB boot script limit;
-  - the `NoSuchResourceException` body and the `GetAWSDefaultServiceQuota` reply;
-  - whether a `RunInstances` reply echoes the tags it was given;
-  - Canonical's image names for Ubuntu 22.04;
-  - ICMPv6 and IPv6 rule forms;
-  - `ModifyInstanceAttribute` replacing security groups;
-  - tags added after create to Elastic IPs and key pairs (adoption);
-  - `DescribeImages` paging;
-  - the catalog for a key limited to one region (a 0.1.x follow-up: read in the account's region).
-- **Vultr:**
-  - whether a snapshot reboots;
-  - the 64 KiB boot script limit;
-  - firewall group detach;
-  - how firewall rules echo back;
-  - a plan offered only with a private network;
-  - the tag filter matching exactly, not by prefix (tags with a colon were accepted and found live, but no case told an exact match from a prefix one);
-  - snapshot statuses beyond `pending` and `complete`, and plans' architecture;
-  - prices against the pricing page ([Price samples](#price-samples): the page refused an automated read);
-  - `reserved_ipv4` at create: proven, but not enabled in 0.1.0.
-- **Linode:**
-  - reserved IPs carrying the fleet id (their tags are kept and found, but the adapter doesn't read them yet);
-  - `X-Filter` boolean forms;
-  - a firewall on an account using Linode interfaces;
-  - labels starting with a digit;
-  - images keeping `cloud_init`;
-  - the boot script limit;
-  - region capability names;
-  - tag cleanup with a token that has the account scope (unit-tested; the test token lacked the scope);
-  - outbound firewall rules;
-  - reserved-IP list paging;
-  - attaching a firewall after create;
-  - prices in `id-cgk` and `br-gru` against the pricing page ([Price samples](#price-samples));
-  - a create naming a reserved IP before its release.
-- **DigitalOcean:**
-  - power;
-  - snapshots and image transfers;
-  - ICMP rules without ports and `"0"` ports;
-  - the allow-all outbound rules echoed back;
-  - a pending snapshot in the listing;
-  - `?tag_name=` for an unknown tag;
-  - hourly price rounding beyond the five decimals the pricing page shows;
-  - re-creating a tag that already exists (adoption);
-  - a droplet deleted while its firewall stays: the selector tag is kept (unit-tested only; live, the firewall went first);
-  - the boot script limit;
-  - the locked-droplet 422 text;
-  - a droplet's keys read back.
-- **The component:**
-  - adoption;
-  - protection;
-  - usage against real billing;
-  - the booted token's absence from a cloud deployment's request logs (the self-hosted backend probe checks the logs it can read);
-  - two fleet ids sweeping one account at once.

@@ -408,6 +408,28 @@ describe("the per-provider capability tables", () => {
   });
 });
 
+/**
+ * The lines of a page that state an adapter's status: every line of a
+ * `## Status` section (the status table and what follows it), a line
+ * starting `Status:`, and any line saying "supported". The word
+ * "experimental" may appear anywhere else in its ordinary sense.
+ */
+function statusLines(markdown: string): string[] {
+  const found: string[] = [];
+  let inStatus = false;
+  for (const line of prose(markdown).split("\n")) {
+    if (/^#{1,6} /.test(line)) {
+      inStatus = /^## +Status *$/.test(line);
+      continue;
+    }
+    if (line.trim() === "") continue;
+    if (inStatus || /^Status:/.test(line) || /\bsupported\b/i.test(line)) {
+      found.push(line);
+    }
+  }
+  return found;
+}
+
 describe("adapter status", () => {
   const STATUS =
     "supported, with the capabilities proven live listed per provider";
@@ -438,10 +460,57 @@ describe("adapter status", () => {
     expect(missing).toEqual([]);
   });
 
-  test("no page calls an adapter experimental", () => {
-    const found = [...Object.entries(pages), ["CHANGELOG.md", changelog ?? ""]]
-      .filter(([, text]) => /experimental/i.test(text ?? ""))
-      .map(([path]) => repoPath(path ?? ""));
+  test("only status lines are checked for the word", () => {
+    const page = [
+      "# A page",
+      "",
+      "Bun's experimental test runner is not used.",
+      "",
+      "Status: experimental.",
+      "",
+      "## Status",
+      "",
+      "| `vultr` | Vultr | experimental | a personal API key |",
+      "",
+      "- **Vultr: experimental.** Unproven.",
+      "",
+      "## Next",
+      "",
+      "An experimental flag, in passing.",
+      "All five are supported, but one is experimental.",
+    ].join("\n");
+    expect(statusLines(page).filter((l) => /experimental/i.test(l))).toEqual([
+      "Status: experimental.",
+      "| `vultr` | Vultr | experimental | a personal API key |",
+      "- **Vultr: experimental.** Unproven.",
+      "All five are supported, but one is experimental.",
+    ]);
+  });
+
+  test("no status line or per-provider Status cell calls an adapter experimental", () => {
+    const texts: [string, string][] = [
+      ["README.md", pages["../../README.md"] ?? ""],
+      ["CHANGELOG.md", changelog ?? ""],
+      ...docsPages.map(([path, text]): [string, string] => [
+        repoPath(path),
+        text,
+      ]),
+    ];
+    const found = texts.flatMap(([path, text]) =>
+      statusLines(text)
+        .filter((l) => /experimental/i.test(l))
+        .map((l) => `${path}: ${l}`),
+    );
+    for (const { page, heading } of TABLE_PAGES) {
+      for (const provider of PROVIDERS) {
+        const { body } = tableUnder(pages[page] ?? "", heading(provider));
+        for (const row of body) {
+          if (/experimental/i.test(row[2] ?? "")) {
+            found.push(`${repoPath(page)}: ${provider}: ${row[0]}`);
+          }
+        }
+      }
+    }
     expect(found).toEqual([]);
   });
 });

@@ -19,12 +19,14 @@ They also found what this release fixes:
 
 - **Every provider request** sends its body buffered (Convex sent a `Request`'s body chunked, which EC2 read as empty).
 - **Every provider request** times out (60 s; Linode 120 s), so a create left without a reply goes `unknown`, not `failed`.
-- **Every reserved IP attach** reads the IP again before each try: one the provider already shows on the server (an attach whose reply was lost) is marked attached, not sent again and refused. On AWS, `Resource.AlreadyAssociated` for the instance asked for is the attach done.
+- **Every reserved IP attach** reads the IP again before each try: one the provider already shows on the server (an attach whose reply was lost) is marked attached, not sent again and refused. On AWS, `Resource.AlreadyAssociated` for the instance asked for is the attach done (found in review, not live).
 - **AWS:** a stopping instance is not `off`. An Elastic IP still held by a terminating instance, or listing no instance while its release finishes, is retried; once the retries run out, the failure recorded is EC2's refusal. A type priced in every location is `pricesComplete` (a price sample matched AWS's public price data).
-- **DigitalOcean:** a reserved IP is deleted only once it is gone. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, go with it; a droplet's delete keeps its firewalls' selector tags. "subnet status is not available" is transient.
-- **Linode:** "Linode busy." is busy. A deleted resource's token tag goes with it (with a token that has the account scope); one still listing an object is kept with a warning, and the shared fleet tag is never deleted.
+- **DigitalOcean:** a reserved IP is deleted only once it is gone. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, go with it; a droplet's delete keeps its firewalls' selector tags (a known limit: a firewall deleted while droplets still carry its tag leaves that tag behind). "subnet status is not available" is transient.
+- **Linode:** "Linode busy." is busy. A deleted resource's token tag goes with it (with a token that has the account scope; unit-tested only, since the live test's token lacked that scope); one still listing an object is kept with a warning, and the shared fleet tag is never deleted.
 - **Vultr:** a reserved IP still held after its server's delete is busy, from the attach ("IP is already attached to a server") and from a create naming it.
 - **Capacity refusals** recorded live (a type or region the location can't take) fail over on Vultr, Linode and DigitalOcean. Quota refusals there don't, until one is recorded.
+
+Each fix came with a failing test first. Which were run live again once written, and which are unit-tested with a live retest pending, is listed in [Verified live](https://convex-fleet.dev/verified-live/#fixed-from-what-the-live-tests-found), and the run's evidence is committed in `test/live/results/2026-12-10.md`.
 
 What this release contains:
 
