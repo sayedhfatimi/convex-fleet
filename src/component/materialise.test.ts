@@ -114,6 +114,40 @@ describe("reserved IPs", () => {
     expect(s.fake.resources("reservedIp")[0]?.serverId).toBeUndefined();
   });
 
+  test("attach whose reply was lost is recognised as attached on retry", async () => {
+    // The first attach takes effect, then its reply is lost. A real
+    // provider refuses attaching the IP again to the server that already
+    // holds it (Vultr busy, AWS `Resource.AlreadyAssociated`): the fake
+    // does the same to any second attach call.
+    // Workpool logs the retried error.
+    for (const level of ["log", "info", "warn", "error"] as const) {
+      vi.spyOn(console, level).mockImplementation(() => {});
+    }
+    const s = setup();
+    const ipId = await reservedIp(s);
+    s.fake.loseResponse("reservedIps.attach");
+    let attaches = 0;
+    s.fake.onCall = (call) => {
+      if (call.method === "reservedIps.attach" && ++attaches > 1) {
+        s.fake.fail("reservedIps.attach", 1, FAKE_ERRORS.invalid);
+      }
+    };
+    const id = await s.created({ reservedIp: ipId });
+    await s.advance(10 * MINUTE);
+    const server = s.fake.resources("server")[0];
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    expect(s.fake.resources("reservedIp")[0]?.serverId).toBe(
+      server?.providerId,
+    );
+    const r = await s.row(id);
+    expect(r).toMatchObject({ status: "created" });
+    expect(r?.failure).toBeUndefined();
+    expect(await s.row(ipId)).toMatchObject({
+      observed: { state: "attached" },
+    });
+    expect(script.events.filter((e) => e.type === "attachFailed")).toEqual([]);
+  });
+
   test("atCreate IP goes in the create call", async () => {
     const s = setup({
       capabilities: {

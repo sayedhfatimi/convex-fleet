@@ -87,39 +87,44 @@ async function addressItem(
 const RELEASING = new Set(["shutting-down", "terminated"]);
 
 /**
- * Whether an `AssociateAddress` refusal is `Resource.AlreadyAssociated`
- * with the address listing no instance yet, or still held by another
- * instance that is shutting down, terminated or gone: the old association
- * is released about 25 s after a terminate (recorded live, Task 19), so
- * the attach is worth retrying. An address DescribeAddresses doesn't list
- * is no release in progress, and its refusal stands. One listing a network
- * interface but no instance is retried too: what the release window lists
- * besides "no instance" was not recorded, so it can't be told apart from
- * an interface holder, whose refusal comes back once the retries run out.
+ * What an `AssociateAddress` refusal means, read from the address:
+ * - `attached`: `Resource.AlreadyAssociated` with the address already
+ *   listing the instance asked for. An earlier attach whose reply was
+ *   lost took effect, so the attach is done.
+ * - `releasing`: `Resource.AlreadyAssociated` with the address listing no
+ *   instance yet, or still held by another instance that is shutting
+ *   down, terminated or gone. The old association is released about 25 s
+ *   after a terminate (recorded live, Task 19), so the attach is worth
+ *   retrying. One listing a network interface but no instance is retried
+ *   too: what the release window lists besides "no instance" was not
+ *   recorded, so it can't be told apart from an interface holder, whose
+ *   refusal comes back once the retries run out.
+ * - `refused`: anything else, including an address DescribeAddresses
+ *   doesn't list (no release in progress). The refusal stands.
  */
-async function stillReleasing(
+async function refusalState(
   ctx: AdapterContext,
   region: string,
   id: string,
   serverId: string,
   e: unknown,
-): Promise<boolean> {
+): Promise<"attached" | "releasing" | "refused"> {
   if (!(isProviderCallError(e) && e.code === "Resource.AlreadyAssociated")) {
-    return false;
+    return "refused";
   }
   const item = await addressItem(ctx, region, id);
-  if (item === undefined) return false;
+  if (item === undefined) return "refused";
   const holder = xmlChildText(item, "instanceId");
   // Listing no holder while AssociateAddress still refuses it: the old
   // association is being released (re-verified live, Task 19).
-  if (!holder) return true;
-  if (holder === serverId) return false;
+  if (!holder) return "releasing";
+  if (holder === serverId) return "attached";
   const held = await describeInstance(ctx, region, holder);
   const state =
     held === undefined
       ? "terminated"
       : (xmlChildText(xmlChild(held, "instanceState") ?? "", "name") ?? "");
-  return RELEASING.has(state);
+  return RELEASING.has(state) ? "releasing" : "refused";
 }
 
 export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
@@ -202,7 +207,9 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
         ["AllowReassociation", "false"],
       ]);
     } catch (e) {
-      if (await stillReleasing(ctx, region, id, serverId, e)) {
+      const state = await refusalState(ctx, region, id, serverId, e);
+      if (state === "attached") return;
+      if (state === "releasing") {
         throw new ProviderCallError({
           status: 409,
           code: "AddressStillReleasing",

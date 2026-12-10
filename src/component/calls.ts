@@ -1148,7 +1148,9 @@ export function firewallsAfterCreate(
  * step per job: its `afterCreate` firewalls (`step: "firewalls"`, which
  * queues the IP step after it), then its `afterReady` reserved IP
  * (`step: "reservedIp"`). Each is checked to be this fleet's first
- * (attaching another fleet's IP would move it). A refusal leaves the
+ * (attaching another fleet's IP would move it). An IP the provider already
+ * shows on this server (an earlier attach whose reply was lost) is marked
+ * attached without a call. A refusal leaves the
  * server `created`, with the reason on its `failure`; only the reserved
  * IP's raises `attachFailed`. A busy or failing provider is retried by the
  * pool (`attachDone` takes over when retries run out).
@@ -1248,7 +1250,12 @@ export const attach = internalAction({
           { fleetId: config.fleetId, rowFleetId: ip.fleetId },
           "attached",
         );
-        await ips.attach(actx, ip.providerId, serverId, ip.location);
+        // Read again on every retry: an attach whose reply was lost has
+        // already taken effect, and providers refuse attaching an IP to
+        // the server that holds it. It is recorded, not sent again.
+        if (found.serverId !== serverId) {
+          await ips.attach(actx, ip.providerId, serverId, ip.location);
+        }
         await ctx.runMutation(internal.resources.markAttached, {
           ...job,
           reservedIp: ip._id,

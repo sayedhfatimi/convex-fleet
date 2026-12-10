@@ -1417,6 +1417,24 @@ describe("reserved IPs", () => {
     expect(s.left()).toBe(0);
   });
 
+  // A lost AssociateAddress reply: the retry is refused, and the address
+  // already lists the instance asked for. That is the attach done.
+  test("attach to an address this instance already holds succeeds", async () => {
+    const s = refusedWith(
+      describeAddresses.replace(
+        "<instanceId>i-0598c7d356eba48d7</instanceId>",
+        "<instanceId>i-1234567890abcdef0</instanceId>",
+      ),
+    );
+    await ips.attach?.(
+      s.ctx(),
+      "eipalloc-08229861",
+      "i-1234567890abcdef0",
+      "eu-west-1",
+    );
+    expect(s.left()).toBe(0);
+  });
+
   // An address DescribeAddresses doesn't list at all is no release in
   // progress: the refusal stands as EC2 sent it.
   test("attach to an address not listed keeps its refusal", async () => {
