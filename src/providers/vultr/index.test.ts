@@ -234,6 +234,14 @@ describe("classify", () => {
     ["404", { status: 404, message: "Not found" }, "notFound"],
     ["409 (delete while busy)", { status: 409, message: "Conflict" }, "busy"],
     [
+      "400 another server still holds the IP (any prefix)",
+      {
+        status: 400,
+        message: "Floating IPv4 address is already attached to another server",
+      },
+      "busy",
+    ],
+    [
       "500 locked",
       { status: 500, message: "Server is currently locked" },
       "busy",
@@ -922,6 +930,31 @@ describe("reserved IPs", () => {
       INSTANCE,
     );
     s.done();
+  });
+
+  // Recorded live (Task 19): 27 s after the IP's last server was deleted,
+  // Vultr still held it as attached: "Floating IPv4 address is already
+  // attached to another server" (400). That is release lag: busy, so an
+  // attach is retried until the old server lets go.
+  test("an IP still attached to a deleted server is busy", async () => {
+    const adapter = createVultrAdapter({ pollIntervalMs: 0 });
+    const s = stub([
+      { method: "GET", path: `/instances/${INSTANCE}`, fixture: "getInstance" },
+      {
+        method: "POST",
+        path: "/reserved-ips/ip-1/attach",
+        status: 400,
+        fixture: "createInstance.reservedIpAttached",
+        body: { instance_id: INSTANCE },
+      },
+    ]);
+    const e = await caught(
+      group(group(adapter.reservedIps).attach)(context(s), "ip-1", INSTANCE),
+    );
+    s.done();
+    if (!isProviderCallError(e)) throw e;
+    expect(e.status).toBe(400);
+    expect(vultrAdapter.classify(e)).toBe("busy");
   });
 
   test("attach gives up when the instance stays pending, without attaching, busy so the step is retried", async () => {

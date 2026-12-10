@@ -22,7 +22,18 @@ const CODES: Readonly<Record<string, ErrorClass>> = {};
  *   `401 "Unauthorized IP address"`, whose message is kept as sent so the
  *   README's allowlist note can be matched.
  */
+/**
+ * Recorded live (Task 19, `createInstance.reservedIpAttached.json`): a
+ * reserved IP whose server was deleted moments before is still held as
+ * attached ("Floating IPv4 address is already attached to another
+ * server", 400, 27 s after the delete). Release lag: `busy`, so an attach
+ * is retried until the old server lets go.
+ */
+const IP_STILL_ATTACHED =
+  /floating ipv4 address is already attached to another server/i;
+
 export function classify(e: ProviderHttpError): ErrorClass {
+  if (e.status === 400 && IP_STILL_ATTACHED.test(e.message)) return "busy";
   return classifyByCode(CODES, e, (err) =>
     err.status >= 500 && err.status <= 599 && /locked/i.test(err.message)
       ? "busy"
