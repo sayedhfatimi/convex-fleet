@@ -9,6 +9,7 @@ import type {
   ServerState,
 } from "../types.js";
 import {
+  assertLabel,
   type CallOptions,
   call,
   carrierTags,
@@ -130,6 +131,9 @@ async function create(
       ? -1
       : numericId(i.firewallIds[0], "firewall");
   const label = nameWithCarrier(i.name, i.fleetId, i.token);
+  // `nameWithCarrier` takes names Linode refuses (an inner `--`, a leading
+  // digit): refused here rather than after the row exists.
+  assertLabel(label, "a server name", 64);
   const tags = carrierTags(i.fleetId, i.token);
   const rootPass =
     i.sshKeys.inline.length === 0 ? randomRootPassword() : undefined;
@@ -140,8 +144,18 @@ async function create(
     image: i.image,
     label,
     tags,
-    // Always sent: with Linode interfaces a create without a firewall fails
-    // unless `-1` (none) is given.
+    // Pinned with `firewall_id`: the reference says the top-level
+    // `firewall_id` applies to legacy-config interfaces only, and an omitted
+    // `interface_generation` follows the account's default. On a
+    // Linode-interfaces default the declared firewall could otherwise be
+    // ignored (the server would boot without it) or the create refused. The
+    // audit's premise ("creates fail without firewall_id under Linode
+    // interfaces") does not match the current reference. Task 19 proves this
+    // live on an account whose default is Linode interfaces (an account set
+    // to `linode_only` refuses `legacy_config` outright: a visible 400,
+    // never a silently missing firewall).
+    interface_generation: "legacy_config",
+    // `-1` attaches none, explicitly.
     firewall_id: firewallId,
   };
   if (i.sshKeys.inline.length > 0) body.authorized_keys = i.sshKeys.inline;

@@ -194,3 +194,36 @@ export function numericId(id: string, what: string): number {
   }
   return Number(id);
 }
+
+/**
+ * Why Linode would refuse a label (instances and firewalls share the
+ * rule), or `undefined`. The spec's pattern is
+ * `^[a-zA-Z]((?!--|__|\.\.)[a-zA-Z0-9-_.])+$`, and its prose adds that a
+ * label ends with a letter or digit.
+ */
+function labelRule(label: string, max: number): string | undefined {
+  if (label.length < 3 || label.length > max) {
+    return `must make a label of 3 to ${max} characters`;
+  }
+  if (!/^[a-zA-Z]/.test(label)) return "must start with a letter";
+  if (!/^[a-zA-Z0-9._-]+$/.test(label)) {
+    return "may hold only letters, digits, hyphens, underscores and periods";
+  }
+  if (/--|__|\.\./.test(label)) {
+    return "may not hold two hyphens, underscores or periods in a row";
+  }
+  if (!/[a-zA-Z0-9]$/.test(label)) return "must end with a letter or digit";
+  return undefined;
+}
+
+/**
+ * Throws `VALIDATION` before any request when Linode would refuse `label`.
+ * The message names `what` and the rule only: never the label, which
+ * carries the row's token.
+ */
+export function assertLabel(label: string, what: string, max: number): void {
+  const rule = labelRule(label, max);
+  if (rule !== undefined) {
+    throw new FleetError("VALIDATION", `${what} here ${rule}`);
+  }
+}

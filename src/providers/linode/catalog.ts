@@ -54,6 +54,23 @@ async function regions(ctx: AdapterContext): Promise<Region[]> {
   return (await listAll<Region>(ctx, "/regions")).filter(offersLinodes);
 }
 
+/**
+ * Classes sold only in some regions, and the region capability that
+ * offers each (`get-linode-types`, `class`). Every other class is offered
+ * wherever Linodes are.
+ */
+const CLASS_CAPABILITY: Readonly<Record<string, string>> = {
+  premium: "Premium Plans",
+  gpu: "GPU Linodes",
+  accelerated: "Accelerated",
+};
+
+function offers(r: Region, t: LinodeType): boolean {
+  const cls = t.class;
+  if (cls === undefined || !Object.hasOwn(CLASS_CAPABILITY, cls)) return true;
+  return (r.capabilities ?? []).includes(CLASS_CAPABILITY[cls] as string);
+}
+
 const matchesType = (type: string, patterns: string[]) =>
   patterns.some((p) =>
     p.endsWith("*") ? type.startsWith(p.slice(0, -1)) : type === p,
@@ -75,40 +92,47 @@ async function types(
   for (const a of await listAll<Availability>(ctx, "/regions/availability")) {
     stock.set(`${a.region}\u0000${a.plan}`, a.available);
   }
-  return all
-    .filter(
-      (t) => filter.types === undefined || matchesType(t.id, filter.types),
-    )
-    .map((t) => {
-      const locations = where.map((r) => {
-        // A region price overrides the default where Linode lists one.
-        const price = t.region_prices?.find((p) => p.id === r.id) ?? t.price;
-        const hourly = money(price?.hourly);
-        // `monthly` is null for an hourly-only type.
-        const monthly = money(price?.monthly);
+  return (
+    all
+      .filter(
+        (t) => filter.types === undefined || matchesType(t.id, filter.types),
+      )
+      .map((t) => {
+        const locations = where
+          .filter((r) => offers(r, t))
+          .map((r) => {
+            // A region price overrides the default where Linode lists one.
+            const price =
+              t.region_prices?.find((p) => p.id === r.id) ?? t.price;
+            const hourly = money(price?.hourly);
+            // `monthly` is null for an hourly-only type.
+            const monthly = money(price?.monthly);
+            return {
+              code: r.id,
+              // Not listed: unknown, never "available".
+              available: stock.get(`${r.id}\u0000${t.id}`) ?? null,
+              ...(hourly === undefined ? {} : { hourly }),
+              ...(monthly === undefined ? {} : { monthly }),
+            };
+          });
         return {
-          code: r.id,
-          // Not listed: unknown, never "available".
-          available: stock.get(`${r.id}\u0000${t.id}`) ?? null,
-          ...(hourly === undefined ? {} : { hourly }),
-          ...(monthly === undefined ? {} : { monthly }),
+          type: t.id,
+          cpus: t.vcpus,
+          memoryMb: t.memory,
+          ...(typeof t.disk === "number"
+            ? { diskGb: Math.round(t.disk / 1024) }
+            : {}),
+          // Linode sells no Arm plans.
+          arch: "x86" as const,
+          ...(t.class ? { family: t.class } : {}),
+          locations,
+          currency: "USD",
+          pricesComplete: locations.every((l) => l.hourly !== undefined),
         };
-      });
-      return {
-        type: t.id,
-        cpus: t.vcpus,
-        memoryMb: t.memory,
-        ...(typeof t.disk === "number"
-          ? { diskGb: Math.round(t.disk / 1024) }
-          : {}),
-        // Linode sells no Arm plans.
-        arch: "x86" as const,
-        ...(t.class ? { family: t.class } : {}),
-        locations,
-        currency: "USD",
-        pricesComplete: locations.every((l) => l.hourly !== undefined),
-      };
-    });
+      })
+      // A type offered in none of the (filtered) regions is not listed.
+      .filter((t) => t.locations.length > 0)
+  );
 }
 
 export function catalog(): FleetAdapter["catalog"] {

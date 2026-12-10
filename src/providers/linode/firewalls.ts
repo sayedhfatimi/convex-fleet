@@ -5,6 +5,7 @@ import type {
   ProviderFirewall,
 } from "../types.js";
 import {
+  assertLabel,
   call,
   carrierTags,
   getOrNull,
@@ -99,9 +100,11 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
   return {
     async create(ctx, i) {
       const tags = carrierTags(i.fleetId, i.token);
+      const label = firewallLabel(i.name, i.token);
+      assertLabel(label, "a firewall name", 32);
       const f = await call<Firewall>(ctx, "POST", PATH, {
         body: {
-          label: firewallLabel(i.name, i.token),
+          label,
           tags,
           rules: rulesBody(i),
         },

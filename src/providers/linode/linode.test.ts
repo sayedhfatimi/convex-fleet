@@ -328,6 +328,7 @@ describe("servers", () => {
           image: "linode/debian13",
           label: "web-cf-dev-abcdefgh234567qz",
           tags: OURS,
+          interface_generation: "legacy_config",
           firewall_id: -1,
           authorized_keys: ["ssh-ed25519 AAAAexample user@example.com"],
         },
@@ -366,6 +367,9 @@ describe("servers", () => {
       }),
     );
     const body = bodyAt(s.calls, 0) as Record<string, unknown>;
+    // Pinned together: the top-level firewall is authoritative only on
+    // legacy-config interfaces, whatever the account's default.
+    expect(body.interface_generation).toBe("legacy_config");
     expect(body.firewall_id).toBe(123);
     expect(body.ipv4).toEqual(["192.0.2.141"]);
     expect(body.metadata).toEqual({
@@ -447,6 +451,24 @@ describe("servers", () => {
     expect(body.metadata.user_data.length).toBeLessThanOrEqual(65_535);
     s.done();
   });
+
+  test.each([
+    ["web--api", "two hyphens"],
+    ["1web", "start with a letter"],
+  ])(
+    "a server name Linode's label rules refuse (%s) is VALIDATION before any request",
+    async (name, rule) => {
+      const s = stub([]);
+      const e = await rejection(
+        linodeAdapter.servers.create(s.ctx, serverInput({ name })),
+      );
+      expect(e).toBeInstanceOf(FleetError);
+      expect((e as FleetError).data.code).toBe("VALIDATION");
+      expect((e as FleetError).data.message).toContain(rule);
+      expect((e as FleetError).data.message).not.toContain(ROW);
+      expect(s.calls).toEqual([]);
+    },
+  );
 
   test("create refuses what Linode cannot take, before any request", async () => {
     const s = stub([]);
@@ -806,6 +828,31 @@ describe("firewalls", () => {
     s.done();
   });
 
+  test.each([
+    ["web--edge", "two hyphens"],
+    ["9fw", "start with a letter"],
+    ["---", "start with a letter"],
+    ["web_edge!", "only letters"],
+  ])(
+    "a firewall name Linode's label rules refuse (%s) is VALIDATION before any request",
+    async (name, rule) => {
+      const s = stub([]);
+      const e = await rejection(
+        linodeAdapter.firewalls?.create(s.ctx, {
+          name,
+          inbound,
+          fleetId: FLEET,
+          token: ROW,
+        }) ?? Promise.resolve(),
+      );
+      expect(e).toBeInstanceOf(FleetError);
+      expect((e as FleetError).data.code).toBe("VALIDATION");
+      expect((e as FleetError).data.message).toContain(rule);
+      expect((e as FleetError).data.message).not.toContain(ROW);
+      expect(s.calls).toEqual([]);
+    },
+  );
+
   test("update replaces the rules; declared outbound rules drop the rest", async () => {
     const s = stub([{ json: putFirewallRules }]);
     await linodeAdapter.firewalls?.update(s.ctx, "123", {
@@ -1130,6 +1177,33 @@ describe("catalog", () => {
       "/regions",
       "/regions/availability",
     ]);
+    s.done();
+  });
+
+  test("a limited-region class is listed only where the region has its capability", async () => {
+    // The fixture's type, re-classed: `gpu` needs `GPU Linodes` (us-east and
+    // us-southeast have it, us-west not), `premium` needs `Premium Plans`
+    // (no region of the fixture has it, so the type is not listed).
+    const base = getLinodeTypes.data[0];
+    const typesReply = {
+      ...getLinodeTypes,
+      data: [
+        { ...base, id: "g1-gpu-rtx6000-1", class: "gpu" },
+        { ...base, id: "g7-premium-2", class: "premium" },
+      ],
+      results: 2,
+    };
+    const s = stub([
+      { json: typesReply },
+      { json: getRegions },
+      { json: getRegionsAvailability },
+    ]);
+    const types = await linodeAdapter.catalog.types(s.ctx, {});
+    expect(types.map((t) => [t.type, t.locations.map((l) => l.code)])).toEqual([
+      ["g1-gpu-rtx6000-1", ["us-east", "us-southeast"]],
+    ]);
+    // No request per type: still the same three listings.
+    expect(s.calls).toHaveLength(3);
     s.done();
   });
 
