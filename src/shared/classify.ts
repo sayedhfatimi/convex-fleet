@@ -49,13 +49,14 @@ export class ProviderCallError extends Error implements ProviderHttpError {
 }
 
 /** Whether `e` is a thrown provider error (and so has a class). */
-export function isProviderHttpError(e: unknown): e is ProviderCallError {
+export function isProviderCallError(e: unknown): e is ProviderCallError {
   return e instanceof ProviderCallError;
 }
 
 /**
  * The class by HTTP status alone. Adapters match their provider's codes
- * first and fall back to this.
+ * first (`classifyByCode`) and fall back to this. 408 (request timeout) and
+ * 425 (too early) are transient, not validation.
  */
 export function defaultClassify(e: ProviderHttpError): ErrorClass {
   const s = e.status;
@@ -63,9 +64,27 @@ export function defaultClassify(e: ProviderHttpError): ErrorClass {
   if (s === 404) return "notFound";
   if (s === 409 || s === 423) return "busy";
   if (s === 429) return "rateLimited";
-  if (s === 0 || (s >= 500 && s <= 599)) return "transient";
+  if (s === 0 || s === 408 || s === 425 || (s >= 500 && s <= 599)) {
+    return "transient";
+  }
   if (s >= 400 && s <= 499) return "validation";
   return "unknown";
+}
+
+/**
+ * An adapter's classifier: the provider's own code first (`codes` is a
+ * plain object of code to class; only its own keys count, so a code such as
+ * `"constructor"` never matches), then `fallback` (by status).
+ */
+export function classifyByCode(
+  codes: Readonly<Record<string, ErrorClass>>,
+  e: ProviderHttpError,
+  fallback: (e: ProviderHttpError) => ErrorClass = defaultClassify,
+): ErrorClass {
+  if (e.code !== undefined && Object.hasOwn(codes, e.code)) {
+    return codes[e.code] as ErrorClass;
+  }
+  return fallback(e);
 }
 
 // ---------------------------------------------------------------------------

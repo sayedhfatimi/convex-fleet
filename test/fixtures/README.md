@@ -42,6 +42,13 @@ Before a reply is committed, replace in it:
   neutral names;
 - request ids, with a fixed value ending `-example`.
 
+**The documented-example exception:** a reply copied from the provider's
+own documented example keeps the example values the provider published
+(its account ids, IPs, request ids and resource ids), even where they fall
+outside the ranges above: they are public, invented by the provider, and
+not anyone's live resource. Only values added to such a reply follow the
+rules above.
+
 Keep everything else byte for byte: element order, whitespace (or its
 absence), nesting and unknown fields are what the parsers must cope with.
 Fleet carriers (`convex-fleet/fleet`, `convex-fleet/token`, `cf-<fleet>-<token>`)

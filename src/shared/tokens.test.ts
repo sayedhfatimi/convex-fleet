@@ -10,6 +10,7 @@ import {
   nameWithCarrier,
   newRowToken,
   parseCarrier,
+  stripCarrier,
   TAG_FLEET_PREFIX,
   TAG_TOKEN_PREFIX,
   tokenTag,
@@ -194,5 +195,14 @@ describe("labels and tags", () => {
         tokenTag("zzzzzzzzzzzzzzzz"),
       ]),
     ).toBeNull();
+  });
+});
+
+describe("stripCarrier", () => {
+  test("removes the carrier at the end of a name, and nothing else", () => {
+    expect(stripCarrier(nameWithCarrier("web-1", "dev", t))).toBe("web-1");
+    expect(stripCarrier(carrierToken("dev", t))).toBe("");
+    expect(stripCarrier("web-1")).toBe("web-1");
+    expect(stripCarrier(`web-cf-dev-${t}-x`)).toBe(`web-cf-dev-${t}-x`);
   });
 });

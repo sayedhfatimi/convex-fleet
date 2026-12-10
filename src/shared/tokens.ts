@@ -91,6 +91,15 @@ export function parseCarrier(text: string): Carrier | null {
   return { fleetId: match[1] as string, token: match[2] as string };
 }
 
+/**
+ * `text` without the carrier at its end (and the hyphen before it), or
+ * unchanged when it ends in none: a name's app part, before a new carrier
+ * is put on it.
+ */
+export function stripCarrier(text: string): string {
+  return text.replace(CARRIER, "");
+}
+
 /** `convex-fleet-fleet:<fleetId>` */
 export function fleetTag(fleetId: string): string {
   return `${TAG_FLEET_PREFIX}${fleetId}`;

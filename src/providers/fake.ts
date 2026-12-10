@@ -1,6 +1,6 @@
 import { encodeBootScript } from "../shared/bootScript.js";
 import {
-  defaultClassify,
+  classifyByCode,
   type ErrorClass,
   ProviderCallError,
   type ProviderHttpError,
@@ -15,6 +15,7 @@ import {
   LABEL_TOKEN,
   nameWithCarrier,
   parseCarrier,
+  stripCarrier,
   TAG_FLEET_PREFIX,
   TAG_TOKEN_PREFIX,
   tokenTag,
@@ -369,12 +370,13 @@ export type FakeAdapter = FleetAdapter & {
 /** One independent fake per call: no state is shared between fakes. */
 export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
   const o = opts.capabilities ?? {};
-  const caps: Capabilities = {
+  // Cloned: a test that changes one fake's capabilities changes no other.
+  const caps: Capabilities = structuredClone({
     ...FAKE_CAPABILITIES,
     ...o,
     carriers: { ...FAKE_CAPABILITIES.carriers, ...o.carriers },
     failover: { ...FAKE_CAPABILITIES.failover, ...o.failover },
-  };
+  });
   const pageSize = opts.pageSize ?? 50;
   const locations = structuredClone(opts.catalog?.locations ?? FAKE_LOCATIONS);
   const types = structuredClone(
@@ -457,11 +459,7 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
         ];
         return;
       case "name": {
-        const base = (r.name ?? "").replace(
-          /-?cf-[a-z0-9]{1,16}-[a-z0-9]{16}$/,
-          "",
-        );
-        r.name = nameWithCarrier(base, fleetId, token);
+        r.name = nameWithCarrier(stripCarrier(r.name ?? ""), fleetId, token);
         return;
       }
       case "description":
@@ -999,9 +997,7 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
   const fake: FakeAdapter = {
     provider: opts.provider ?? vProviderName.members[0].value,
     capabilities: caps,
-    classify: (e) =>
-      (e.code === undefined ? undefined : CODE_CLASS[e.code]) ??
-      defaultClassify(e),
+    classify: (e) => classifyByCode(CODE_CLASS, e),
     servers,
     ...(reservedIps ? { reservedIps } : {}),
     ...(firewalls ? { firewalls } : {}),

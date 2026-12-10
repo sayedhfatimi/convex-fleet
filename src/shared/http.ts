@@ -20,8 +20,10 @@ export type ProviderFetchOptions = {
    */
   secrets?: string[];
   /**
-   * Refines what the common shapes read from an error body. Fields it
-   * returns win; its output is scrubbed too.
+   * Refines what the common shapes read from an error body. Only the fields
+   * it returns as non-empty strings win; its output is scrubbed too. If it
+   * throws (say, `JSON.parse` on an HTML error page), the common shapes
+   * stand.
    */
   parseError?: (
     body: string,
@@ -73,10 +75,20 @@ export async function providerFetch(
   } catch {
     // The body is best effort; the status still classifies.
   }
-  const parsed = {
-    ...parseErrorBody(body),
-    ...opts.parseError?.(body, res.status),
-  };
+  const parsed = parseErrorBody(body);
+  let refined: { code?: string; message?: string } | undefined;
+  try {
+    refined = opts.parseError?.(body, res.status);
+  } catch {
+    // A hook that cannot read the body (an HTML error page, say) keeps the
+    // common shapes: the status still classifies, the message is scrubbed.
+  }
+  if (typeof refined?.code === "string" && refined.code !== "") {
+    parsed.code = refined.code;
+  }
+  if (typeof refined?.message === "string" && refined.message !== "") {
+    parsed.message = refined.message;
+  }
   const text = parsed.message || body.trim() || `HTTP ${res.status}`;
   const out: ProviderHttpError = { status: res.status, message: clean(text) };
   if (parsed.code) out.code = clean(parsed.code);
@@ -87,8 +99,8 @@ export async function providerFetch(
 
 /**
  * The code and message in common error body shapes: JSON `error.code` and
- * `error.message`, a bare `error` string, a top-level `message`, or the first
- * of an `errors` array; XML `<Code>` and `<Message>`.
+ * `error.message`, a bare `error` string, a top-level `code` (else `id`) and
+ * `message`, or the first of an `errors` array; XML `<Code>` and `<Message>`.
  */
 function parseErrorBody(body: string): { code?: string; message?: string } {
   const trimmed = body.trim();
@@ -118,7 +130,7 @@ function parseErrorBody(body: string): { code?: string; message?: string } {
       : typeof first === "object" && first !== null
         ? (first as Record<string, unknown>)
         : {};
-  const code = str(nested.code);
+  const code = str(nested.code) ?? str(o.code) ?? str(o.id);
   const message =
     str(nested.message) ?? str(nested.reason) ?? str(error) ?? str(o.message);
   return {

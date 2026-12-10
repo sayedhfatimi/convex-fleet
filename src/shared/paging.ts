@@ -1,4 +1,4 @@
-/** One page of a listing; `cursor` is absent on the last page. */
+/** One page of a listing; `cursor` is absent (or `""`) on the last page. */
 export type PageOf<T> = { items: T[]; cursor?: string };
 
 export type BoundedPagesOptions = {
@@ -16,7 +16,7 @@ export type BoundedPagesOptions = {
 
 /**
  * Reads `fetchPage` from the first page (`cursor` undefined) until a page
- * has no cursor, `cap` pages were read, or a cursor repeats. `complete` is
+ * has no cursor (or an empty one), `cap` pages were read, or a cursor repeats. `complete` is
  * false when it stopped with pages left.
  */
 export async function boundedPages<T>(
@@ -32,7 +32,8 @@ export async function boundedPages<T>(
   for (let pages = 0; pages < opts.cap; pages++) {
     const page = await fetchPage(cursor);
     items.push(...page.items);
-    if (page.cursor === undefined) {
+    // An empty cursor is the end too (some providers send "" on the last page).
+    if (page.cursor === undefined || page.cursor === "") {
       if (opts.pageSize !== undefined && page.items.length >= opts.pageSize) {
         opts.onWarn(
           `the last page was a full page (${page.items.length}) with no cursor; stopping after ${items.length} items, the list may be incomplete`,

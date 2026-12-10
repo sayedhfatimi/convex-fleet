@@ -71,11 +71,19 @@ describe("nested item sets", () => {
     ).toEqual(["SecurityGroup2"]);
   });
 
-  test("the shallowest set wins over a deeper one of the same name", () => {
+  test("an element's own set is read, not a deeper one", () => {
     // Reservation 1's own <groupSet/> is empty and comes after its
     // instances, whose groupSets are deeper.
     const [first] = xmlItems(doc, "reservationSet");
     expect(xmlItems(first ?? "", "groupSet")).toEqual([]);
+  });
+
+  test("an absent own set is empty, even when a nested child has one", () => {
+    const parent =
+      "<id>p</id><children><item><id>c</id><tagSet><item><key>k</key></item></tagSet></item></children>";
+    expect(xmlItems(parent, "tagSet")).toEqual([]);
+    const [child] = xmlItems(parent, "children");
+    expect(xmlItems(child ?? "", "tagSet")).toHaveLength(1);
   });
 
   test("an item nested in an item is one item of its own set", () => {

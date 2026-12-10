@@ -128,21 +128,14 @@ export function xmlChildText(xml: string, tag: string): string | undefined {
 }
 
 /**
- * The inner XML of each direct `<item>` of the shallowest `<setTag>` in
- * `xml`, in order; `[]` when the set is absent or empty. An `<item>` nested
- * in an `<item>` stays inside its own. The shallowest set wins, so an
- * element's own set is read and not one of the same name deeper inside it,
- * wherever each sits in the text.
+ * The inner XML of each direct `<item>` of `xml`'s direct child `<setTag>`
+ * (`xmlChild`), in order; `[]` when that set is absent or empty, never a set
+ * of the same name deeper down. An `<item>` nested in an `<item>` stays
+ * inside its own.
  */
 export function xmlItems(xml: string, setTag: string): string[] {
-  let set: Element | undefined;
-  for (const e of elements(xml, Number.POSITIVE_INFINITY)) {
-    if (e.name === setTag && (set === undefined || e.depth < set.depth)) {
-      set = e;
-    }
-  }
-  if (set === undefined) return [];
-  const inner = xml.slice(set.start, set.end);
+  const inner = xmlChild(xml, setTag);
+  if (inner === undefined) return [];
   return elements(inner, 0)
     .filter((e) => e.name === "item")
     .map((e) => inner.slice(e.start, e.end));

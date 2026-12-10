@@ -1,6 +1,6 @@
 import { describe, expect, test } from "vitest";
 import {
-  isProviderHttpError,
+  isProviderCallError,
   type ProviderCallError,
 } from "../shared/classify.js";
 import { boundedPages } from "../shared/paging.js";
@@ -12,7 +12,12 @@ import {
   tokenTag,
 } from "../shared/tokens.js";
 import { FleetError, type ResourceKind } from "../shared/types.js";
-import { createFakeAdapter, FAKE_ERRORS, type FakeAdapter } from "./fake.js";
+import {
+  createFakeAdapter,
+  FAKE_CAPABILITIES,
+  FAKE_ERRORS,
+  type FakeAdapter,
+} from "./fake.js";
 import type { AdapterContext, CreateServerInput } from "./types.js";
 
 const ctx: AdapterContext = {
@@ -43,7 +48,7 @@ async function providerError(p: Promise<unknown>): Promise<ProviderCallError> {
   try {
     await p;
   } catch (e) {
-    if (isProviderHttpError(e)) return e;
+    if (isProviderCallError(e)) return e;
     throw e;
   }
   throw new Error("did not throw");
@@ -263,6 +268,15 @@ describe("scripting", () => {
     expect(fake.classify(FAKE_ERRORS.transient)).toBe("transient");
     expect(fake.classify(FAKE_ERRORS.lost)).toBe("transient");
     expect(fake.classify(FAKE_ERRORS.credentials)).toBe("credentials");
+  });
+
+  test("a prototype key as a code does not misclassify", () => {
+    const fake = createFakeAdapter();
+    for (const code of ["constructor", "toString", "__proto__"]) {
+      expect(fake.classify({ status: 500, code, message: "" }), code).toBe(
+        "transient",
+      );
+    }
   });
 
   test("setStock: false refuses a create on capacity, null is unknown", async () => {
@@ -571,6 +585,23 @@ describe("capabilities", () => {
     ]) {
       expect(group).toBeDefined();
     }
+  });
+
+  test("each fake has its own capabilities", () => {
+    const a = createFakeAdapter();
+    const b = createFakeAdapter();
+    const ips = a.capabilities.reservedIps;
+    if (ips === false) throw new Error("declared by default");
+    ips.attach = "atCreate";
+    a.capabilities.bootScript.maxBytes = 1;
+    a.capabilities.carriers.server = "none";
+    expect(b.capabilities.reservedIps).toEqual({
+      attach: "afterReady",
+      pinsLocation: true,
+    });
+    expect(b.capabilities.bootScript.maxBytes).toBe(32_768);
+    expect(b.capabilities.carriers.server).toBe("labels");
+    expect(createFakeAdapter().capabilities).toEqual(FAKE_CAPABILITIES);
   });
 
   test("an undeclared kind has no group", () => {

@@ -1,9 +1,10 @@
 import { describe, expect, test } from "vitest";
 import {
   backoffMs,
+  classifyByCode,
   defaultClassify,
   type ErrorClass,
-  isProviderHttpError,
+  isProviderCallError,
   ProviderCallError,
   RETRY_BEHAVIOR,
   retryPolicy,
@@ -24,11 +25,46 @@ describe("defaultClassify", () => {
     [500, "transient"],
     [503, "transient"],
     [0, "transient"],
+    [408, "transient"],
+    [425, "transient"],
     [400, "validation"],
     [422, "validation"],
     [302, "unknown"],
   ] as const)("%i is %s", (status, cls) => {
     expect(defaultClassify({ status, message: "m" })).toBe(cls);
+  });
+});
+
+describe("classifyByCode", () => {
+  const codes = { out_of_stock: "capacity", locked: "busy" } as const;
+  test("a known code wins over the status", () => {
+    expect(
+      classifyByCode(codes, { status: 503, code: "out_of_stock", message: "" }),
+    ).toBe("capacity");
+  });
+  test("an unknown or absent code falls back", () => {
+    expect(classifyByCode(codes, { status: 503, code: "x", message: "" })).toBe(
+      "transient",
+    );
+    expect(classifyByCode(codes, { status: 404, message: "" })).toBe(
+      "notFound",
+    );
+    expect(
+      classifyByCode(codes, { status: 404, message: "" }, () => "unknown"),
+    ).toBe("unknown");
+  });
+  test("prototype keys are not codes", () => {
+    for (const code of [
+      "constructor",
+      "toString",
+      "__proto__",
+      "hasOwnProperty",
+    ]) {
+      expect(
+        classifyByCode(codes, { status: 500, code, message: "" }),
+        code,
+      ).toBe("transient");
+    }
   });
 });
 
@@ -134,9 +170,9 @@ describe("ProviderCallError", () => {
     expect(err).toBeInstanceOf(Error);
     expect(err.message).toBe("down");
     expect([err.status, err.code, err.retryAfter]).toEqual([503, "c", 1]);
-    expect(isProviderHttpError(err)).toBe(true);
-    expect(isProviderHttpError(new Error("x"))).toBe(false);
-    expect(isProviderHttpError({ status: 500, message: "x" })).toBe(false);
+    expect(isProviderCallError(err)).toBe(true);
+    expect(isProviderCallError(new Error("x"))).toBe(false);
+    expect(isProviderCallError({ status: 500, message: "x" })).toBe(false);
   });
   test("absent fields stay absent", () => {
     const err = e(500);

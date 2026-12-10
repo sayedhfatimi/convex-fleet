@@ -66,6 +66,19 @@ describe("boundedPages", () => {
     expect(onWarn.mock.calls[0]?.[0]).toMatch(/repeated/);
   });
 
+  test("an empty-string cursor is the end", async () => {
+    const onWarn = vi.fn();
+    const fetchPage = vi.fn(async (cursor?: string) =>
+      cursor === undefined
+        ? { items: [1, 2], cursor: "next" }
+        : { items: [3], cursor: "" },
+    );
+    const out = await boundedPages(fetchPage, { cap: 10, onWarn });
+    expect(out).toEqual({ items: [1, 2, 3], complete: true });
+    expect(fetchPage).toHaveBeenCalledTimes(2);
+    expect(onWarn).not.toHaveBeenCalled();
+  });
+
   test("the cap must be a positive integer", async () => {
     await expect(
       boundedPages(pager(1), { cap: 0, onWarn: () => {} }),

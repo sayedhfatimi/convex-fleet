@@ -1,4 +1,4 @@
-import { isProviderHttpError } from "../shared/classify.js";
+import { isProviderCallError } from "../shared/classify.js";
 import { assertFleetId } from "../shared/tokens.js";
 import { FleetError, type ResourceKind } from "../shared/types.js";
 import type { AdapterContext, Carrier, FleetAdapter } from "./types.js";
@@ -81,7 +81,7 @@ export async function deleteOwned(
   try {
     await ops.delete(ctx, a.id, a.location);
   } catch (e) {
-    if (isProviderHttpError(e) && adapter.classify(e) === "notFound") {
+    if (isProviderCallError(e) && adapter.classify(e) === "notFound") {
       return "missing";
     }
     throw e;

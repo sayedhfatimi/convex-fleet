@@ -1,8 +1,8 @@
 import { describe, expect, test, vi } from "vitest";
 import {
   defaultClassify,
-  isProviderHttpError,
-  type ProviderCallError,
+  isProviderCallError,
+  ProviderCallError,
 } from "./classify.js";
 import { credentialSecrets, providerFetch } from "./http.js";
 
@@ -27,7 +27,7 @@ async function thrown(p: Promise<unknown>): Promise<ProviderCallError> {
   try {
     await p;
   } catch (e) {
-    if (isProviderHttpError(e)) return e;
+    if (isProviderCallError(e)) return e;
     throw e;
   }
   throw new Error("did not throw");
@@ -207,6 +207,52 @@ describe("providerFetch", () => {
     expect(e.status).toBe(0);
     expect(defaultClassify(e)).toBe("transient");
     expect(e.message).toBe("connect failed for [redacted]");
+  });
+});
+
+describe("providerFetch hardening", () => {
+  test("a parseError hook that throws keeps the common shapes: an HTML 502 stays transient", async () => {
+    const { ctx } = ctxFor(
+      new Response(`<html><body>502 Bad Gateway ${TOKEN}</body></html>`, {
+        status: 502,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    const e = await thrown(
+      providerFetch(ctx, req(), {
+        parseError: (body) => JSON.parse(body),
+      }),
+    );
+    expect(e).toBeInstanceOf(ProviderCallError);
+    expect(e.status).toBe(502);
+    expect(defaultClassify(e)).toBe("transient");
+    expect(e.message).not.toContain(TOKEN);
+    expect(e.message).toContain("[redacted]");
+  });
+
+  test("only the fields parseError defines override the common shapes", async () => {
+    const { ctx } = ctxFor(
+      new Response('{"error":{"code":"c1","message":"kept"}}', { status: 400 }),
+    );
+    const e = await thrown(
+      providerFetch(ctx, req(), {
+        parseError: () => ({ code: "refined", message: undefined }),
+      }),
+    );
+    expect([e.code, e.message]).toEqual(["refined", "kept"]);
+  });
+
+  test("a top-level code or id is the code", async () => {
+    const a = ctxFor(
+      new Response('{"id":"not_found","message":"gone"}', { status: 404 }),
+    );
+    expect((await thrown(providerFetch(a.ctx, req()))).code).toBe("not_found");
+    const b = ctxFor(
+      new Response('{"code":"top","id":"ignored","message":"m"}', {
+        status: 400,
+      }),
+    );
+    expect((await thrown(providerFetch(b.ctx, req()))).code).toBe("top");
   });
 });
 
