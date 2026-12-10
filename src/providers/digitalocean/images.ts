@@ -24,6 +24,7 @@ import {
   seg,
   timeOf,
 } from "./http.js";
+import { dropEmptyTags } from "./tags.js";
 
 /**
  * Droplet snapshots, carrying the carrier in their name. A snapshot is
@@ -191,13 +192,19 @@ export const images: NonNullable<FleetAdapter["images"]> = {
    * nothing of this row's to delete. Never a region-only delete: the
    * snapshot's original region refuses one with a 422.
    */
+  /** Deletes the image, then its token tag once nothing carries it. */
   async delete(ctx: AdapterContext, id: string, location?: string) {
     const n = numericId(id, "image");
-    if (location !== undefined) {
-      const got = await orNull(getRaw(ctx, String(n)));
-      if (got !== null && !heldIn(got.image, location)) return;
+    const got = await orNull(getRaw(ctx, String(n)));
+    if (
+      location !== undefined &&
+      got !== null &&
+      !heldIn(got.image, location)
+    ) {
+      return;
     }
     await api(ctx, "DELETE", `/images/${n}`);
+    await dropEmptyTags(ctx, got?.image.tags ?? []);
   },
 
   /**

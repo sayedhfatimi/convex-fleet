@@ -29,6 +29,7 @@ import {
   tagResources,
   timeOf,
 } from "./http.js";
+import { dropEmptyTags } from "./tags.js";
 
 /** Pages `findByToken` reads; the token-tag filter leaves one droplet. */
 const FIND_CAP = 3;
@@ -203,8 +204,14 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
       return hit ?? null;
     },
 
+    /** Deletes the droplet, then its token tag once no resource carries it. */
     async delete(ctx: AdapterContext, id: string) {
-      await api(ctx, "DELETE", `/droplets/${numericId(id, "droplet")}`);
+      const n = numericId(id, "droplet");
+      const got = await orNull(
+        api<{ droplet: RawDroplet }>(ctx, "GET", `/droplets/${n}`),
+      );
+      await api(ctx, "DELETE", `/droplets/${n}`);
+      await dropEmptyTags(ctx, got?.droplet.tags ?? []);
     },
 
     /** `off` is `power_off` (a hard stop that guarantees off; `shutdown` may not). */

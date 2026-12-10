@@ -19,6 +19,7 @@ import {
   tagResources,
   timeOf,
 } from "./http.js";
+import { dropEmptyTags } from "./tags.js";
 
 /**
  * A firewall can't be named in a droplet create; it applies to droplets
@@ -191,7 +192,10 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
     return hit === undefined ? null : toFirewall(hit);
   },
 
+  /** Deletes the firewall, then its selector tag once no droplet carries it. */
   async delete(ctx: AdapterContext, id: string) {
+    const got = await orNull(getRawFirewall(ctx, id));
     await api(ctx, "DELETE", `/firewalls/${seg(id)}`);
+    await dropEmptyTags(ctx, got?.firewall.tags ?? []);
   },
 };

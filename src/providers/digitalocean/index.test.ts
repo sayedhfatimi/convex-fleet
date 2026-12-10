@@ -47,6 +47,7 @@ import { deleteOwned } from "../guard.js";
 import type { AdapterContext } from "../types.js";
 import { digitaloceanAdapter as adapter } from "./index.js";
 import { ATTACH_POLL } from "./ips.js";
+import { TAG_POLL } from "./tags.js";
 
 const fixtures = import.meta.glob<unknown>(
   "../../../test/fixtures/digitalocean/*.json",
@@ -290,6 +291,7 @@ describe("classify", () => {
     ["error.unprocessableEntity", 422, "validation"],
   ])("the documented %s reply classifies as %s", async (name, status, cls) => {
     const s = stub([
+      { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
       {
         method: "DELETE",
         path: "/droplets/3164444",
@@ -582,16 +584,91 @@ describe("servers", () => {
     s.done();
   });
 
-  test("delete sends DELETE /droplets/:id", async () => {
-    const s = stub([{ method: "DELETE", path: "/droplets/3164444" }]);
+  const tagCount = (count: number) => ({
+    method: "GET",
+    path: "/tags/convex-fleet-token:srvtokenabcdefgh",
+    reply: {
+      tag: {
+        name: "convex-fleet-token:srvtokenabcdefgh",
+        resources: { count },
+      },
+    },
+  });
+
+  // Found live (Task 19): every create leaves a per-resource tag that
+  // nothing deleted (11 were left in the test account). Once a droplet is
+  // deleted, its token tag goes too, but only when DigitalOcean reports no
+  // resource left on it (deleting a tag strips it from every resource);
+  // the fleet tag and the app's own tags are never touched.
+  test("deleting a droplet removes its token tag", async () => {
+    const s = stub([
+      { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
+      { method: "DELETE", path: "/droplets/3164444" },
+      tagCount(0),
+      { method: "DELETE", path: "/tags/convex-fleet-token:srvtokenabcdefgh" },
+    ]);
     await adapter.servers.delete(s.ctx, "3164444");
     s.done();
+  });
+
+  describe("tags, with no wait between reads", () => {
+    const delay = TAG_POLL.delayMs;
+    beforeAll(() => {
+      TAG_POLL.delayMs = 0;
+    });
+    afterAll(() => {
+      TAG_POLL.delayMs = delay;
+    });
+
+    test("a tag still on another resource is kept", async () => {
+      const s = stub([
+        { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
+        { method: "DELETE", path: "/droplets/3164444" },
+        ...Array.from({ length: TAG_POLL.attempts }, () => tagCount(1)),
+      ]);
+      await adapter.servers.delete(s.ctx, "3164444");
+      s.done();
+      expect(s.seen.filter((r) => r.method === "DELETE")).toHaveLength(1);
+    });
+
+    test("a droplet still being destroyed is waited for, then its tag goes", async () => {
+      const s = stub([
+        { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
+        { method: "DELETE", path: "/droplets/3164444" },
+        tagCount(1),
+        tagCount(0),
+        { method: "DELETE", path: "/tags/convex-fleet-token:srvtokenabcdefgh" },
+      ]);
+      await adapter.servers.delete(s.ctx, "3164444");
+      s.done();
+    });
+  });
+
+  test("a failed tag cleanup never fails the delete", async () => {
+    const s = stub([
+      { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
+      { method: "DELETE", path: "/droplets/3164444" },
+      {
+        method: "GET",
+        path: "/tags/convex-fleet-token:srvtokenabcdefgh",
+        status: 403,
+        reply: "error.forbidden",
+      },
+    ]);
+    await adapter.servers.delete(s.ctx, "3164444");
+    s.done();
+    expect(s.warnings.join(" ")).toContain(
+      "convex-fleet-token:srvtokenabcdefgh",
+    );
   });
 
   test("deleteOwned deletes a droplet carrying our fleet id", async () => {
     const s = stub([
       { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
+      { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
       { method: "DELETE", path: "/droplets/3164444" },
+      tagCount(0),
+      { method: "DELETE", path: "/tags/convex-fleet-token:srvtokenabcdefgh" },
     ]);
     expect(
       await deleteOwned(adapter, "server", s.ctx, {
@@ -624,6 +701,7 @@ describe("servers", () => {
 
   test("a delete refused while the droplet is locked is busy", async () => {
     const s = stub([
+      { method: "GET", path: "/droplets/3164444", reply: "getDroplet" },
       {
         method: "DELETE",
         path: "/droplets/3164444",
@@ -1358,10 +1436,23 @@ describe("firewalls (carrier name, selector tag)", () => {
     expect(s.seen.map((r) => r.method)).not.toContain("DELETE");
   });
 
-  test("deleteOwned deletes our firewall", async () => {
+  test("deleteOwned deletes our firewall, then its selector tag once nothing carries it", async () => {
+    const SEL = "/tags/convex-fleet-fw-fwtokenabcdefgh2";
     const s = stub([
       { method: "GET", path: `/firewalls/${FW_ID}`, reply: "getFirewall" },
+      { method: "GET", path: `/firewalls/${FW_ID}`, reply: "getFirewall" },
       { method: "DELETE", path: `/firewalls/${FW_ID}` },
+      {
+        method: "GET",
+        path: SEL,
+        reply: {
+          tag: {
+            name: "convex-fleet-fw-fwtokenabcdefgh2",
+            resources: { count: 0 },
+          },
+        },
+      },
+      { method: "DELETE", path: SEL },
     ]);
     expect(
       await deleteOwned(adapter, "firewall", s.ctx, {
@@ -1771,9 +1862,44 @@ describe("images (snapshots, carrier name, regional)", () => {
     const s = stub([
       { method: "GET", path: "/images/7555620", reply: "getImage.snapshot" },
       { method: "DELETE", path: "/images/7555620" },
+      { method: "GET", path: "/images/7555620", reply: "getImage.snapshot" },
       { method: "DELETE", path: "/images/7555620" },
     ]);
     await images.delete(s.ctx, "7555620", "nyc3");
+    await images.delete(s.ctx, "7555620");
+    s.done();
+  });
+
+  test("deleting an image removes its token tag once nothing carries it", async () => {
+    const held = fx("getImage.snapshot") as { image: object };
+    const TOKEN_TAG = "/tags/convex-fleet-token:imgtokenabcdefgh";
+    const s = stub([
+      {
+        method: "GET",
+        path: "/images/7555620",
+        reply: {
+          image: {
+            ...held.image,
+            tags: [
+              "convex-fleet-fleet:fleeta",
+              "convex-fleet-token:imgtokenabcdefgh",
+            ],
+          },
+        },
+      },
+      { method: "DELETE", path: "/images/7555620" },
+      {
+        method: "GET",
+        path: TOKEN_TAG,
+        reply: {
+          tag: {
+            name: "convex-fleet-token:imgtokenabcdefgh",
+            resources: { count: 0 },
+          },
+        },
+      },
+      { method: "DELETE", path: TOKEN_TAG },
+    ]);
     await images.delete(s.ctx, "7555620");
     s.done();
   });
