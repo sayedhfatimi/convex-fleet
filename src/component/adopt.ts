@@ -42,10 +42,10 @@ import {
 import { poolFor, runOwned, type SlotHolder } from "./calls.js";
 import { accountOf, configByHash, recordConfig } from "./config.js";
 import {
+  decideWithin,
   listLocations,
   nextListingStep,
   pageKey,
-  undecided,
 } from "./listing.js";
 import { appCost, LIVE, rowOf, transition } from "./resources.js";
 import { isLive, matchedRows } from "./sweep.js";
@@ -70,7 +70,7 @@ import { isLive, matchedRows } from "./sweep.js";
 type Run = Doc<"adoptRuns">;
 type Row = Doc<"resources">;
 
-/** Matched resources decided per mutation. */
+/** Matched resources sent to one `decide` (it decides as many as fit its write budget). */
 const DECIDE_BATCH = 100;
 
 function invalid(message: string): never {
@@ -544,14 +544,18 @@ export const page = internalAction({
         const items = got.items
           .filter((r) => matches(run.match, r))
           .map(seenOf);
-        // A retry lists the page again; what was decided is skipped.
-        for (let i = 0; i * DECIDE_BATCH < items.length; i++) {
-          await ctx.runMutation(internal.adopt.decide, {
+        // A retry lists the page again; what was decided is skipped. Each
+        // `decide` takes what fits its write budget; the rest goes on to
+        // the next. None taken: the run has moved on.
+        for (let rest = items; rest.length > 0; ) {
+          const taken = await ctx.runMutation(internal.adopt.decide, {
             ...job,
             key,
-            items: items.slice(i * DECIDE_BATCH, (i + 1) * DECIDE_BATCH),
+            items: rest.slice(0, DECIDE_BATCH),
             ...(location === undefined ? {} : { location }),
           });
+          if (taken === 0) break;
+          rest = rest.slice(taken);
         }
         await ctx.runMutation(
           internal.adopt.advance,
@@ -705,8 +709,9 @@ type Env = {
 
 /**
  * Decides a batch of a page's matches: nothing for a page the run has
- * moved past, and each resource once per page (`undecided`), so a retried
- * page decides only what it hadn't.
+ * moved past (0 taken), and each resource once per page, so a retried
+ * page decides only what it hadn't. Returns how many of `items` it took,
+ * as many as fit one mutation's writes (`decideWithin`).
  */
 export const decide = internalMutation({
   args: {
@@ -714,16 +719,15 @@ export const decide = internalMutation({
     items: v.array(vSeen),
     location: v.optional(v.string()),
   },
-  returns: v.null(),
+  returns: v.number(),
   handler: async (ctx, { runId, configHash, key, items, location }) => {
     const run = await ctx.db.get(runId);
     const config = await configByHash(ctx, configHash);
     if (run === null || config === null || run.finishedAt !== undefined) {
-      return null;
+      return 0;
     }
-    if (run.listedAt !== undefined) return null;
-    if (pageKey(run) !== key) return null;
-    const { fresh, decidedIds } = undecided(run.decidedIds, items);
+    if (run.listedAt !== undefined) return 0;
+    if (pageKey(run) !== key) return 0;
     const env: Env = {
       run,
       config,
@@ -732,8 +736,13 @@ export const decide = internalMutation({
       location,
       counts: { adopted: 0, noCarrier: 0, skipped: 0, pending: 0 },
     };
-    for (const item of fresh) await decideOne(ctx, env, item);
-    const listed = new Set(items.map((i) => i.providerId));
+    const { taken, decidedIds } = await decideWithin(
+      ctx,
+      run.decidedIds,
+      items,
+      (budgeted, item) => decideOne(budgeted, env, item),
+    );
+    const listed = new Set(items.slice(0, taken).map((i) => i.providerId));
     const { counts } = env;
     await ctx.db.patch(
       runId,
@@ -746,7 +755,7 @@ export const decide = internalMutation({
         pending: run.pending + counts.pending,
       }),
     );
-    return null;
+    return taken;
   },
 });
 

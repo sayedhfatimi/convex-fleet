@@ -963,3 +963,107 @@ describe("review fixes", () => {
     ]);
   });
 });
+
+describe("write budget", () => {
+  /** `n` more `created` server rows like `id`'s, each with its own provider id and token. */
+  async function cloneRows(s: Setup, id: string, n: number) {
+    await s.inComponent(async (ctx) => {
+      const row = await ctx.db.get(id);
+      if (row === null) throw new Error(`no row ${id}`);
+      const { _id, _creationTime, ...doc } = row;
+      for (let i = 0; i < n; i++) {
+        await ctx.db.insert("resources", {
+          ...doc,
+          providerId: `gone-${i}`,
+          token: `clone${String(i).padStart(11, "0")}`,
+          madeAt: NOW - 2 * HOUR,
+          createdAt: NOW - 2 * HOUR,
+        });
+      }
+    });
+  }
+
+  /** The `missing` steps scheduled for one run. */
+  const missingSteps = async (s: Setup, runId: string) =>
+    (await s.scheduled("fleet")).filter(
+      (f) =>
+        String(f.name).includes("missing") &&
+        (f.args as { runId?: string }[])[0]?.runId === runId,
+    );
+
+  test("300 missing rows are reported across several mutations, once each", async () => {
+    const s = setup();
+    const id = await s.created();
+    await cloneRows(s, id, 300);
+    await s.advance(5 * MINUTE);
+    const ids = await sweep(s);
+    const { runId } = await reportOf(s, ids, "server");
+    const missing = (await s.rows("sweepFindings")).filter((f) =>
+      String(f.reason).startsWith("missing"),
+    );
+    const found = missing.map((f) => f.providerId);
+    expect(found).toHaveLength(300);
+    expect(new Set(found).size).toBe(300);
+    const rows = (await s.rows("resources")).filter((r) =>
+      String(r.providerId).startsWith("gone-"),
+    );
+    expect(
+      rows.every(
+        (r) => (r.observed as { missing?: boolean } | undefined)?.missing,
+      ),
+    ).toBe(true);
+    // At most 80 rows (each a patch, a finding and an event's enqueue:
+    // 5 writes) a mutation: 300 rows take at least four `created` steps,
+    // then the `booted` one.
+    const steps = await missingSteps(s, runId);
+    expect(steps.length).toBeGreaterThanOrEqual(Math.ceil(300 / 80) + 1);
+  });
+
+  test("a decide batch stops within the write budget; the rest is decided by the next", async () => {
+    const s = setup();
+    const [runId] = await s.t.run((ctx) => s.fleet.sweep(ctx));
+    const configHash = (await s.rows("config"))[0]?.hash;
+    // Unlabelled and old: each is reported (a finding and an event: 4 writes).
+    const items = Array.from({ length: 300 }, (_, i) => ({
+      providerId: `bare-${i}`,
+      carrier: null,
+      createdAt: OLD,
+      state: "running",
+    }));
+    const decide = (batch: unknown[]) =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.sweep.decide, {
+          runId,
+          configHash,
+          key: "0:0",
+          items: batch,
+        }),
+      );
+    const taken: number[] = [];
+    for (let rest = items; rest.length > 0; ) {
+      const n = (await decide(rest)) as number;
+      expect(n).toBeGreaterThan(0);
+      taken.push(n);
+      rest = rest.slice(n);
+    }
+    expect(taken.length).toBeGreaterThan(1);
+    for (const n of taken) expect(n * 4).toBeLessThanOrEqual(500);
+    const found = (await s.rows("sweepFindings")).map((f) => f.providerId);
+    expect(found).toHaveLength(300);
+    expect(new Set(found).size).toBe(300);
+    // Decided again, nothing is recorded twice.
+    expect(await decide(items)).toBe(300);
+    expect(await s.rows("sweepFindings")).toHaveLength(300);
+  });
+
+  test("a page of 300 listed resources is decided across mutations, each once", async () => {
+    const s = setup({ pageSize: 300 });
+    for (let i = 0; i < 300; i++) s.fake.seed("server", { createdAt: OLD });
+    const ids = await sweep(s);
+    const report = await reportOf(s, ids, "server");
+    expect(report.reported).toBe(300);
+    const found = (await s.rows("sweepFindings")).map((f) => f.providerId);
+    expect(found).toHaveLength(300);
+    expect(new Set(found).size).toBe(300);
+  });
+});

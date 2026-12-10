@@ -1,7 +1,11 @@
 import { adapterFor } from "../providers/registry.js";
 import type { Capabilities } from "../providers/types.js";
-import type { AccountDecl, FleetConfig } from "../shared/types.js";
-import type { QueryCtx } from "./_generated/server.js";
+import {
+  type AccountDecl,
+  type FleetConfig,
+  MAX_BATCH,
+} from "../shared/types.js";
+import type { MutationCtx, QueryCtx } from "./_generated/server.js";
 
 /**
  * What the sweep and adoption share about listing an account's resources:
@@ -203,4 +207,105 @@ export function undecided<T extends { providerId: string }>(
     fresh.push(item);
   }
   return { fresh, decidedIds: [...done] };
+}
+
+// ---------------------------------------------------------------------------
+// The write budget of a decide
+// ---------------------------------------------------------------------------
+
+/**
+ * Writes one Workpool enqueue costs against `MAX_BATCH`: its `work` row,
+ * its `pendingStart` row and the work row's patch.
+ */
+export const ENQUEUE_WRITES = 3;
+/**
+ * Room left for the most one decided resource writes: its row and the
+ * rows a token match records, findings, sightings, events and jobs. No
+ * resource is started once fewer than this remain.
+ */
+const ITEM_HEADROOM = 60;
+
+const DB_WRITES = new Set(["insert", "patch", "replace", "delete"]);
+const SCHEDULES = new Set(["runAfter", "runAt"]);
+
+/** `target` with the calls named in `counted` counted by `count`. */
+function countCalls<T extends object>(
+  target: T,
+  counted: Set<string>,
+  count: () => void,
+): T {
+  return new Proxy(target, {
+    get(t, key) {
+      const value = Reflect.get(t, key, t);
+      if (typeof value !== "function") return value;
+      if (typeof key === "string" && counted.has(key)) {
+        return (...args: unknown[]) => {
+          count();
+          return value.apply(t, args);
+        };
+      }
+      return value.bind(t);
+    },
+  });
+}
+
+/**
+ * `ctx`, counting what it writes: each database write and scheduled
+ * function as one, each `runMutation` (a Workpool enqueue: an event, a
+ * job) as `ENQUEUE_WRITES`.
+ */
+export function countingWrites(ctx: MutationCtx): {
+  ctx: MutationCtx;
+  writes: () => number;
+} {
+  let writes = 0;
+  const counted = Object.create(ctx) as MutationCtx;
+  Object.defineProperties(counted, {
+    db: {
+      value: countCalls(ctx.db, DB_WRITES, () => {
+        writes++;
+      }),
+    },
+    scheduler: {
+      value: countCalls(ctx.scheduler, SCHEDULES, () => {
+        writes++;
+      }),
+    },
+    runMutation: {
+      value: ((...args: unknown[]) => {
+        writes += ENQUEUE_WRITES;
+        return (ctx.runMutation as (...a: unknown[]) => unknown)(...args);
+      }) as MutationCtx["runMutation"],
+    },
+  });
+  return { ctx: counted, writes: () => writes };
+}
+
+/**
+ * Decides a page's items in order, each once by provider id (as
+ * `undecided`), within one mutation's share of `MAX_BATCH` writes:
+ * `decide` runs on a ctx that counts its writes, and no item is started
+ * once fewer than `ITEM_HEADROOM` remain. Returns how many of `items`,
+ * from the first, were taken (decided now, or before) with the decided
+ * ids; the caller sends the rest to another mutation. At least one item
+ * is taken whenever there is one.
+ */
+export async function decideWithin<T extends { providerId: string }>(
+  ctx: MutationCtx,
+  decidedIds: string[] | undefined,
+  items: T[],
+  decide: (ctx: MutationCtx, item: T) => Promise<void>,
+): Promise<{ taken: number; decidedIds: string[] }> {
+  const done = new Set(decidedIds ?? []);
+  const budget = countingWrites(ctx);
+  let taken = 0;
+  for (const item of items) {
+    if (!done.has(item.providerId)) {
+      if (taken > 0 && budget.writes() > MAX_BATCH - ITEM_HEADROOM) break;
+      done.add(item.providerId);
+      await decide(budget.ctx, item);
+    }
+    taken++;
+  }
+  return { taken, decidedIds: [...done] };
 }

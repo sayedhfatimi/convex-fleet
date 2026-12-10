@@ -41,10 +41,10 @@ import {
 import { configByHash, graceMs, recordConfig } from "./config.js";
 import { emit } from "./events.js";
 import {
+  decideWithin,
   listLocations,
   nextListingStep,
   pageKey,
-  undecided,
 } from "./listing.js";
 import {
   failedByMiss,
@@ -78,10 +78,16 @@ const KINDS: readonly ResourceKind[] = [
   "image",
 ];
 
-/** Listed resources decided per mutation. */
+/** Listed resources sent to one `decide` (it decides as many as fit its write budget). */
 const DECIDE_BATCH = 100;
-/** Rows looked at per mutation of the missing pass. */
-const MISSING_BATCH = 200;
+/**
+ * Rows looked at per mutation of the missing pass. Each may write a patch,
+ * a finding and an event (a Workpool enqueue): 80 × (2 + 3) = 400 writes,
+ * with the run's patch and the next step's schedule, within `MAX_BATCH`.
+ */
+const MISSING_BATCH = 80;
+/** Sightings looked at per mutation of the prune (each at most one delete). */
+const PRUNE_BATCH = 200;
 // ---------------------------------------------------------------------------
 // Listing
 // ---------------------------------------------------------------------------
@@ -388,14 +394,18 @@ export const page = internalAction({
       },
       async (actx) => {
         const got = await list(actx, defined({ location, cursor: run.cursor }));
-        // A retry lists the page again; what was decided is skipped.
-        for (let i = 0; i * DECIDE_BATCH < got.items.length; i++) {
-          await ctx.runMutation(internal.sweep.decide, {
+        // A retry lists the page again; what was decided is skipped. Each
+        // `decide` takes what fits its write budget; the rest goes on to
+        // the next. None taken: the run has moved on.
+        for (let rest = got.items; rest.length > 0; ) {
+          const taken = await ctx.runMutation(internal.sweep.decide, {
             ...job,
             key,
-            items: got.items.slice(i * DECIDE_BATCH, (i + 1) * DECIDE_BATCH),
+            items: rest.slice(0, DECIDE_BATCH),
             ...(location === undefined ? {} : { location }),
           });
+          if (taken === 0) break;
+          rest = rest.slice(taken);
         }
         await ctx.runMutation(
           internal.sweep.advance,
@@ -508,8 +518,9 @@ type Env = {
 
 /**
  * Decides a batch of a page (see the module's comment): nothing for a page
- * the run has moved past, and each resource once per page (`undecided`), so
- * a retried page decides only what it hadn't.
+ * the run has moved past (0 taken), and each resource once per page, so a
+ * retried page decides only what it hadn't. Returns how many of `items`
+ * it took, as many as fit one mutation's writes (`decideWithin`).
  */
 export const decide = internalMutation({
   args: {
@@ -517,15 +528,14 @@ export const decide = internalMutation({
     items: v.array(vListed),
     location: v.optional(v.string()),
   },
-  returns: v.null(),
+  returns: v.number(),
   handler: async (ctx, { runId, configHash, key, items, location }) => {
     const run = await ctx.db.get(runId);
     const config = await configByHash(ctx, configHash);
     if (run === null || config === null || run.finishedAt !== undefined) {
-      return null;
+      return 0;
     }
-    if (pageKey(run) !== key) return null;
-    const { fresh, decidedIds } = undecided(run.decidedIds, items);
+    if (pageKey(run) !== key) return 0;
     const env: Env = {
       run,
       config,
@@ -536,7 +546,12 @@ export const decide = internalMutation({
       location,
       counts: { deleted: 0, wouldDelete: 0, reported: 0 },
     };
-    for (const item of fresh) await decideOne(ctx, env, item);
+    const { taken, decidedIds } = await decideWithin(
+      ctx,
+      run.decidedIds,
+      items,
+      (budgeted, item) => decideOne(budgeted, env, item),
+    );
     const { counts } = env;
     await ctx.db.patch(runId, {
       decidedIds,
@@ -544,7 +559,7 @@ export const decide = internalMutation({
       wouldDelete: run.wouldDelete + counts.wouldDelete,
       reported: run.reported + counts.reported,
     });
-    return null;
+    return taken;
   },
 });
 
@@ -1249,7 +1264,7 @@ export const missing = internalMutation({
 
 /**
  * Drops the sightings of the run's account and kind that no listing has
- * touched since the run started (their resources are gone), `MISSING_BATCH`
+ * touched since the run started (their resources are gone), `PRUNE_BATCH`
  * a step; then the run finishes.
  */
 export const prune = internalMutation({
@@ -1263,7 +1278,7 @@ export const prune = internalMutation({
       .withIndex("by_provider_id", (q) =>
         q.eq("account", run.account).eq("kind", run.kind),
       )
-      .paginate({ numItems: MISSING_BATCH, cursor });
+      .paginate({ numItems: PRUNE_BATCH, cursor });
     for (const seen of page.page) {
       if (seen.lastSeen < run.startedAt) await ctx.db.delete(seen._id);
     }

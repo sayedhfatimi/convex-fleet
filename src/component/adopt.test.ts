@@ -918,3 +918,67 @@ describe("adoption, review fixes", () => {
     expect(report.findings[0]?.reason).toMatch(/^notFound: /);
   });
 });
+
+describe("write budget", () => {
+  test("a decide batch stops within the write budget; the rest is decided by the next", async () => {
+    const s = setup();
+    const boxes = Array.from({ length: 300 }, (_, i) =>
+      s.fake.seed("server", { name: `bulk-${i}` }),
+    );
+    const runId = await s.t.run((ctx) =>
+      s.fleet.adopt(ctx, {
+        account: "main",
+        kind: "server",
+        match: { namePrefix: "bulk-" },
+      }),
+    );
+    const configHash = (await s.rows("config"))[0]?.hash;
+    // Each is adopted with its carrier write queued: its row, its finding
+    // and the label job's enqueue, 5 writes.
+    const items = boxes.map((b) => ({
+      providerId: b.providerId,
+      name: b.name,
+      carrier: null,
+      state: "running",
+    }));
+    const decide = (batch: unknown[]) =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.adopt.decide, {
+          runId,
+          configHash,
+          key: "0:0",
+          items: batch,
+        }),
+      );
+    const taken: number[] = [];
+    for (let rest = items; rest.length > 0; ) {
+      const n = (await decide(rest)) as number;
+      expect(n).toBeGreaterThan(0);
+      taken.push(n);
+      rest = rest.slice(n);
+    }
+    expect(taken.length).toBeGreaterThan(2);
+    for (const n of taken) expect(n * 5).toBeLessThanOrEqual(500);
+    const found = (await s.rows("adoptFindings")).map((f) => f.providerId);
+    expect(found).toHaveLength(300);
+    expect(new Set(found).size).toBe(300);
+    expect(await s.rows("resources")).toHaveLength(300);
+  });
+
+  test("300 matches on one page are all adopted, each once", async () => {
+    const s = setup({ pageSize: 300 });
+    for (let i = 0; i < 300; i++) s.fake.seed("server", { name: `bulk-${i}` });
+    const report = await adopt(s, {
+      account: "main",
+      kind: "server",
+      match: { namePrefix: "bulk-" },
+    });
+    expect(report).toMatchObject({ adopted: 300, skipped: 0, noCarrier: 0 });
+    const rows = await s.rows("resources");
+    expect(rows).toHaveLength(300);
+    expect(new Set(rows.map((r) => r.providerId)).size).toBe(300);
+    expect(
+      s.fake.calls.filter((c) => c.method === "servers.setCarrier"),
+    ).toHaveLength(300);
+  });
+});
