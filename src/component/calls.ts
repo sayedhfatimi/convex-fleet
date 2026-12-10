@@ -34,8 +34,8 @@ import {
 } from "./_generated/server.js";
 import {
   type Access,
+  accessSecrets,
   clean,
-  credentialSecrets,
   describeError,
   fleetErrorData,
   forAccount,
@@ -589,7 +589,7 @@ async function create(
     await fail(describeError(e, []));
     return;
   }
-  const secrets = credentialSecrets(access.credentials);
+  const secrets = accessSecrets(access);
   const actx = adapterContext(access, secrets);
 
   const prepared = await prepare(ctx, row, config, adapter, actx, secrets);
@@ -756,7 +756,7 @@ async function make(
     await fail(describeError(e, []));
     return;
   }
-  const secrets = credentialSecrets(access.credentials);
+  const secrets = accessSecrets(access);
   const actx = adapterContext(access, secrets);
   const ids = { fleetId: row.fleetId, token: row.token };
 
@@ -925,7 +925,7 @@ export async function runOwned(
         await a.onFailure(describeError(e, []));
         return;
       }
-      const secrets = credentialSecrets(access.credentials);
+      const secrets = accessSecrets(access);
       try {
         await body(adapterContext(access, secrets), secrets);
       } catch (e) {
@@ -1266,7 +1266,7 @@ const deleteResource = internalAction({
           await stuck(describeError(e, []));
           return;
         }
-        const secrets = credentialSecrets(access.credentials);
+        const secrets = accessSecrets(access);
         let outcome: "deleted" | "missing" = "missing";
         try {
           if (row.providerId !== undefined) {
@@ -1362,7 +1362,7 @@ export const power = internalAction({
           await note(describeError(e, []));
           return;
         }
-        const secrets = credentialSecrets(access.credentials);
+        const secrets = accessSecrets(access);
         const actx = adapterContext(access, secrets);
         try {
           const powerCall = adapter.servers.power;

@@ -187,6 +187,25 @@ describe("providerFetch", () => {
     expect(e.message).toContain("[redacted]");
   });
 
+  test("the message is scrubbed of the context's endpoint and its path", async () => {
+    const endpoint = "https://sim.example.com/k-7f3a9c2e-secret";
+    const { ctx } = ctxFor(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: "invalid",
+            message: `no route ${endpoint}/servers (path /k-7f3a9c2e-secret/servers)`,
+          },
+        }),
+        { status: 404 },
+      ),
+    );
+    const e = await thrown(providerFetch({ ...ctx, endpoint }, req(), {}));
+    expect(e.message).not.toContain("sim.example.com/k-7f3a9c2e");
+    expect(e.message).not.toContain("k-7f3a9c2e-secret");
+    expect(e.message).toContain("[redacted]");
+  });
+
   test("a long message is truncated after scrubbing", async () => {
     const { ctx } = ctxFor(
       new Response(`${"x".repeat(995)}${TOKEN}${"y".repeat(100)}`, {

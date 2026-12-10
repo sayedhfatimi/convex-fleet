@@ -8,7 +8,11 @@ import {
   normalEndpoint,
   testEndpointProblem,
 } from "../shared/endpoints.js";
-import { MAX_ERROR_MESSAGE } from "../shared/http.js";
+import {
+  credentialSecrets,
+  endpointSecrets,
+  MAX_ERROR_MESSAGE,
+} from "../shared/http.js";
 import { scrub } from "../shared/scrub.js";
 import {
   type BootScriptArgs,
@@ -23,6 +27,17 @@ import {
 import type { ActionCtx } from "./_generated/server.js";
 
 export { credentialSecrets } from "../shared/http.js";
+
+/**
+ * Everything an access holds that error text must never keep: its
+ * credentials, and its endpoint (a stand-in's URL may carry a secret path).
+ */
+export function accessSecrets(access: Access): string[] {
+  return [
+    ...credentialSecrets(access.credentials),
+    ...endpointSecrets(access.endpoint),
+  ];
+}
 
 /** The only error text a failing credentials callback ever leaves behind. */
 export const CREDENTIALS_FAILED = "credentials callback failed";

@@ -36,7 +36,7 @@ import {
 import { configByHash, graceMs } from "./config.js";
 import {
   type Access,
-  credentialSecrets,
+  accessSecrets,
   describeError,
   fleetErrorData,
   forAccount,
@@ -346,7 +346,7 @@ export const resolve = internalAction({
           await note(describeError(e, []));
           return;
         }
-        const secrets = credentialSecrets(access.credentials);
+        const secrets = accessSecrets(access);
         let found: Found | null;
         try {
           found = await lookUp(adapter, row, adapterContext(access, secrets));

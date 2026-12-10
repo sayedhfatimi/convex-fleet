@@ -5,6 +5,7 @@ import { NOW, setup } from "../../test/harness.js";
 import type { FakeAdapter } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import type { AdapterContext, FleetAdapter } from "../providers/types.js";
+import { ProviderCallError } from "../shared/classify.js";
 import type {
   AccountDecl,
   FirewallDecl,
@@ -213,6 +214,48 @@ describe("simulated accounts", () => {
     for (const call of realSeen) {
       expect(call.endpoint).toBe("http://10.0.0.1:4010");
     }
+  });
+
+  test("simulated endpoint is scrubbed from provider errors", async () => {
+    const endpoint = "https://sim.example.com/k-7f3a9c2e-secret";
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+      vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+        lines.push(
+          args
+            .map((x) =>
+              x instanceof Error
+                ? `${x.message} ${JSON.stringify((x as { data?: unknown }).data ?? null)}`
+                : typeof x === "string"
+                  ? x
+                  : JSON.stringify(x),
+            )
+            .join(" "),
+        );
+      });
+    }
+    const s = setup({
+      options: {
+        accounts: [
+          { id: "main", provider: "hetzner", simulated: true, endpoint },
+        ],
+      },
+    });
+    // The stand-in echoes its own URL, secret path key and all.
+    s.fake.onCall = (call) => {
+      if (call.method !== "servers.create") return;
+      throw new ProviderCallError({
+        status: 422,
+        code: "invalid_input",
+        message: `bad request to ${endpoint}/servers (path /k-7f3a9c2e-secret)`,
+      });
+    };
+    const id = await s.created();
+    const failure = (await s.row(id))?.failure as string;
+    expect(failure).toMatch(/^validation: bad request to \[redacted\]/);
+    const everything = JSON.stringify([failure, script.events, lines]);
+    expect(everything).not.toContain("k-7f3a9c2e-secret");
+    expect(everything).not.toContain("sim.example.com/k-7f3a9c2e");
   });
 
   test("an account without an endpoint gets none", async () => {

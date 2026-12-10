@@ -11,6 +11,8 @@ export type FetchContext = {
   fetch: typeof fetch;
   credentials: ProviderCredentials;
   now: number;
+  /** The account's endpoint, if it has one: scrubbed like a credential. */
+  endpoint?: string;
 };
 
 export type ProviderFetchOptions = {
@@ -40,9 +42,25 @@ export function credentialSecrets(c: ProviderCredentials): string[] {
 }
 
 /**
+ * An account's endpoint as strings to scrub: the URL, and its path when
+ * that is long enough to be a key (a stand-in's secret path, say; a short
+ * one such as `/v1` is ordinary text). None without an endpoint.
+ */
+export function endpointSecrets(endpoint: string | undefined): string[] {
+  if (endpoint === undefined || endpoint === "") return [];
+  let path = "";
+  try {
+    path = new URL(endpoint).pathname.replace(/\/+$/, "");
+  } catch {
+    // Not a URL: the string itself is still scrubbed.
+  }
+  return path.length >= 8 ? [endpoint, path] : [endpoint];
+}
+
+/**
  * Sends `req` through the context's `fetch` (never the global one) and
  * returns a 2xx response. Anything else throws a `ProviderCallError`, its
- * message scrubbed of the credentials and `secrets`, then cut to
+ * message scrubbed of the credentials, the endpoint and `secrets`, then cut to
  * `MAX_ERROR_MESSAGE`: a status with the body's code and message, or
  * status 0 when the request got no reply (classified `transient`).
  */
@@ -53,6 +71,7 @@ export async function providerFetch(
 ): Promise<Response> {
   const secrets = [
     ...credentialSecrets(ctx.credentials),
+    ...endpointSecrets(ctx.endpoint),
     ...(opts.secrets ?? []),
   ];
   const clean = (s: string) => scrub(s, secrets).slice(0, MAX_ERROR_MESSAGE);
