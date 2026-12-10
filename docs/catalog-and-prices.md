@@ -76,7 +76,7 @@ Prices are what the provider charges, net, excluding VAT, never a selling price:
 
 - **Net** on every provider: `hourly` and `monthly`, as decimal strings (never floats) in the account's billing currency, `currency`. Hetzner bills in EUR or USD, following the project owner's account; the others bill in USD.
 - **`gross`**, the tax-inclusive price as billed, where the provider reports it (Hetzner). It depends on the account owner's tax status.
-- **`pricesComplete: false`** where prices may be missing. AWS's come from its Price List API, best effort, so an AWS type may have none; the other four price every type.
+- **`pricesComplete: false`** where a type lacks a price in a location it is offered in. AWS's prices come from its Price List API, best effort: only declared types are priced (the first 50 a sync), so an AWS type may have none, and is then `pricesComplete: false`; one priced in every location is `true`. The other four price every type.
 
 A server's row records the net price at its creation (`costAtCreation`): a provider can raise prices for new servers only, so a running server keeps the price it was made at. Where the catalog has no price, a create may give its own `cost` (recorded with source `"app"`); otherwise the cost is unknown, and [usage](usage.md) counts the row's hours unpriced, never at zero.
 

@@ -156,7 +156,8 @@ export const catalog: FleetAdapter["catalog"] = {
    * Specs once (home region), the offerings of each region, and prices for
    * the declared types only. `available` is always `null`: AWS has no stock
    * signal, an offering is not capacity. A type offered in none of the
-   * regions is left out.
+   * regions is left out. A type's prices are complete when every region
+   * it is offered in has one.
    */
   async types(ctx, filter) {
     // A filter's codes become host names: checked before the first request.
@@ -188,16 +189,20 @@ export const catalog: FleetAdapter["catalog"] = {
     return names.map((name) => {
       const spec = specs.get(name) as Omit<CatalogType, "locations">;
       const priced = prices.get(name);
+      const locations = (where.get(name) ?? []).map((code) => {
+        const hourly = priced?.get(code);
+        return {
+          code,
+          available: null,
+          ...(hourly !== undefined ? { hourly } : {}),
+        };
+      });
+      // Complete once every location has a price, as on the other
+      // providers: a live sample matched AWS's public price data (Task 19).
       return {
         ...spec,
-        locations: (where.get(name) ?? []).map((code) => {
-          const hourly = priced?.get(code);
-          return {
-            code,
-            available: null,
-            ...(hourly !== undefined ? { hourly } : {}),
-          };
-        }),
+        locations,
+        pricesComplete: locations.every((l) => l.hourly !== undefined),
       };
     });
   },

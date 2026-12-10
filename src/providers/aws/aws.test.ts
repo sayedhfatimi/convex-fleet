@@ -2495,7 +2495,7 @@ describe("catalog", () => {
     ]);
   });
 
-  test("types: specs once, offerings per region, prices for the declared types; stock unknown", async () => {
+  test("types: specs once, offerings per region, prices for the declared types, complete where every location is priced; stock unknown", async () => {
     const s = stub([
       {
         action: "DescribeInstanceTypes",
@@ -2576,7 +2576,9 @@ describe("catalog", () => {
           { code: "us-east-1", available: null, hourly: "0.0893" },
         ],
         currency: "USD",
-        pricesComplete: false,
+        // Priced in every location it is offered in. A live sample of the
+        // Price List matched AWS's public price data (Task 19).
+        pricesComplete: true,
       },
     ]);
   });
