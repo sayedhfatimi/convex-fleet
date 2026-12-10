@@ -1,3 +1,4 @@
+import { base64url, sha256Hex } from "./hash.js";
 import { FleetError } from "./types.js";
 
 /**
@@ -142,4 +143,23 @@ export function carrierFromTags(tags: readonly string[]): Carrier | null {
   const tokens = valuesOf(TAG_TOKEN_PREFIX);
   if (fleets.length !== 1 || tokens.length !== 1) return null;
   return carrierOf(fleets[0], tokens[0]);
+}
+
+/** A booted token: 32 random bytes, base64url without padding. */
+export const BOOT_TOKEN = /^[A-Za-z0-9_-]{43}$/;
+
+/**
+ * A new booted token, its SHA-256 (the only part stored, on the server's
+ * row) and the URL the server calls once booted: `${bootUrlBase}?t=<token>`.
+ * The token and URL stay in the create action's memory.
+ */
+export async function newBootToken(
+  bootUrlBase: string,
+): Promise<{ token: string; tokenHash: string; url: string }> {
+  const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
+  return {
+    token,
+    tokenHash: await sha256Hex(token),
+    url: `${bootUrlBase}?t=${token}`,
+  };
 }

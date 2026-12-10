@@ -589,7 +589,8 @@ describe("declared firewalls and key sets", () => {
 
 describe("tick on created rows", () => {
   test("a created row of a kind with nothing due is warned about, then cleared", async () => {
-    const s = setup();
+    // No boot script, so the server has no boot deadline to watch.
+    const s = setup({ options: { bootScript: undefined } });
     const warns: string[] = [];
     vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
       warns.push(args.join(" "));

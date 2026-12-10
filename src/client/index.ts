@@ -4,12 +4,14 @@ import {
   type GenericDataModel,
   type GenericMutationCtx,
   type GenericQueryCtx,
+  httpActionGeneric,
   type PaginationOptions,
+  type PublicHttpAction,
 } from "convex/server";
 import type { Value } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component.js";
 import { canonical, sha256Hex } from "../shared/hash.js";
-import { assertFleetId } from "../shared/tokens.js";
+import { assertFleetId, BOOT_TOKEN } from "../shared/tokens.js";
 import {
   type Cost,
   type CredentialsArgs,
@@ -194,6 +196,9 @@ function unique(what: string, names: string[]): void {
     seen.add(name);
   }
 }
+
+/** What the booted handler answers for anything it doesn't accept. */
+const notFound = () => new Response(null, { status: 404 });
 
 /** A type filter entry: a name, or a prefix ending in one `*`. */
 const TYPE_FILTER = /^[^*]+\*?$/;
@@ -440,6 +445,34 @@ export class Fleet {
 
   async list(ctx: RunQueryCtx, input: ListInput) {
     return await asQuery(ctx).runQuery(this.component.resources.list, input);
+  }
+
+  /**
+   * The HTTP action a server calls once it has booted, at the booted URL
+   * its boot script was given (`bootedUrl`: `${bootUrlBase}?t=<token>`).
+   * Mount it at `bootUrlBase`'s path, for `POST`:
+   *
+   * ```ts
+   * http.route({ path: "/fleet/booted", method: "POST", handler: fleet.bootedHandler() });
+   * ```
+   *
+   * The token is read from the query string only. It answers `204` once,
+   * moving the server to `booted` and raising `booted`; a spent, wrong or
+   * expired token, or anything else, gets the same bodiless `404`. Only the
+   * token's SHA-256 leaves this handler.
+   */
+  bootedHandler(): PublicHttpAction {
+    return httpActionGeneric(async (ctx, request) => {
+      const token =
+        request.method === "POST"
+          ? new URL(request.url).searchParams.get("t")
+          : null;
+      if (token === null || !BOOT_TOKEN.test(token)) return notFound();
+      const accepted = await ctx.runMutation(this.component.boot.booted, {
+        tokenHash: await sha256Hex(token),
+      });
+      return accepted ? new Response(null, { status: 204 }) : notFound();
+    });
   }
 
   /**

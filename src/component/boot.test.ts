@@ -1,0 +1,462 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  type BootCall,
+  resetScript,
+  SCRIPT_MARKER,
+  script,
+  TEST_TOKEN,
+} from "../../test/app/script.js";
+import {
+  BOOT_URL_BASE,
+  COMPONENT_PATHS,
+  MINUTE,
+  NOW,
+  POOLS,
+  type Row,
+  SECOND,
+  setup,
+} from "../../test/harness.js";
+import { FAKE_ERRORS } from "../providers/fake.js";
+import { resetAdapters } from "../providers/registry.js";
+import { base64url } from "../shared/hash.js";
+import schema from "./schema.js";
+
+// Each test drives a whole pool through fake time; on a loaded machine
+// that can take longer than the 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetAdapters();
+});
+
+const WORKPOOL_TABLES = [
+  "globals",
+  "internalState",
+  "work",
+  "pendingStart",
+  "pendingCompletion",
+  "pendingCancelation",
+  "deadLetter",
+  "payload",
+];
+const BATCH_WORKER_TABLES = ["workers", "workerState"];
+
+type Fetcher = {
+  fetch(path: string, init?: RequestInit): Promise<Response>;
+};
+
+/** A server calling its booted URL, through the test app's mounted handler. */
+function post(t: Fetcher, url: string): Promise<Response> {
+  const u = new URL(url);
+  return t.fetch(`${u.pathname}${u.search}`, { method: "POST" });
+}
+
+/** The booted URL the `bootScript` handle got for the `n`th create. */
+function urlOf(n = 0): string {
+  return (script.bootCalls[n] as BootCall).bootedUrl;
+}
+
+const eventsOf = (type: string) => script.events.filter((e) => e.type === type);
+
+const callsOf = (fake: { calls: { method: string }[] }, method: string) =>
+  fake.calls.filter((c) => c.method === method);
+
+/** A time from `at` to a second later (the handler's own work moves the fake clock a little). */
+const nearly = (at: number) => ({
+  asymmetricMatch: (x: unknown) =>
+    typeof x === "number" && x >= at && x < at + SECOND,
+  toString: () => `a time just after ${at}`,
+});
+
+type InComponentFn = ReturnType<typeof setup>["inComponent"];
+
+/** Cancels the pending deadline checks, as a data import (which carries no scheduled functions) would. */
+function cancelDeadlineChecks(inComponent: InComponentFn): Promise<number> {
+  return inComponent(async (ctx) => {
+    const c = ctx as typeof ctx & {
+      scheduler: { cancel(id: string): Promise<void> };
+    };
+    const all = await ctx.db.system.query("_scheduled_functions").collect();
+    const checks = all.filter(
+      (f) =>
+        f.name === "boot:deadline" &&
+        (f.state as { kind: string }).kind === "pending",
+    );
+    for (const f of checks) await c.scheduler.cancel(f._id);
+    return checks.length;
+  });
+}
+
+const tokenHashOf = (row: Row | null) =>
+  (row?.boot as { tokenHash?: string } | undefined)?.tokenHash;
+
+const deadlineOf = (row: Row | null) =>
+  (row?.boot as { deadline?: number } | undefined)?.deadline;
+
+describe("boot", () => {
+  test("booted marks the row once", async () => {
+    const { t, created, row, settle, advance, fleet } = setup();
+    const id = await created();
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      boot: {
+        tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/),
+        deadline: expect.any(Number),
+      },
+    });
+
+    const at = Date.now();
+    const first = await post(t, urlOf());
+    expect(first.status).toBe(204);
+    expect(await first.text()).toBe("");
+    await settle();
+    const booted = await row(id);
+    expect(booted).toMatchObject({
+      status: "booted",
+      boot: { bootedAt: nearly(at) },
+    });
+    expect(tokenHashOf(booted)).toBeUndefined();
+    expect(booted?.nextCheckAt).toBeUndefined();
+    expect(await t.run((ctx) => fleet.get(ctx, id))).toMatchObject({
+      status: "booted",
+      bootedAt: nearly(at),
+    });
+    expect(eventsOf("booted")).toEqual([{ type: "booted", id }]);
+    expect(eventsOf("status")).toContainEqual({
+      type: "status",
+      id,
+      status: "booted",
+      previous: "created",
+    });
+
+    // Single use: the same URL again changes nothing.
+    const again = await post(t, urlOf());
+    expect(again.status).toBe(404);
+    await advance(30 * MINUTE);
+    expect(eventsOf("booted")).toHaveLength(1);
+    expect(eventsOf("bootMissed")).toEqual([]);
+    expect(await row(id)).toMatchObject({
+      status: "booted",
+      boot: { bootedAt: nearly(at) },
+    });
+  });
+
+  test("replay is rejected (same 404 as an unknown token)", async () => {
+    const { t, created, row, settle } = setup();
+    const id = await created();
+    expect((await post(t, urlOf())).status).toBe(204);
+    await settle();
+
+    const replay = await post(t, urlOf());
+    const unknown = await post(
+      t,
+      `${BOOT_URL_BASE}?t=${base64url(crypto.getRandomValues(new Uint8Array(32)))}`,
+    );
+    const malformed = await post(t, `${BOOT_URL_BASE}?t=not-a-token`);
+    const none = await post(t, BOOT_URL_BASE);
+    const answer = async (r: Response) => ({
+      status: r.status,
+      body: await r.text(),
+      headers: [...r.headers.entries()],
+    });
+    const expected = await answer(replay);
+    expect(expected).toMatchObject({ status: 404, body: "" });
+    expect(await answer(unknown)).toEqual(expected);
+    expect(await answer(malformed)).toEqual(expected);
+    expect(await answer(none)).toEqual(expected);
+    await settle();
+    expect(eventsOf("booted")).toHaveLength(1);
+    expect(await row(id)).toMatchObject({ status: "booted" });
+  });
+
+  test("expired token is rejected", async () => {
+    const { t, created, row, until, fleet, settle, inComponent } = setup({
+      options: { bootDeadline: "2m" },
+    });
+    const id = await created();
+    const deadline = deadlineOf(await row(id)) as number;
+    expect(deadline).toBe(((await row(id))?.madeAt as number) + 2 * MINUTE);
+
+    // Past the deadline with its check not run: refused by the deadline itself.
+    expect(await cancelDeadlineChecks(inComponent)).toBe(1);
+    await until(deadline);
+    const late = await post(t, urlOf());
+    expect(late.status).toBe(404);
+    expect(await late.text()).toBe("");
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      boot: { tokenHash: expect.any(String) },
+    });
+
+    // The check runs (here by tick): the hash is dropped, and the URL stays refused.
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(eventsOf("bootMissed")).toEqual([{ type: "bootMissed", id }]);
+    expect(tokenHashOf(await row(id))).toBeUndefined();
+    expect((await post(t, urlOf())).status).toBe(404);
+    expect(eventsOf("booted")).toEqual([]);
+  });
+
+  test("bootMissed fires once at the deadline", async () => {
+    const { t, created, row, until, advance, fleet, settle } = setup();
+    const id = await created();
+    const deadline = deadlineOf(await row(id)) as number;
+    expect(deadline).toBe(((await row(id))?.madeAt as number) + 15 * MINUTE);
+    expect((await row(id))?.nextCheckAt).toBe(deadline);
+
+    await until(deadline - MINUTE);
+    expect(eventsOf("bootMissed")).toEqual([]);
+    await until(deadline);
+    expect(eventsOf("bootMissed")).toEqual([{ type: "bootMissed", id }]);
+    const missed = await row(id);
+    expect(missed).toMatchObject({
+      status: "created",
+      boot: { deadline, missedAt: deadline },
+    });
+    expect(missed?.nextCheckAt).toBeUndefined();
+
+    // Later ticks and the passing of time raise nothing more.
+    for (let i = 0; i < 3; i++) {
+      await t.run((ctx) => fleet.tick(ctx));
+      await advance(5 * MINUTE);
+    }
+    await settle();
+    expect(eventsOf("bootMissed")).toHaveLength(1);
+  });
+
+  test("a tick raises bootMissed once when the scheduled check is gone", async () => {
+    const { t, created, row, until, fleet, settle, inComponent } = setup();
+    const id = await created();
+    const deadline = deadlineOf(await row(id)) as number;
+    // As after a data import, which carries no scheduled functions.
+    const canceled = await cancelDeadlineChecks(inComponent);
+    expect(canceled).toBe(1);
+
+    await until(deadline + MINUTE);
+    expect(eventsOf("bootMissed")).toEqual([]);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(eventsOf("bootMissed")).toEqual([{ type: "bootMissed", id }]);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(eventsOf("bootMissed")).toHaveLength(1);
+  });
+
+  test("script over the provider limit throws before calling", async () => {
+    const { created, row, fake } = setup();
+    // The fake takes 32 768 bytes, as Hetzner does.
+    script.render = () => `#!/bin/sh\n# ${"x".repeat(40_000)}\n`;
+    const id = await created();
+    const failed = await row(id);
+    expect(failed).toMatchObject({ status: "failed" });
+    expect(failed?.failure).toMatch(
+      /^BOOT_SCRIPT_TOO_LARGE: the boot script is 40013 bytes; this provider takes at most 32768$/,
+    );
+    expect(callsOf(fake, "servers.create")).toEqual([]);
+    expect(fake.resources("server")).toEqual([]);
+  });
+
+  test("booted from a row still unknown is accepted", async () => {
+    const { t, fake, created, row, settle, advance } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+    expect(callsOf(fake, "servers.findByToken")).toEqual([]);
+
+    const at = Date.now();
+    expect((await post(t, urlOf())).status).toBe(204);
+    const booted = await row(id);
+    expect(booted).toMatchObject({
+      status: "booted",
+      boot: { bootedAt: nearly(at) },
+    });
+    expect(booted?.providerId).toBeUndefined();
+
+    // The booted call queued the lookup; no tick was needed.
+    await settle();
+    const server = fake.resources("server")[0];
+    expect(callsOf(fake, "servers.findByToken")).toHaveLength(1);
+    const found = await row(id);
+    expect(found).toMatchObject({
+      status: "booted",
+      providerId: server?.providerId,
+      ip: server?.ipv4,
+      observed: { state: "running" },
+      boot: { bootedAt: nearly(at) },
+    });
+    expect(found?.failure).toBeUndefined();
+    expect(deadlineOf(found)).toBeUndefined();
+    expect(
+      eventsOf("status").map((e) => (e as { status: string }).status),
+    ).toEqual(["creating", "unknown", "booted"]);
+    expect(eventsOf("booted")).toEqual([{ type: "booted", id }]);
+
+    await advance(30 * MINUTE);
+    expect(eventsOf("bootMissed")).toEqual([]);
+    expect(callsOf(fake, "servers.create")).toHaveLength(1);
+  });
+
+  test("a fast boot while the row is still creating is accepted", async () => {
+    const { t, fake, create, row, settle, advance } = setup();
+    let reached = false;
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    fake.onCall = async (call) => {
+      if (call.method !== "servers.create") return;
+      reached = true;
+      await gate;
+    };
+    const id = await create();
+    try {
+      for (let i = 0; i < 40 && !reached; i++) {
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      expect(reached).toBe(true);
+      expect(await row(id)).toMatchObject({ status: "creating" });
+      expect((await post(t, urlOf())).status).toBe(204);
+      const booted = await row(id);
+      expect(booted).toMatchObject({ status: "booted" });
+      expect(booted?.providerId).toBeUndefined();
+    } finally {
+      open();
+    }
+    await settle();
+    const server = fake.resources("server")[0];
+    const done = await row(id);
+    expect(done).toMatchObject({
+      status: "booted",
+      providerId: server?.providerId,
+    });
+    expect(deadlineOf(done)).toBeUndefined();
+    expect(
+      eventsOf("status").map((e) => (e as { status: string }).status),
+    ).toEqual(["creating", "booted"]);
+    await advance(30 * MINUTE);
+    expect(eventsOf("bootMissed")).toEqual([]);
+  });
+
+  test("a delete asked for before a booted row's create is known runs once it is", async () => {
+    const { t, fake, fleet, created, row, settle } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    expect((await post(t, urlOf())).status).toBe(204);
+    // Its provider id isn't known yet: the delete waits for it.
+    await t.run((ctx) => fleet.delete(ctx, id));
+    expect(await row(id)).toMatchObject({
+      status: "booted",
+      desired: { present: false },
+    });
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(callsOf(fake, "servers.delete")).toHaveLength(1);
+    expect(fake.resources("server")).toEqual([]);
+  });
+
+  test("a failed attempt's token is rejected", async () => {
+    const { t, fake, created, row } = setup();
+    fake.fail("servers.create", 1, FAKE_ERRORS.invalid);
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "failed" });
+    // The script was rendered (and its URL made) before the refused call.
+    expect(script.bootCalls).toHaveLength(1);
+    expect((await post(t, urlOf())).status).toBe(404);
+    expect(eventsOf("booted")).toEqual([]);
+  });
+
+  test("bootedUrl reaches the bootScript handle and is never stored", async () => {
+    const { t, created, row, rows, scheduled, until, settle } = setup();
+    const id = await created({ bootParams: { role: "web" } });
+    const other = await created({ name: "web-2" });
+    expect(script.bootCalls).toHaveLength(2);
+    const calls = script.bootCalls as BootCall[];
+    expect(calls[0]).toMatchObject({ id, params: { role: "web" } });
+    expect(calls[1]).toMatchObject({ id: other, params: {} });
+    const tokens = calls.map((c) => {
+      expect(c.bootedUrl.startsWith(`${BOOT_URL_BASE}?t=`)).toBe(true);
+      const token = new URL(c.bootedUrl).searchParams.get("t") as string;
+      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      return token;
+    });
+    expect(tokens[0]).not.toBe(tokens[1]);
+    const rendered = calls.map((c) => script.render(c) as string);
+
+    // One boots; the other misses its deadline.
+    expect((await post(t, urlOf(0))).status).toBe(204);
+    await until(deadlineOf(await row(other)) as number);
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "booted" });
+    expect(eventsOf("bootMissed")).toEqual([{ type: "bootMissed", id: other }]);
+
+    const dump: unknown[] = [
+      await t.run((ctx) =>
+        ctx.db.system.query("_scheduled_functions").collect(),
+      ),
+      script.events,
+    ];
+    for (const table of Object.keys(schema.tables)) {
+      dump.push(await rows(table));
+    }
+    for (const pool of POOLS) {
+      for (const table of WORKPOOL_TABLES) {
+        dump.push(await rows(table, `fleet/${pool}`));
+      }
+      for (const table of BATCH_WORKER_TABLES) {
+        dump.push(await rows(table, `fleet/${pool}/batchWorker`));
+      }
+    }
+    for (const path of COMPONENT_PATHS) dump.push(await scheduled(path));
+    const all = JSON.stringify(dump, (_k, x) =>
+      typeof x === "bigint" ? x.toString() : x,
+    );
+    // The scan read the create jobs and the deadline checks.
+    expect(all).toContain("calls:createServer");
+    expect(all).toContain("boot:deadline");
+    for (const secret of [
+      SCRIPT_MARKER,
+      ...rendered,
+      ...rendered.map((r) => btoa(r)),
+      ...tokens,
+      ...calls.map((c) => c.bootedUrl),
+      TEST_TOKEN,
+    ]) {
+      expect(all).not.toContain(secret);
+    }
+  });
+
+  test("deadline starts at created", async () => {
+    const { t, fake, created, row, until, advance, fleet, settle } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+    expect(deadlineOf(await row(id))).toBeUndefined();
+
+    // Twenty minutes pass before reconciliation finds it.
+    await advance(20 * MINUTE);
+    expect(eventsOf("bootMissed")).toEqual([]);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    const found = await row(id);
+    expect(found).toMatchObject({ status: "created" });
+    const createdAt = found?.madeAt as number;
+    expect(createdAt).toBeGreaterThanOrEqual(NOW + 20 * MINUTE);
+    expect(deadlineOf(found)).toBe(createdAt + 15 * MINUTE);
+
+    // 34 minutes after the call, inside the deadline: accepted.
+    await until(createdAt + 14 * MINUTE);
+    expect(eventsOf("bootMissed")).toEqual([]);
+    expect((await post(t, urlOf())).status).toBe(204);
+    await advance(10 * MINUTE + 5 * SECOND);
+    expect(eventsOf("bootMissed")).toEqual([]);
+    expect(await row(id)).toMatchObject({ status: "booted" });
+  });
+});

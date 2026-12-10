@@ -2,33 +2,32 @@ import { v } from "convex/values";
 import { kindOps } from "../providers/guard.js";
 import { adapterFor } from "../providers/registry.js";
 import type { AdapterContext, FleetAdapter } from "../providers/types.js";
-import { isProviderCallError, RETRY_BEHAVIOR } from "../shared/classify.js";
+import { isProviderCallError } from "../shared/classify.js";
 import type { Carrier } from "../shared/tokens.js";
 import { assertFleetId } from "../shared/tokens.js";
 import {
   DEFAULT_SWEEP_GRACE,
   type FleetConfig,
   type ProviderCredentials,
-  type ProviderName,
   type ResourceStatus,
 } from "../shared/types.js";
 import { vFleetConfig } from "../shared/validators.js";
 import { internal } from "./_generated/api.js";
 import type { Doc } from "./_generated/dataModel.js";
 import {
-  type ActionCtx,
   internalAction,
   internalMutation,
   type MutationCtx,
   mutation,
 } from "./_generated/server.js";
+import { bootDue, lookUpBooted } from "./boot.js";
 import {
   adapterContext,
   CONSISTENCY_WINDOW_MS,
   enqueueDelete,
   enqueueRefresh,
+  enqueueResolve,
   type Job,
-  poolFor,
   providerFailure,
   requeueDelay,
   rethrowScrubbed,
@@ -60,6 +59,7 @@ const DUE: readonly ResourceStatus[] = [
   "unknown",
   "deleting",
   "created",
+  "booted",
 ];
 
 /**
@@ -72,8 +72,11 @@ const DUE: readonly ResourceStatus[] = [
  *   its delete is queued again;
  * - `created`: a pending image (or one still transferring to a location)
  *   is read again; a firewall whose rules update never landed is updated
- *   again. A `created` row of another kind has nothing due: its
- *   `nextCheckAt` is cleared.
+ *   again; a server past its boot deadline raises `bootMissed` (the
+ *   scheduled check's backstop). A `created` row of another kind has
+ *   nothing due: its `nextCheckAt` is cleared;
+ * - `booted` before its provider id was known (it called while `creating`
+ *   or `unknown`): looked up by its token (`resolve`).
  * Each taken row's `nextCheckAt` moves on first, so a step never takes a
  * row twice; past `TICK_BATCH` rows the rest go to a scheduled next step.
  */
@@ -169,33 +172,39 @@ async function take(
           await recheckFirewall(ctx, row, config);
           return;
         case "server":
+          // Its boot deadline; nothing else is due on a created server.
+          if (await bootDue(ctx, row, config, now)) return;
+          await nothingDue(ctx, row);
+          return;
         case "reservedIp":
         case "sshKey":
           // Nothing sets `nextCheckAt` on these once created: a kind that
-          // starts to (a boot deadline, say) must add its case here.
-          console.warn(
-            `[convex-fleet] a created ${row.kind} ${row._id} was due with nothing to do; its nextCheckAt is cleared`,
-          );
-          await ctx.db.patch(row._id, { nextCheckAt: undefined });
+          // starts to must add its case here.
+          await nothingDue(ctx, row);
           return;
         default: {
           const kind: never = row.kind;
           throw new Error(`unknown kind ${String(kind)}`);
         }
       }
+    case "booted":
+      if (row.providerId === undefined) {
+        await lookUpBooted(ctx, row, config.hash);
+      } else {
+        await nothingDue(ctx, row);
+      }
+      return;
   }
 }
 
-async function enqueueResolve(
-  ctx: MutationCtx | ActionCtx,
-  provider: ProviderName,
-  job: Job,
-  runAfter?: number,
+async function nothingDue(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
 ): Promise<void> {
-  await poolFor(provider).enqueueAction(ctx, internal.reconcile.resolve, job, {
-    retry: RETRY_BEHAVIOR.read,
-    ...(runAfter === undefined ? {} : { runAfter }),
-  });
+  console.warn(
+    `[convex-fleet] a ${row.status} ${row.kind} ${row._id} was due with nothing to do; its nextCheckAt is cleared`,
+  );
+  await ctx.db.patch(row._id, { nextCheckAt: undefined });
 }
 
 /** What a token lookup found, whatever the kind. */
@@ -260,7 +269,19 @@ async function lookUp(
 }
 
 /**
- * Looks an `unknown` row up at the provider by its token. Found, carrying
+ * A row whose resource is looked up by its token: `unknown`, or `booted`
+ * (the server called) before its provider id was recorded.
+ */
+function unresolved(row: Doc<"resources">): boolean {
+  return (
+    row.status === "unknown" ||
+    (row.status === "booted" && row.providerId === undefined)
+  );
+}
+
+/**
+ * Looks an `unknown` row (or a `booted` one with no provider id yet) up at
+ * the provider by its token. Found, carrying
  * the row's own fleet id: `created`, with what the provider reports. Not
  * found: left `unknown` until the grace (`sweep.grace`) has passed since
  * the row was created, then `failed` (a provider may not list a resource
@@ -273,13 +294,13 @@ export const resolve = internalAction({
   returns: v.null(),
   handler: async (ctx, job) => {
     const loaded = await ctx.runQuery(internal.resources.load, job);
-    if (loaded === null || loaded.row.status !== "unknown") return null;
+    if (loaded === null || !unresolved(loaded.row)) return null;
     const { row, config } = loaded;
     const adapter = adapterFor(row.provider);
     const requeue = async (runAfter: number) => {
       await ctx.runMutation(internal.resources.deferCheck, {
         ...job,
-        status: "unknown",
+        status: row.status,
         runAfter,
       });
       await enqueueResolve(ctx, row.provider, job, runAfter);
@@ -340,16 +361,17 @@ export const resolve = internalAction({
 });
 
 /**
- * An `unknown` row its token didn't find: `failed` once the grace (at
- * least `CONSISTENCY_WINDOW_MS`) has passed since it was created, and that
- * window since the create call went out.
+ * An `unknown` row (or a `booted` one with no provider id) its token didn't
+ * find: `failed` once the grace (at least `CONSISTENCY_WINDOW_MS`) has
+ * passed since it was created, and that window since the create call went
+ * out.
  */
 export const missed = internalMutation({
   args: vJob,
   returns: v.null(),
   handler: async (ctx, { rowId, configHash }) => {
     const row = await ctx.db.get(rowId);
-    if (row?.status !== "unknown") return null;
+    if (row === null || !unresolved(row)) return null;
     const config = await configByHash(ctx, configHash);
     if (config === null) return null;
     // Never within the consistency window of the call, whatever the grace.

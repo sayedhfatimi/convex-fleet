@@ -81,14 +81,17 @@ export default defineSchema({
     costAtCreation: v.optional(vCost),
     bootParams: v.optional(vBootParams),
     /**
-     * The booted signal: the booted token's SHA-256 (unset once used, so the
-     * URL is single-use), the deadline, and when the server called.
+     * The booted signal: the booted token's SHA-256 (unset once used or
+     * missed, so the URL is single-use), the deadline (from `created`), when
+     * the server called, and when its deadline passed without a call
+     * (`bootMissed` was raised, once).
      */
     boot: v.optional(
       v.object({
         tokenHash: v.optional(v.string()),
         deadline: v.optional(v.number()),
         bootedAt: v.optional(v.number()),
+        missedAt: v.optional(v.number()),
       }),
     ),
     /**

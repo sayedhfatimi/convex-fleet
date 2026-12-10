@@ -17,7 +17,8 @@ import {
   retryPolicy,
   settle,
 } from "../shared/classify.js";
-import { base64url, sha256Hex } from "../shared/hash.js";
+import { base64url } from "../shared/hash.js";
+import { newBootToken } from "../shared/tokens.js";
 import {
   type CredentialPurpose,
   type FleetConfig,
@@ -119,6 +120,22 @@ export async function enqueueCreate(
     retry: RETRY_BEHAVIOR.create,
     onComplete: internal.resources.createDone,
     context: { rowId: job.rowId, configHash: job.configHash },
+    ...(runAfter === undefined ? {} : { runAfter }),
+  });
+}
+
+/**
+ * A token lookup of an `unknown` row (or a `booted` one whose provider id
+ * isn't known yet): `reconcile.resolve`, a read the pool retries.
+ */
+export async function enqueueResolve(
+  ctx: EnqueueCtx,
+  provider: ProviderName,
+  job: Job,
+  runAfter?: number,
+): Promise<void> {
+  await poolFor(provider).enqueueAction(ctx, internal.reconcile.resolve, job, {
+    retry: RETRY_BEHAVIOR.read,
     ...(runAfter === undefined ? {} : { runAfter }),
   });
 }
@@ -569,12 +586,12 @@ async function create(
   const caps = adapter.capabilities;
 
   // The booted token: only its hash leaves this action.
-  const bootToken = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  const bootedUrl = `${config.bootUrlBase}?t=${bootToken}`;
-  secrets.push(bootToken, bootedUrl);
+  const boot = await newBootToken(config.bootUrlBase);
+  const bootedUrl = boot.url;
+  secrets.push(boot.token, bootedUrl);
   const started = await ctx.runMutation(internal.resources.markCreating, {
     ...job,
-    tokenHash: await sha256Hex(bootToken),
+    tokenHash: boot.tokenHash,
     firewalls: prepared.firewallRows,
     keyRows: prepared.keyRows,
     // A base image's resolved id goes on the row.

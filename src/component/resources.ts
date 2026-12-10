@@ -38,6 +38,7 @@ import {
   type QueryCtx,
   query,
 } from "./_generated/server.js";
+import { armDeadline, lookUpBooted } from "./boot.js";
 import {
   enqueueAttach,
   enqueueCopy,
@@ -776,10 +777,13 @@ async function observeIp(
 
 /**
  * `creating` or `unknown` → `created`, with what the provider reported. A
- * row whose delete was asked for meanwhile goes straight on to `deleting`.
- * Then, by kind:
- * - a server: its cost at creation; its reserved IP is noted attached
- *   (`atCreate`), or the attach step is queued (`afterReady`, and
+ * server that called its booted URL first (`booted` with no provider id
+ * yet) gets what the provider reported and stays `booted`. A row whose
+ * delete was asked for meanwhile goes straight on to `deleting`. Then, by
+ * kind:
+ * - a server: its cost at creation; its boot deadline, from now
+ *   (`armDeadline`), unless it has booted; its reserved IP is noted
+ *   attached (`atCreate`), or the attach step is queued (`afterReady`, and
  *   `afterCreate` firewalls);
  * - a pending image: read again from `nextCheckAt`;
  * - a firewall found by reconciliation (its create's outcome was unknown,
@@ -795,12 +799,16 @@ export const markCreated = internalMutation({
   returns: v.null(),
   handler: async (ctx, { rowId, configHash, providerId, ip, state }) => {
     const row = await ctx.db.get(rowId);
-    if (row?.status !== "creating" && row?.status !== "unknown") return null;
+    if (row === null) return null;
+    const bootedFirst = row.status === "booted" && row.providerId === undefined;
+    if (row.status !== "creating" && row.status !== "unknown" && !bootedFirst) {
+      return null;
+    }
     const config = await configByHash(ctx, configHash);
     const now = Date.now();
     const resolved = row.status === "unknown";
     const patch: Patch = {
-      status: "created",
+      ...(bootedFirst ? {} : { status: "created" as const }),
       providerId,
       ip,
       observed: { state, at: now },
@@ -813,6 +821,12 @@ export const markCreated = internalMutation({
     };
     if (row.kind === "server") {
       patch.costAtCreation = await costAtCreation(ctx, row);
+      if (!bootedFirst && row.desired.present) {
+        Object.assign(
+          patch,
+          await armDeadline(ctx, row, config, configHash, now),
+        );
+      }
     }
     if (row.kind === "firewall" && resolved) patch.declHash = undefined;
     await transition(ctx, row, patch, config);
@@ -990,6 +1004,11 @@ export const markAmbiguous = internalMutation({
   returns: v.null(),
   handler: async (ctx, { rowId, configHash, reason }) => {
     const row = await ctx.db.get(rowId);
+    if (row?.status === "booted" && row.providerId === undefined) {
+      // It called its booted URL, so the provider made it: find it.
+      await lookUpBooted(ctx, row, configHash);
+      return null;
+    }
     if (row?.status !== "requested" && row?.status !== "creating") return null;
     await becomeAmbiguous(
       ctx,
@@ -1032,8 +1051,9 @@ export const createDone = internalMutation({
  * whose fleet id the delete checks):
  * - `created`/`booted` → `deleting`, and the delete is queued;
  * - `requested` or `failed` → `deleted` at once: nothing was made;
- * - `creating`/`unknown` → stays, with `desired.present` false: it is
- *   deleted once it is `created`;
+ * - `creating`/`unknown` (or `booted` before its provider id is known)
+ *   → stays, with `desired.present` false: it is deleted once its provider
+ *   id is;
  * - `deleting`/`deleted`: nothing to do.
  */
 export async function startDelete(
@@ -1043,6 +1063,10 @@ export async function startDelete(
 ): Promise<void> {
   const now = Date.now();
   const desired = { ...row.desired, present: false };
+  if (row.status === "booted" && row.providerId === undefined) {
+    await ctx.db.patch(row._id, { desired });
+    return;
+  }
   switch (row.status) {
     case "created":
     case "booted":
@@ -1579,10 +1603,13 @@ export const power = mutation({
         "power",
       );
     }
-    if (row.status !== "created" && row.status !== "booted") {
+    if (
+      (row.status !== "created" && row.status !== "booted") ||
+      row.providerId === undefined
+    ) {
       throw new FleetError(
         "VALIDATION",
-        `resource ${id} is ${row.status}; only a created server can be powered`,
+        `resource ${id} is ${row.status}${row.providerId === undefined ? " and not yet found at the provider" : ""}; only a created server can be powered`,
       );
     }
     await record(ctx, config);

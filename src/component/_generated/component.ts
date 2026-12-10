@@ -23,6 +23,15 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    boot: {
+      booted: FunctionReference<
+        "mutation",
+        "internal",
+        { tokenHash: string },
+        boolean,
+        Name
+      >;
+    };
     queries: {
       ping: FunctionReference<"query", "internal", {}, any, Name>;
     };
