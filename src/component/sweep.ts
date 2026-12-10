@@ -692,8 +692,8 @@ async function decideOne(
   // A deleted or failed row whose resource is still listed: retention
   // keeps it while a sweep keeps listing it.
   for (const r of rows) {
-    if (!isLive(r) && r.presentAt !== now) {
-      await ctx.db.patch(r._id, { presentAt: now });
+    if (!isLive(r) && (r.presentAt !== now || r.absentSince !== undefined)) {
+      await ctx.db.patch(r._id, { presentAt: now, absentSince: undefined });
     }
   }
   if (owner !== null) {
@@ -1113,7 +1113,10 @@ export const removed = internalMutation({
     // Its row no longer has a resource the sweep sees.
     const row = job.rowId === undefined ? null : await ctx.db.get(job.rowId);
     if (row !== null && row.presentAt !== undefined) {
-      await ctx.db.patch(row._id, { presentAt: undefined });
+      await ctx.db.patch(row._id, {
+        presentAt: undefined,
+        absentSince: undefined,
+      });
     }
     await emit(
       ctx,
@@ -1299,18 +1302,28 @@ export const missing = internalMutation({
 });
 
 /**
+ * How long apart two complete listings must miss a resource before its
+ * ended row's `presentAt` is cleared: one listing can briefly leave out a
+ * resource that exists (a DigitalOcean listing lagged about 70 s live).
+ */
+export const ABSENT_CONFIRM_MS = 60 * 60_000;
+
+/**
  * After a complete listing: each deleted or failed row of the run's
  * account and kind whose resource a sweep had listed (`presentAt`), but no
- * listing has since the run started, no longer has one there, so
- * retention may purge it. `PRUNE_BATCH` rows a step; then `prune`.
+ * listing has since the run started. The first such listing only notes
+ * the miss (`absentSince`, its start); one starting `ABSENT_CONFIRM_MS` or
+ * more after that clears both, and retention may purge the row. A listing
+ * that has it again forgets the miss (`decideOne`). `PRUNE_BATCH` rows a
+ * step; then `prune`.
  */
 export const unlisted = internalMutation({
-  args: vRunJob,
+  args: { ...vRunJob, cursor: v.optional(v.union(v.string(), v.null())) },
   returns: v.null(),
-  handler: async (ctx, { runId, configHash }) => {
+  handler: async (ctx, { runId, configHash, cursor }) => {
     const run = await ctx.db.get(runId);
     if (run === null || run.finishedAt !== undefined) return null;
-    const stale = await ctx.db
+    const page = await ctx.db
       .query("resources")
       .withIndex("by_present", (q) =>
         q
@@ -1319,13 +1332,23 @@ export const unlisted = internalMutation({
           .gte("presentAt", 0)
           .lt("presentAt", run.startedAt),
       )
-      .take(PRUNE_BATCH);
-    for (const row of stale) {
-      await ctx.db.patch(row._id, { presentAt: undefined });
+      .paginate({ numItems: PRUNE_BATCH, cursor: cursor ?? null });
+    for (const row of page.page) {
+      if (row.absentSince === undefined) {
+        await ctx.db.patch(row._id, { absentSince: run.startedAt });
+      } else if (run.startedAt - row.absentSince >= ABSENT_CONFIRM_MS) {
+        await ctx.db.patch(row._id, {
+          presentAt: undefined,
+          absentSince: undefined,
+        });
+      }
     }
     const job = { runId, configHash };
-    if (stale.length === PRUNE_BATCH) {
-      await ctx.scheduler.runAfter(0, internal.sweep.unlisted, job);
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.sweep.unlisted, {
+        ...job,
+        cursor: page.continueCursor,
+      });
     } else {
       await ctx.scheduler.runAfter(0, internal.sweep.prune, {
         ...job,

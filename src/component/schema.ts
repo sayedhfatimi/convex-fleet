@@ -125,23 +125,33 @@ export default defineSchema({
      */
     startedAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
-    /** When the row became `failed` (unset on rows failed before 0.1.1). */
+    /**
+     * When the row became `failed`. On a row failed before 0.1.1, when
+     * retention first saw it (its failure time was never recorded).
+     */
     failedAt: v.optional(v.number()),
     /**
      * Retention's clock on a `deleted` or `failed` row: when it ended, or
      * when retention last had to keep it (protected, its failover chain
      * still live, its resource possibly still there). Retention looks at it
-     * once `retention.rows` has passed since. Unset on live rows, and on
-     * rows that ended before 0.1.1 (never purged).
+     * once `retention.rows` has passed since. Unset on live rows; on a row
+     * that ended before 0.1.1, set by retention's first look (from its
+     * `deletedAt`, or for a `failed` row, from then).
      */
     retainedSince: v.optional(v.number()),
     /**
      * A `deleted` or `failed` row whose resource a sweep still listed (a
      * `late` image, an orphan whose delete was refused): when one last did.
-     * Cleared once the sweep deletes it, or a complete listing no longer
-     * has it. Retention never purges a row while it is set.
+     * Cleared once the sweep deletes it, or two complete listings at least
+     * an hour apart no longer have it. Retention never purges a row while
+     * it is set.
      */
     presentAt: v.optional(v.number()),
+    /**
+     * With `presentAt`: when the first complete listing that no longer had
+     * the resource started. Cleared when a listing has it again.
+     */
+    absentSince: v.optional(v.number()),
     /** Scrubbed. */
     failure: v.optional(v.string()),
     /**

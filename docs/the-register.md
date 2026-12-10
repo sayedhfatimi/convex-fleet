@@ -42,7 +42,7 @@ The sweep is the other half: it lists what each account holds and compares it wi
 
 ## Retention
 
-Without [`retention`](reference/fleet-client.md#optionsretention), nothing is ever purged: every row stays, `deleted` and `failed` ones included. With `retention.rows` set, each [`tick`](reference/background.md#tick) purges rows that became `deleted` or `failed` longer ago than that duration:
+Without [`retention`](reference/fleet-client.md#optionsretention), nothing is ever purged: every row stays, `deleted` and `failed` ones included. With `retention.rows` set, each [`tick`](reference/background.md#tick) purges rows that became `deleted` or `failed` longer ago than that duration, which is at least a day (the constructor refuses less with `VALIDATION`):
 
 ```ts
 /** Keeps a month of ended rows and three months of sweep history. */
@@ -56,7 +56,7 @@ A row is never purged while any of these holds:
 
 - it is protected;
 - it is live (any status but `deleted` and `failed`);
-- its resource may still exist: a create whose outcome could never be known (`unverifiable`), a row failed because its token wasn't found (for 24 hours after it failed, since a slow snapshot may still appear), or a row whose resource a sweep listed after the row ended (a `late` image, an orphan whose delete was refused), until the sweep deletes it or a complete listing no longer has it. That is recorded on the row, so purging the sweep's history, or a sweep that stops running, never lets the row go;
+- its resource may still exist: a create whose outcome could never be known (`unverifiable`), a row failed because its token wasn't found (for 24 hours after it failed, since a slow snapshot may still appear), or a row whose resource a sweep listed after the row ended (a `late` image, an orphan whose delete was refused), until the sweep deletes it or two complete listings at least an hour apart no longer have it (one listing can briefly leave out a resource that exists). That is recorded on the row, so purging the sweep's history, or a sweep that stops running, never lets the row go;
 - it is part of a region create's failover chain and any attempt in that chain is live. A chain is purged only whole, once every row in it qualifies, so `get` of the first id keeps working while the chain is live. A chain longer than 50 rows is kept.
 
 A row kept for one of these reasons is looked at again a `rows` later. Each tick purges at most 50 register rows, after its reconciliation, so a backlog clears over successive ticks and never delays reconciliation. A row that became `deleted` before 0.1.1 is counted from its `deletedAt`; one that became `failed` before 0.1.1 has no failure time recorded, so it is counted from when retention first sees it.

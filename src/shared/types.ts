@@ -285,6 +285,12 @@ export const DEFAULT_SWEEP_GRACE = "1h";
  * the findings back afterwards.
  */
 export const MIN_SWEEP_RETENTION = "1d";
+/**
+ * The shortest `retention.rows`: an ended row whose resource a sweep
+ * listed is kept until listings an hour apart miss it, and a lagging
+ * listing must never let it go within a sweep or two.
+ */
+export const MIN_ROWS_RETENTION = "1d";
 /** The default `bootDeadline`, from `created`. */
 export const DEFAULT_BOOT_DEADLINE = "15m";
 

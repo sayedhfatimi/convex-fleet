@@ -31,6 +31,7 @@ import {
   type FleetOptions,
   type HandleRef,
   MAX_USAGE_UNPRICED,
+  MIN_ROWS_RETENTION,
   MIN_SWEEP_RETENTION,
   type ProviderCredentials,
   type ProviderName,
@@ -467,6 +468,15 @@ function validateOptions(o: FleetOptions): void {
   duration("bootDeadline", o.bootDeadline);
   duration("retention.rows", o.retention?.rows);
   duration("retention.sweep", o.retention?.sweep);
+  const rows = o.retention?.rows;
+  if (
+    rows !== undefined &&
+    parseDuration(rows) < parseDuration(MIN_ROWS_RETENTION)
+  ) {
+    invalid(
+      `retention.rows must be at least ${MIN_ROWS_RETENTION}, so a listing that briefly leaves a resource out never lets its row go`,
+    );
+  }
   const sweep = o.retention?.sweep;
   if (
     sweep !== undefined &&

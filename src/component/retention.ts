@@ -1,4 +1,8 @@
-import { type FleetConfig, MIN_SWEEP_RETENTION } from "../shared/types.js";
+import {
+  type FleetConfig,
+  MIN_ROWS_RETENTION,
+  MIN_SWEEP_RETENTION,
+} from "../shared/types.js";
 import { parseDuration } from "../shared/units.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
@@ -13,7 +17,8 @@ import {
  * reconciliation, in bounded batches: a backlog clears over successive
  * ticks, and never takes reconciliation's share of a tick.
  *
- * - `rows`: register rows `deleted` or `failed` longer ago are purged,
+ * - `rows`: register rows `deleted` or `failed` longer ago (at least
+ *   `MIN_ROWS_RETENTION_MS`) are purged,
  *   except a protected row, a live one, and one whose resource may still
  *   exist (`keeps`). A failover chain goes only as a whole, in one tick,
  *   once every row in it qualifies; a chain longer than one tick's budget
@@ -39,6 +44,8 @@ import {
 export const RETENTION_ROWS_BATCH = 50;
 /** Sweep-history deletes one tick's retention makes at most. */
 export const RETENTION_SWEEP_BATCH = 50;
+/** `MIN_ROWS_RETENTION` in ms: a shorter `retention.rows` is taken as this. */
+const MIN_ROWS_RETENTION_MS = parseDuration(MIN_ROWS_RETENTION) * 1000;
 /** `MIN_SWEEP_RETENTION` in ms: a shorter `retention.sweep` is taken as this. */
 const MIN_SWEEP_RETENTION_MS = parseDuration(MIN_SWEEP_RETENTION) * 1000;
 
@@ -51,7 +58,9 @@ export async function retain(
   now: number,
 ): Promise<void> {
   const { rows, sweep } = config.retention ?? {};
-  if (rows !== undefined) await purgeRows(ctx, now, now - ms(rows));
+  if (rows !== undefined) {
+    await purgeRows(ctx, now, now - Math.max(ms(rows), MIN_ROWS_RETENTION_MS));
+  }
   if (sweep !== undefined) {
     await purgeSweeps(ctx, now - Math.max(ms(sweep), MIN_SWEEP_RETENTION_MS));
   }
@@ -165,9 +174,9 @@ async function chainOf(ctx: MutationCtx, row: Row): Promise<Row[] | null> {
  * `cutoff`; or its resource may still exist. That covers a create whose
  * outcome could never be known (`unverifiable`), a row failed by a miss
  * within `IMAGE_MISS_WINDOW_MS` of it (the resource may yet appear), and a
- * resource a sweep listed after the row ended and no complete listing has
- * missed since (`presentAt`, kept on the row itself, so it holds whatever
- * happens to the sweep's history).
+ * resource a sweep listed after the row ended that two complete listings
+ * an hour apart have not since missed (`presentAt`, kept on the row
+ * itself, so it holds whatever happens to the sweep's history).
  */
 function keeps(row: Row, now: number, cutoff: number): boolean {
   if (row.protected) return true;
