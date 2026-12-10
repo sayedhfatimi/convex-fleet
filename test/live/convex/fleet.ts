@@ -1,5 +1,6 @@
 import { v } from "convex/values";
 import {
+  type AdoptInput,
   type CreateReservedIpInput,
   type CreateServerInput,
   credentialsArgs,
@@ -289,6 +290,29 @@ export const catalogSummary = internalQuery({
       cheapest: priced.slice(0, top ?? 10),
       named: pairs.filter((p) => names?.includes(p.type) ?? false),
     };
+  },
+});
+
+/** Adoption (the leftover cleanup path, and its live proof). */
+export const adopt = internalMutation({
+  args: { input: v.any() },
+  returns: v.string(),
+  handler: async (ctx, { input }): Promise<string> => {
+    return await fleet.adopt(ctx, input as AdoptInput);
+  },
+});
+
+export const adoptReport = internalQuery({
+  args: { runId: v.string() },
+  handler: async (ctx, { runId }) => await fleet.adoptReport(ctx, runId),
+});
+
+export const unprotect = internalMutation({
+  args: { id: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id }): Promise<null> => {
+    await fleet.unprotect(ctx, id);
+    return null;
   },
 });
 

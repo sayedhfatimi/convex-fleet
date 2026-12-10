@@ -473,3 +473,42 @@ export const raw = internalAction({
     }
   },
 });
+
+/**
+ * A resource found by its token through the adapter's `findByToken` (a
+ * provider's tag or label filter), read-only: its provider id and the
+ * carrier's fleet id, or `null`.
+ */
+export const find = internalAction({
+  args: {
+    account: v.string(),
+    kind: v.union(
+      v.literal("servers"),
+      v.literal("reservedIps"),
+      v.literal("firewalls"),
+      v.literal("sshKeys"),
+      v.literal("images"),
+    ),
+    token: v.string(),
+    location: v.optional(v.string()),
+  },
+  handler: async (_ctx, { account, kind, token, location }) => {
+    const decl = ACCOUNTS[account];
+    if (decl === undefined) throw new Error(`unknown account "${account}"`);
+    const group = adapterFor(decl.provider)[kind];
+    if (group === undefined) return { error: `no ${kind}` };
+    const credentials = credentialsOf(decl.provider);
+    try {
+      const found = await group.findByToken(
+        contextFor(credentials),
+        token,
+        location,
+      );
+      return found === null
+        ? null
+        : { providerId: found.providerId, fleetId: found.carrier?.fleetId };
+    } catch (e) {
+      return { error: described(e, credentials) };
+    }
+  },
+});
