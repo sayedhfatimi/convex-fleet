@@ -867,24 +867,110 @@ describe("reserved IPs (carrier none)", () => {
     ).toBe("VALIDATION");
   });
 
-  test("delete unassigns an assigned IP first", async () => {
-    const s = stub([
-      {
-        method: "GET",
-        path: "/reserved_ips/45.55.96.47",
-        reply: "getReservedIp.assigned",
-      },
-      {
-        method: "POST",
-        path: "/reserved_ips/45.55.96.47/actions",
-        status: 201,
-        body: { type: "unassign" },
-        reply: "reservedIpAction",
-      },
-      { method: "DELETE", path: "/reserved_ips/45.55.96.47" },
-    ]);
-    await ips.delete(s.ctx, "45.55.96.47");
-    s.done();
+  const IP = "/reserved_ips/45.55.96.47";
+  const ipAction = (status: string) => ({
+    action: { id: 72531856, status, type: "unassign_ip" },
+  });
+  const gone = {
+    method: "GET",
+    path: IP,
+    status: 404,
+    reply: "error.notFound",
+  };
+
+  describe("delete, with no wait between reads", () => {
+    const delay = ATTACH_POLL.delayMs;
+    beforeAll(() => {
+      ATTACH_POLL.delayMs = 0;
+    });
+    afterAll(() => {
+      ATTACH_POLL.delayMs = delay;
+    });
+
+    test("delete unassigns an assigned IP first, waits for it, and checks the IP is gone", async () => {
+      const s = stub([
+        { method: "GET", path: IP, reply: "getReservedIp.assigned" },
+        {
+          method: "POST",
+          path: `${IP}/actions`,
+          status: 201,
+          body: { type: "unassign" },
+          reply: ipAction("in-progress"),
+        },
+        {
+          method: "GET",
+          path: `${IP}/actions/72531856`,
+          reply: ipAction("completed"),
+        },
+        { method: "DELETE", path: IP },
+        gone,
+      ]);
+      await ips.delete(s.ctx, "45.55.96.47");
+      s.done();
+    });
+
+    // Found live (Task 19): the IP's droplet had just been destroyed. The
+    // unassign was accepted and its action later `errored`; the DELETE sent
+    // while it ran answered 204, and the IP stayed (its row went `deleted`).
+    test("an unassign still running is waited for before the DELETE", async () => {
+      const s = stub([
+        { method: "GET", path: IP, reply: "getReservedIp.assigned" },
+        {
+          method: "POST",
+          path: `${IP}/actions`,
+          status: 201,
+          body: { type: "unassign" },
+          reply: ipAction("in-progress"),
+        },
+        {
+          method: "GET",
+          path: `${IP}/actions/72531856`,
+          reply: ipAction("in-progress"),
+        },
+        {
+          method: "GET",
+          path: `${IP}/actions/72531856`,
+          reply: ipAction("completed"),
+        },
+        { method: "DELETE", path: IP },
+        gone,
+      ]);
+      await ips.delete(s.ctx, "45.55.96.47");
+      s.done();
+    });
+
+    test("an unassign that errors is busy, and no DELETE is sent", async () => {
+      const s = stub([
+        { method: "GET", path: IP, reply: "getReservedIp.assigned" },
+        {
+          method: "POST",
+          path: `${IP}/actions`,
+          status: 201,
+          body: { type: "unassign" },
+          reply: ipAction("in-progress"),
+        },
+        {
+          method: "GET",
+          path: `${IP}/actions/72531856`,
+          reply: ipAction("errored"),
+        },
+      ]);
+      const e = await caught(ips.delete(s.ctx, "45.55.96.47"));
+      expect(isProviderCallError(e) && adapter.classify(e)).toBe("busy");
+      expect(s.seen.map((r) => r.method)).not.toContain("DELETE");
+      s.done();
+    });
+
+    test("a DELETE answered 204 while the IP is still listed is busy, never done", async () => {
+      const s = stub([
+        { method: "GET", path: IP, reply: "getReservedIp" },
+        { method: "DELETE", path: IP },
+        { method: "GET", path: IP, reply: "getReservedIp" },
+      ]);
+      const e = await caught(ips.delete(s.ctx, "45.55.96.47"));
+      expect(isProviderCallError(e) && adapter.classify(e)).toBe("busy");
+      s.done();
+    });
   });
 
   test("deleteOwned deletes only when the row's stored fleet id is ours", async () => {
@@ -905,6 +991,7 @@ describe("reserved IPs (carrier none)", () => {
         reply: "getReservedIp",
       },
       { method: "DELETE", path: "/reserved_ips/45.55.96.47" },
+      gone,
     ]);
     expect(
       await fleetCode(

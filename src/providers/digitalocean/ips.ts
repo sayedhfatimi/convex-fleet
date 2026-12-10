@@ -43,8 +43,49 @@ function getRaw(
   return api(ctx, "GET", `/reserved_ips/${seg(id)}`);
 }
 
+type RawAction = { action?: { id?: number; status?: string } };
+
 function action(ctx: AdapterContext, id: string, body: object) {
-  return api(ctx, "POST", `/reserved_ips/${seg(id)}/actions`, { body });
+  return api<RawAction>(ctx, "POST", `/reserved_ips/${seg(id)}/actions`, {
+    body,
+  });
+}
+
+/**
+ * Waits for a reserved-IP action to complete (`ATTACH_POLL`'s bounds). An
+ * `errored` action, or one still running after the last read, is a busy
+ * `ProviderCallError`, so the caller's step is retried.
+ */
+async function settled(
+  ctx: AdapterContext,
+  id: string,
+  started: RawAction,
+): Promise<void> {
+  let status = started.action?.status;
+  const actionId = started.action?.id;
+  for (let attempt = 1; status !== "completed"; attempt++) {
+    if (status === "errored" || typeof actionId !== "number") {
+      throw new ProviderCallError({
+        status: 409,
+        code: "reserved_ip_action_errored",
+        message: `the reserved IP's ${status === "errored" ? "action errored" : "action has no id to follow"}; the delete is retried`,
+      });
+    }
+    if (attempt > ATTACH_POLL.attempts) {
+      throw new ProviderCallError({
+        status: 409,
+        code: "reserved_ip_action_running",
+        message: `the reserved IP's action was still running after ${ATTACH_POLL.attempts} checks; the delete is retried`,
+      });
+    }
+    await sleep(ATTACH_POLL.delayMs);
+    const read = await api<RawAction>(
+      ctx,
+      "GET",
+      `/reserved_ips/${seg(id)}/actions/${actionId}`,
+    );
+    status = read.action?.status;
+  }
 }
 
 /** How long an attach waits for its droplet: the AWS attach's bounds. */
@@ -113,16 +154,28 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
   },
 
   /**
-   * Unassigns an assigned IP first (whether the API requires it is to be
-   * proven in Task 19). The unassign is an action; a delete sent while it
-   * runs may be refused as locked (`busy`) and is retried.
+   * Unassigns an assigned IP first, and waits for that action to finish:
+   * a DELETE sent while it runs is answered 204 and does nothing (found
+   * live, Task 19: the IP stayed, and its row went `deleted`). An unassign
+   * that errors, or runs past the poll, is `busy`, and no DELETE is sent.
+   * After the DELETE the IP is read again: still there is `busy` too, so
+   * the delete is retried and a row never goes `deleted` over a live IP.
    */
   async delete(ctx: AdapterContext, id: string) {
     const got = await orNull(getRaw(ctx, id));
     if (got?.reserved_ip.droplet) {
-      await action(ctx, id, { type: "unassign" });
+      const reply = await action(ctx, id, { type: "unassign" });
+      await settled(ctx, id, reply);
     }
     await api(ctx, "DELETE", `/reserved_ips/${seg(id)}`);
+    if ((await orNull(getRaw(ctx, id))) !== null) {
+      throw new ProviderCallError({
+        status: 409,
+        code: "reserved_ip_still_listed",
+        message:
+          "the reserved IP's delete was accepted, but the IP is still listed; the delete is retried",
+      });
+    }
   },
 
   /**
