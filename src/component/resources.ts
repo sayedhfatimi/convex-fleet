@@ -38,6 +38,12 @@ import {
   type QueryCtx,
   query,
 } from "./_generated/server.js";
+// Import cycle: boot.ts imports this module back. Module load order then
+// depends on which module a function call reaches first, so neither may use
+// the other's bindings at module top level (in a validator, say): only
+// inside functions. (A cycle through resources.ts once had it read
+// calls.ts's job validator while calls.ts was still loading, which broke
+// every function when the sweep was the first module loaded.)
 import { armDeadline, lookUpBooted } from "./boot.js";
 import {
   CREATING_STUCK_MS,

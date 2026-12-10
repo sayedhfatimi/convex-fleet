@@ -119,8 +119,12 @@ export default defineSchema({
     /** Scrubbed. */
     failure: v.optional(v.string()),
     nextCheckAt: v.optional(v.number()),
-    /** The last sweep run that saw this row's resource listed (live rows only). */
-    sweptBy: v.optional(v.id("sweepRuns")),
+    /**
+     * When a sweep last saw this row's resource listed (live rows only): a
+     * run's missing pass skips a row seen since that run started, whichever
+     * run saw it, so overlapping runs never mark a listed row missing.
+     */
+    sweptAt: v.optional(v.number()),
   })
     .index("by_token", ["token"])
     .index("by_provider_id", ["account", "kind", "providerId"])
@@ -170,12 +174,17 @@ export default defineSchema({
     syncedAt: v.number(),
   }).index("by_account_type", ["account", "type"]),
 
-  /** When the sweep first saw a provider resource that gives no creation time. */
+  /**
+   * When the sweep first saw a provider resource that gives no creation
+   * time, and last listed it; a complete listing that no longer has it
+   * drops it.
+   */
   sightings: defineTable({
     account: v.string(),
     kind: vResourceKind,
     providerId: v.string(),
     firstSeen: v.number(),
+    lastSeen: v.number(),
   }).index("by_provider_id", ["account", "kind", "providerId"]),
 
   /**
@@ -194,6 +203,8 @@ export default defineSchema({
     at: v.optional(v.number()),
     cursor: v.optional(v.string()),
     pages: v.optional(v.number()),
+    /** Batches of the current page already decided (a retried page skips them). */
+    decided: v.optional(v.number()),
     deleted: v.number(),
     wouldDelete: v.number(),
     reported: v.number(),

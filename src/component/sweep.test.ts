@@ -7,6 +7,7 @@ import { FAKE_ERRORS } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
 import type { AdapterContext } from "../providers/types.js";
 import type { FleetEvent, ResourceKind } from "../shared/types.js";
+import { internal } from "./_generated/api.js";
 
 // Each test drives whole pools through fake time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -205,16 +206,18 @@ describe("the sweep", () => {
     // Through the row's own delete.
     expect(await s.row(id)).toMatchObject({ status: "deleted" });
     const report = await reportOf(s, ids, "server");
+    // Recorded when the row's delete starts: whether it lands is the row's.
+    expect(report).toMatchObject({ deleted: 0, reported: 1 });
     expect(report.findings).toEqual([
       expect.objectContaining({
         id,
         providerId,
-        action: "deleted",
-        reason: expect.stringMatching(/^expired: /),
+        action: "reported",
+        reason: expect.stringMatching(/^expired: its row's delete started/),
       }),
     ]);
     expect(sweepEvents()).toEqual([
-      expect.objectContaining({ type: "sweepDeleted", id, providerId }),
+      expect.objectContaining({ type: "sweepReported", id, providerId }),
     ]);
   });
 
@@ -500,5 +503,382 @@ describe("the sweep, beyond its branches", () => {
     expect(report.finishedAt).toBeGreaterThanOrEqual(NOW);
     expect(report.failure).toMatch(/^CREDENTIALS: /);
     expect(s.fake.calls).toEqual([]);
+  });
+});
+
+/** A row as adoption (Task 14) or an import writes it, straight into the register. */
+const rowDoc = (over: Record<string, unknown>) => ({
+  kind: "server",
+  account: "main",
+  provider: "hetzner",
+  configHash: "imported",
+  fleetId: "dev",
+  token: "adopted000000001",
+  name: "adopted",
+  status: "created",
+  desired: { present: true },
+  protected: true,
+  adopted: true,
+  createdAt: NOW,
+  ...over,
+});
+
+const TWO: Parameters<typeof setup>[0] = {
+  options: {
+    accounts: [
+      { id: "main", provider: "hetzner" },
+      { id: "spare", provider: "hetzner" },
+    ],
+  },
+};
+
+describe("review fixes", () => {
+  test("a resource whose token names a live row in another declared account is not swept", async () => {
+    const s = setup(TWO);
+    const id = await s.created();
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect((await reportOf(s, ids, "server", "spare")).findings).toEqual([
+      expect.objectContaining({
+        id,
+        action: "reported",
+        reason: expect.stringMatching(/^elsewhere: /),
+      }),
+    ]);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([]);
+  });
+
+  test("a resource whose provider id another declared account registers is not reported unregistered", async () => {
+    const s = setup({
+      ...TWO,
+      capabilities: { carriers: { reservedIp: "none" } },
+    });
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    const spare = await reportOf(s, ids, "reservedIp", "spare");
+    expect(spare.findings).toEqual([
+      expect.objectContaining({
+        id: ipId,
+        reason: expect.stringMatching(/^elsewhere: /),
+      }),
+    ]);
+  });
+
+  test("an orphan adopted while its delete waits is not deleted", async () => {
+    const s = setup();
+    const orphan = s.fake.seed("server", { createdAt: OLD, carrier: null });
+    // Ours by carrier, with no row.
+    s.fake.update("server", orphan.providerId, {
+      labels: { "convex-fleet/fleet": "dev", "convex-fleet/token": TOKEN },
+    });
+    // The first delete attempt finds the provider busy, and waits.
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.busy);
+    await s.t.run((ctx) => s.fleet.sweep(ctx));
+    await s.settle(500);
+    expect(callsOf(s, "servers.get")).toHaveLength(1);
+    // Meanwhile, the app adopts it.
+    await s.inComponent((ctx) =>
+      ctx.db.insert("resources", rowDoc({ providerId: orphan.providerId })),
+    );
+    await s.settle();
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    const findings = await s.rows("sweepFindings");
+    expect(findings).toEqual([
+      expect.objectContaining({
+        providerId: orphan.providerId,
+        action: "reported",
+        reason: expect.stringMatching(/^refused: /),
+      }),
+    ]);
+  });
+
+  test("an orphan whose row is protected while its delete waits is not deleted", async () => {
+    const s = setup();
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.invalid);
+    const id = await s.created();
+    const token = (await s.row(id))?.token as string;
+    s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token },
+    });
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.busy);
+    await s.t.run((ctx) => s.fleet.sweep(ctx));
+    await s.settle(500);
+    expect(callsOf(s, "servers.get")).toHaveLength(1);
+    await s.inComponent((ctx) => ctx.db.patch(id, { protected: true }));
+    await s.settle();
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect(await s.rows("sweepFindings")).toEqual([
+      expect.objectContaining({
+        id,
+        action: "reported",
+        reason: expect.stringMatching(/^refused: protected: /),
+      }),
+    ]);
+  });
+
+  test("overlapping sweeps mark no live row missing", async () => {
+    const s = setup();
+    const id = await s.created();
+    // Two pages of servers.
+    for (let i = 0; i < 60; i++) s.fake.seed("server", { createdAt: OLD });
+    await s.advance(5 * MINUTE);
+    // The first run's second page fails once, so its missing pass comes
+    // after a second run has listed (and finished) in between.
+    let lists = 0;
+    s.fake.onCall = (call) => {
+      if (call.method === "servers.list" && ++lists === 2) {
+        throw new Error("connection reset");
+      }
+    };
+    // Workpool logs the failed attempt.
+    for (const level of ["log", "info", "warn", "error"] as const) {
+      vi.spyOn(console, level).mockImplementation(() => {});
+    }
+    // Pages come about 200 ms apart; the retry comes at least 500 ms after
+    // the failure.
+    await s.t.run((ctx) => s.fleet.sweep(ctx));
+    await s.settle(300);
+    expect(lists).toBe(2);
+    await s.t.run((ctx) => s.fleet.sweep(ctx));
+    await s.settle(450);
+    expect(lists).toBe(4);
+    await s.settle();
+    expect(lists).toBe(5);
+    const observed = (await s.row(id))?.observed as { missing?: true };
+    expect(observed).toMatchObject({ state: "running" });
+    expect(observed.missing).toBeUndefined();
+    const findings = await s.rows("sweepFindings");
+    expect(
+      findings.filter((f) => String(f.reason).startsWith("missing")),
+    ).toEqual([]);
+  });
+
+  test("a dry run starts no provider delete, even for a row resolved by token", async () => {
+    const s = setup({ options: { sweep: { dryRun: true } } });
+    s.fake.loseResponse("servers.create");
+    const id = await s.created();
+    await s.t.run((ctx) => s.fleet.delete(ctx, id));
+    expect(await s.row(id)).toMatchObject({
+      status: "unknown",
+      desired: { present: false },
+    });
+    await s.advance(2 * HOUR);
+    await sweep(s);
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect(await s.row(id)).toMatchObject({ status: "unknown" });
+  });
+
+  test("another fleet's unresolved row is not recorded, and is reported", async () => {
+    const s = setup();
+    const prod = s.makeFleet({ fleetId: "prod" });
+    s.fake.loseResponse("servers.create");
+    const id = await s.created({}, prod);
+    expect(await s.row(id)).toMatchObject({ status: "unknown" });
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    const row = await s.row(id);
+    expect(row).toMatchObject({ status: "unknown" });
+    expect(row?.providerId).toBeUndefined();
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([
+      expect.objectContaining({
+        id,
+        reason: expect.stringMatching(/^otherFleet: /),
+      }),
+    ]);
+  });
+
+  test("a protected dead row registering the provider id protects the resource", async () => {
+    const s = setup();
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.invalid);
+    const id = await s.created();
+    const token = (await s.row(id))?.token as string;
+    const late = s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token },
+    });
+    const kept = await s.inComponent((ctx) =>
+      ctx.db.insert(
+        "resources",
+        rowDoc({ providerId: late.providerId, status: "deleted" }),
+      ),
+    );
+    const ids = await sweep(s);
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([
+      expect.objectContaining({
+        id: kept,
+        reason: expect.stringMatching(/^protected: /),
+      }),
+    ]);
+  });
+
+  test("a protected failed row's resource is reported, not deleted", async () => {
+    const s = setup();
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.invalid);
+    const id = await s.created({ protected: true });
+    expect(await s.row(id)).toMatchObject({ status: "failed" });
+    const token = (await s.row(id))?.token as string;
+    s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token },
+    });
+    const ids = await sweep(s);
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([
+      expect.objectContaining({
+        id,
+        reason: expect.stringMatching(/^protected: /),
+      }),
+    ]);
+  });
+
+  test("an orphan reserved IP of ours attached to a server is reported, not deleted", async () => {
+    const s = setup();
+    const ip = s.fake.seed("reservedIp", {
+      createdAt: OLD,
+      serverId: "srv-elsewhere",
+      carrier: { fleetId: "dev", token: TOKEN },
+    });
+    const ids = await sweep(s);
+    expect(s.fake.resources("reservedIp")).toHaveLength(1);
+    expect(callsOf(s, "reservedIps.delete")).toEqual([]);
+    expect((await reportOf(s, ids, "reservedIp")).findings).toEqual([
+      expect.objectContaining({
+        providerId: ip.providerId,
+        reason: expect.stringMatching(/^attached: /),
+      }),
+    ]);
+  });
+
+  test("a sighting goes once its resource is no longer listed", async () => {
+    const s = setup();
+    const r = s.fake.seed("server", {
+      createdAt: undefined,
+      carrier: { fleetId: "dev", token: TOKEN },
+    });
+    await sweep(s);
+    expect(await s.rows("sightings")).toHaveLength(1);
+    await s.fake.servers.delete({} as AdapterContext, r.providerId);
+    await s.advance(MINUTE);
+    await sweep(s);
+    expect(await s.rows("sightings")).toEqual([]);
+  });
+
+  test("a batch decided twice for the same page is recorded once", async () => {
+    const s = setup();
+    const bare = s.fake.seed("server", { createdAt: OLD });
+    const [runId] = await s.t.run((ctx) => s.fleet.sweep(ctx));
+    const run = await s.row(runId as string);
+    const replay = {
+      runId,
+      configHash: (await s.rows("config"))[0]?.hash,
+      key: "0:0",
+      batch: 0,
+      items: [{ providerId: bare.providerId, carrier: null, state: "running" }],
+    };
+    expect(run).toMatchObject({ kind: "server" });
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.sweep.decide, replay),
+    );
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.sweep.decide, replay),
+    );
+    await s.settle();
+    const report = await s.t.run((ctx) =>
+      s.fleet.sweepReport(ctx, runId as string),
+    );
+    expect(report?.findings).toHaveLength(1);
+    expect(report?.reported).toBe(1);
+  });
+
+  test("a run whose config is gone stops instead of hanging", async () => {
+    const s = setup();
+    const ids = await s.t.run((ctx) => s.fleet.sweep(ctx));
+    await s.inComponent(async (ctx) => {
+      for (const c of await ctx.db.query("config").collect()) {
+        await (
+          ctx.db as unknown as { delete(id: string): Promise<void> }
+        ).delete(c._id);
+      }
+    });
+    await s.settle();
+    for (const id of ids) {
+      const run = await s.row(id);
+      expect(run?.finishedAt).toBeGreaterThanOrEqual(NOW);
+      expect(run?.failure).toMatch(/config/);
+    }
+  });
+
+  test("a second resource carrying a live row's token is reported as a duplicate", async () => {
+    const s = setup();
+    const id = await s.created();
+    const token = (await s.row(id))?.token as string;
+    const twin = s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token },
+    });
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    expect(s.fake.resources("server")).toHaveLength(2);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([
+      expect.objectContaining({
+        id,
+        providerId: twin.providerId,
+        reason: expect.stringMatching(/^duplicate: /),
+      }),
+    ]);
+  });
+
+  test("a booted row with no provider id is matched by token, not swept", async () => {
+    const s = setup();
+    s.fake.loseResponse("servers.create");
+    const id = await s.created();
+    // It called its booted URL before its provider id was known.
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "booted" }));
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    const server = s.fake.resources("server")[0];
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect(await s.row(id)).toMatchObject({
+      status: "booted",
+      providerId: server?.providerId,
+    });
+    expect((await reportOf(s, ids, "server")).findings).toEqual([]);
+  });
+
+  test("an imported carrier-none row past expiresAt is reported, never deleted", async () => {
+    const s = setup({ capabilities: { carriers: { reservedIp: "none" } } });
+    const prod = s.makeFleet({ fleetId: "prod" });
+    const ipId = await s.t.run((ctx) =>
+      prod.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    await s.inComponent((ctx) =>
+      ctx.db.patch(ipId, { expiresAt: NOW + MINUTE }),
+    );
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    expect(s.fake.resources("reservedIp")).toHaveLength(1);
+    expect(callsOf(s, "reservedIps.delete")).toEqual([]);
+    expect(await s.row(ipId)).toMatchObject({ status: "created" });
+    expect((await reportOf(s, ids, "reservedIp")).findings).toEqual([
+      expect.objectContaining({
+        id: ipId,
+        reason: expect.stringMatching(/^carrierNone: /),
+      }),
+    ]);
   });
 });

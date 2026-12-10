@@ -240,13 +240,24 @@ function listerOf(adapter: FleetAdapter, kind: ResourceKind): Lister | null {
 const vRunJob = { runId: v.id("sweepRuns"), configHash: v.string() };
 type RunJob = { runId: Id<"sweepRuns">; configHash: string };
 
+/**
+ * A page job also names the page it reads (`pageKey`): a job whose page
+ * the run has moved past (a retry after `advance` committed) does nothing.
+ */
+const vPageJob = { ...vRunJob, key: v.string() };
+type PageJob = RunJob & { key: string };
+
+/** Where a run's listing stands: its location's index and the pages read there. */
+const pageKey = (run: Pick<Run, "at" | "pages">) =>
+  `${run.at ?? 0}:${run.pages ?? 0}`;
+
 type EnqueueCtx = MutationCtx | ActionCtx;
 
 /** The run's next page: a read its provider's pool retries. */
 async function enqueuePage(
   ctx: EnqueueCtx,
   provider: ProviderName,
-  job: RunJob,
+  job: PageJob,
   runAfter?: number,
 ): Promise<void> {
   await poolFor(provider).enqueueAction(ctx, internal.sweep.page, job, {
@@ -261,6 +272,8 @@ const vRemoveJob = {
   ...vRunJob,
   providerId: v.string(),
   location: v.optional(v.string()),
+  /** The carrier's token, for the register's re-check before the delete. */
+  token: v.optional(v.string()),
   rowId: v.optional(v.id("resources")),
   /** Why it is an orphan, for its finding. */
   reason: v.string(),
@@ -324,7 +337,6 @@ export const start = mutation({
           ...(locations === null ? {} : { locations, at: 0 }),
         });
         ids.push(runId);
-        const job = { runId, configHash: config.hash };
         if (locations?.length === 0) {
           // No region, filter or row names a location: nothing to list.
           await ctx.db.patch(runId, {
@@ -333,7 +345,11 @@ export const start = mutation({
               "no declared region, catalog filter or row names a location to list",
           });
         } else {
-          await enqueuePage(ctx, account.provider, job);
+          await enqueuePage(ctx, account.provider, {
+            runId,
+            configHash: config.hash,
+            key: pageKey({}),
+          });
         }
       }
     }
@@ -399,18 +415,29 @@ export const loadRun = internalQuery({
  * Reads one page of the run's listing (in its current location, where the
  * provider lists per location) with the account's `list` credentials,
  * holding one of the account's slots; the page is decided in batches, then
- * the run moves on (`advance`). A refusal stops the run (`failure`).
+ * the run moves on (`advance`). A job for a page the run has moved past
+ * does nothing; a refusal, or a run that can't go on (its config gone, a
+ * kind with no listing), stops the run (`failure`).
  */
 export const page = internalAction({
-  args: vRunJob,
+  args: vPageJob,
   returns: v.null(),
-  handler: async (ctx, job) => {
+  handler: async (ctx, { key, ...job }) => {
+    const stopRun = (reason: string) =>
+      ctx.runMutation(internal.sweep.fail, { ...job, reason });
     const loaded = await ctx.runQuery(internal.sweep.loadRun, job);
-    if (loaded === null || loaded.run.finishedAt !== undefined) return null;
+    if (loaded === null) {
+      await stopRun("the run or the config it was started under is gone");
+      return null;
+    }
     const { run, config } = loaded;
+    if (run.finishedAt !== undefined || pageKey(run) !== key) return null;
     const list = listerOf(adapterFor(run.provider), run.kind);
+    if (list === null) {
+      await stopRun(`this provider's adapter lists no ${run.kind}`);
+      return null;
+    }
     const location = run.locations?.[run.at ?? 0];
-    if (list === null) return null;
     await runOwned(
       ctx,
       config,
@@ -418,22 +445,25 @@ export const page = internalAction({
       {
         purpose: "list",
         op: "read",
-        requeue: (runAfter) => enqueuePage(ctx, run.provider, job, runAfter),
-        onFailure: (reason) =>
-          ctx.runMutation(internal.sweep.fail, { ...job, reason }),
+        requeue: (runAfter) =>
+          enqueuePage(ctx, run.provider, { ...job, key }, runAfter),
+        onFailure: stopRun,
       },
       async (actx) => {
         const got = await list(actx, defined({ location, cursor: run.cursor }));
-        for (let i = 0; i < got.items.length; i += DECIDE_BATCH) {
+        // A retry lists the page again; batches already decided are skipped.
+        for (let i = 0; i * DECIDE_BATCH < got.items.length; i++) {
           await ctx.runMutation(internal.sweep.decide, {
             ...job,
-            items: got.items.slice(i, i + DECIDE_BATCH),
+            key,
+            batch: i,
+            items: got.items.slice(i * DECIDE_BATCH, (i + 1) * DECIDE_BATCH),
             ...(location === undefined ? {} : { location }),
           });
         }
         await ctx.runMutation(
           internal.sweep.advance,
-          defined({ ...job, cursor: got.cursor }),
+          defined({ ...job, key, cursor: got.cursor }),
         );
       },
     );
@@ -443,7 +473,7 @@ export const page = internalAction({
 
 /** The pool's verdict on a page: retries that ran out (or a cancel) stop the run. */
 export const pageDone = internalMutation({
-  args: vOnCompleteArgs(v.object(vRunJob)),
+  args: vOnCompleteArgs(v.object(vPageJob)),
   returns: v.null(),
   handler: async (ctx, { context, result }) => {
     if (result.kind === "success") return null;
@@ -460,7 +490,7 @@ export const pageDone = internalMutation({
   },
 });
 
-/** The listing was refused (scrubbed reason): the run stops. */
+/** The listing was refused, or can't go on (scrubbed reason): the run stops. */
 export const fail = internalMutation({
   args: { ...vRunJob, reason: v.string() },
   returns: v.null(),
@@ -488,14 +518,16 @@ async function stop(ctx: MutationCtx, run: Run, reason: string) {
  * done; then the missing pass. A repeated cursor or `MAX_PAGES` pages in
  * one location cut the listing there, with a warning, and the run is
  * `incomplete`: live rows are then not marked missing, since their
- * resources may only be beyond the cut.
+ * resources may only be beyond the cut. A second call for a page the run
+ * has moved past does nothing.
  */
 export const advance = internalMutation({
-  args: { ...vRunJob, cursor: v.optional(v.string()) },
+  args: { ...vPageJob, cursor: v.optional(v.string()) },
   returns: v.null(),
-  handler: async (ctx, { runId, configHash, cursor }) => {
+  handler: async (ctx, { runId, configHash, key, cursor }) => {
     const run = await ctx.db.get(runId);
     if (run === null || run.finishedAt !== undefined) return null;
+    if (pageKey(run) !== key) return null;
     const job = { runId, configHash };
     const pages = (run.pages ?? 0) + 1;
     const where = run.locations?.[run.at ?? 0];
@@ -506,8 +538,11 @@ export const advance = internalMutation({
       } else if (pages >= MAX_PAGES) {
         cut = `hit the ${MAX_PAGES}-page cap with pages left`;
       } else {
-        await ctx.db.patch(runId, { cursor, pages });
-        await enqueuePage(ctx, run.provider, job);
+        await ctx.db.patch(runId, { cursor, pages, decided: undefined });
+        await enqueuePage(ctx, run.provider, {
+          ...job,
+          key: pageKey({ at: run.at, pages }),
+        });
         return null;
       }
       cut = where === undefined ? cut : `${cut} in ${where}`;
@@ -523,12 +558,25 @@ export const advance = internalMutation({
     if (run.locations !== undefined && next < run.locations.length) {
       await ctx.db.patch(
         runId,
-        defined({ at: next, cursor: undefined, pages: 0, incomplete }),
+        defined({
+          at: next,
+          cursor: undefined,
+          pages: 0,
+          decided: undefined,
+          incomplete,
+        }),
       );
-      await enqueuePage(ctx, run.provider, job);
+      await enqueuePage(ctx, run.provider, {
+        ...job,
+        key: pageKey({ at: next, pages: 0 }),
+      });
       return null;
     }
-    await ctx.db.patch(runId, defined({ cursor: undefined, incomplete }));
+    // The listing is done: no page key matches any more.
+    await ctx.db.patch(
+      runId,
+      defined({ cursor: undefined, pages, decided: undefined, incomplete }),
+    );
     if (incomplete !== undefined) {
       await ctx.db.patch(runId, { finishedAt: Date.now() });
       return null;
@@ -560,20 +608,26 @@ type Env = {
   counts: Counts;
 };
 
-/** Decides one batch of a page (see the module's comment). */
+/**
+ * Decides one batch of a page (see the module's comment), once: a batch of
+ * a page the run has moved past, or one already decided (a retried page),
+ * is skipped.
+ */
 export const decide = internalMutation({
   args: {
-    ...vRunJob,
+    ...vPageJob,
+    batch: v.number(),
     items: v.array(vListed),
     location: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { runId, configHash, items, location }) => {
+  handler: async (ctx, { runId, configHash, key, batch, items, location }) => {
     const run = await ctx.db.get(runId);
     const config = await configByHash(ctx, configHash);
     if (run === null || config === null || run.finishedAt !== undefined) {
       return null;
     }
+    if (pageKey(run) !== key || batch < (run.decided ?? 0)) return null;
     const env: Env = {
       run,
       config,
@@ -586,13 +640,12 @@ export const decide = internalMutation({
     };
     for (const item of items) await decideOne(ctx, env, item);
     const { counts } = env;
-    if (counts.deleted + counts.wouldDelete + counts.reported > 0) {
-      await ctx.db.patch(runId, {
-        deleted: run.deleted + counts.deleted,
-        wouldDelete: run.wouldDelete + counts.wouldDelete,
-        reported: run.reported + counts.reported,
-      });
-    }
+    await ctx.db.patch(runId, {
+      decided: batch + 1,
+      deleted: run.deleted + counts.deleted,
+      wouldDelete: run.wouldDelete + counts.wouldDelete,
+      reported: run.reported + counts.reported,
+    });
     return null;
   },
 });
@@ -600,39 +653,48 @@ export const decide = internalMutation({
 const isLive = (row: Row) => (LIVE as readonly string[]).includes(row.status);
 
 /**
- * The row a listed resource belongs to: the one its carrier's token names
- * (in this account and kind), else one registering its provider id (an
- * adopted row, or a kind that carries no token). A live row wins.
+ * Every row that may register a listed resource: the row its carrier's
+ * token names, in any account and kind (tokens are unique), and the rows
+ * registering its provider id in any declared account of the run's
+ * provider (two account ids can reach one provider project).
  */
-async function rowFor(
-  ctx: MutationCtx,
+async function matchedRows(
+  ctx: Pick<QueryCtx, "db">,
   run: Run,
-  item: Listed,
-): Promise<Row | null> {
-  const carrier = item.carrier;
-  const byToken =
-    carrier === null
+  config: Pick<FleetConfig, "accounts">,
+  providerId: string,
+  token: string | undefined,
+): Promise<{ rows: Row[]; tokenRow: Row | null }> {
+  const tokenRow =
+    token === undefined
       ? null
       : await ctx.db
           .query("resources")
-          .withIndex("by_token", (q) => q.eq("token", carrier.token))
+          .withIndex("by_token", (q) => q.eq("token", token))
           .first();
-  const tokenRow =
-    byToken?.account === run.account && byToken.kind === run.kind
-      ? byToken
-      : null;
-  if (tokenRow !== null && isLive(tokenRow)) return tokenRow;
-  const byId = await ctx.db
-    .query("resources")
-    .withIndex("by_provider_id", (q) =>
-      q
-        .eq("account", run.account)
-        .eq("kind", run.kind)
-        .eq("providerId", item.providerId),
-    )
-    .order("desc")
-    .take(10);
-  return byId.find(isLive) ?? tokenRow ?? byId[0] ?? null;
+  const accounts = new Set([
+    run.account,
+    ...config.accounts
+      .filter((a) => a.provider === run.provider)
+      .map((a) => a.id),
+  ]);
+  const rows = tokenRow === null ? [] : [tokenRow];
+  for (const account of accounts) {
+    const byId = await ctx.db
+      .query("resources")
+      .withIndex("by_provider_id", (q) =>
+        q
+          .eq("account", account)
+          .eq("kind", run.kind)
+          .eq("providerId", providerId),
+      )
+      .order("desc")
+      .take(10);
+    for (const row of byId) {
+      if (!rows.some((r) => r._id === row._id)) rows.push(row);
+    }
+  }
+  return { rows, tokenRow };
 }
 
 /** A row whose resource is looked up by its token: `unknown`, or `booted` before its provider id was known. */
@@ -640,37 +702,103 @@ const unresolved = (row: Row) =>
   row.status === "unknown" ||
   (row.status === "booted" && row.providerId === undefined);
 
+/** Whether a row is in the run's own account and kind. */
+const home = (run: Run, row: Row) =>
+  row.account === run.account && row.kind === run.kind;
+
 async function decideOne(
   ctx: MutationCtx,
   env: Env,
   item: Listed,
 ): Promise<void> {
   const { run, config, now } = env;
-  let row = await rowFor(ctx, run, item);
-  // Found by its token: recorded as reconciliation would record it.
-  if (
-    row !== null &&
-    unresolved(row) &&
-    item.carrier?.token === row.token &&
-    item.carrier.fleetId === row.fleetId
-  ) {
-    await recordCreated(
-      ctx,
-      row,
-      env.configHash,
-      defined({ providerId: item.providerId, ip: item.ip, state: item.state }),
-    );
-    row = await ctx.db.get(row._id);
-  }
-  const live = row !== null && isLive(row);
-  if (row !== null && live) await sawRow(ctx, run, row, item, now);
-  const expired =
-    row !== null &&
-    (row.status === "created" || row.status === "booted") &&
-    row.expiresAt !== undefined &&
-    row.expiresAt <= now;
-  if (live && !expired) return;
+  if (item.createdAt === undefined) await touchSighting(ctx, run, item, now);
+  const matched = await matchedRows(
+    ctx,
+    run,
+    config,
+    item.providerId,
+    item.carrier?.token,
+  );
+  let { rows } = matched;
+  const tokenRow = matched.tokenRow;
 
+  // Found by its token: recorded as reconciliation would record it, for
+  // this deployment's own rows only, and never into a delete on a dry run.
+  if (
+    tokenRow !== null &&
+    home(run, tokenRow) &&
+    unresolved(tokenRow) &&
+    item.carrier?.fleetId === tokenRow.fleetId
+  ) {
+    if (tokenRow.fleetId !== config.fleetId) {
+      await reportIt(
+        ctx,
+        { item, row: tokenRow, env },
+        "otherFleet: its row is another fleet's (imported), so it is not recorded here",
+      );
+      return;
+    }
+    if (!(run.dryRun && !tokenRow.desired.present)) {
+      await recordCreated(
+        ctx,
+        tokenRow,
+        env.configHash,
+        defined({
+          providerId: item.providerId,
+          ip: item.ip,
+          state: item.state,
+        }),
+      );
+      const after = await ctx.db.get(tokenRow._id);
+      rows = rows.map((r) => (r._id === tokenRow._id && after ? after : r));
+    }
+  }
+
+  // A live row registers it: the token's row, else one in this account.
+  const live = rows.filter(isLive);
+  const owner =
+    live.find((r) => r._id === tokenRow?._id) ??
+    live.find((r) => home(run, r)) ??
+    live[0] ??
+    null;
+  for (const r of live) {
+    if (r.providerId === item.providerId) await sawRow(ctx, r, item, now);
+  }
+  if (owner !== null) {
+    const finding = { item, row: owner, env };
+    if (
+      owner.providerId !== undefined &&
+      owner.providerId !== item.providerId
+    ) {
+      await reportIt(
+        ctx,
+        finding,
+        `duplicate: it carries the token of row ${owner._id}, which registers ${owner.providerId}`,
+      );
+      return;
+    }
+    if (!home(run, owner)) {
+      await reportIt(
+        ctx,
+        finding,
+        `elsewhere: row ${owner._id} registers it in account ${owner.account}, which reaches the same provider scope`,
+      );
+      return;
+    }
+  }
+  const expired =
+    owner !== null &&
+    (owner.status === "created" || owner.status === "booted") &&
+    owner.expiresAt !== undefined &&
+    owner.expiresAt <= now;
+  if (owner !== null && !expired) return;
+
+  const row =
+    owner ??
+    (tokenRow !== null && home(run, tokenRow) ? tokenRow : null) ??
+    rows.find((r) => home(run, r)) ??
+    null;
   const finding = { item, row, env };
   if (env.caps.carriers[run.kind] === "none") {
     // Nothing on the resource says whose it is: never deleted here. An
@@ -691,46 +819,57 @@ async function decideOne(
     await reportIt(ctx, finding, "otherFleet: it carries another fleet's id");
     return;
   }
-  if (row?.protected === true) {
+  // Any row that registers it, whatever its status.
+  const guarded = rows.find((r) => r.protected);
+  if (guarded !== undefined) {
     await reportIt(
       ctx,
-      finding,
-      `protected: its row is protected${expired ? " (its expiresAt has passed)" : ` (and ${row.status})`}`,
+      { item, row: guarded, env },
+      `protected: row ${guarded._id} is protected (${guarded.status}${expired ? ", expiresAt passed" : ""})`,
     );
     return;
   }
   const born = item.createdAt ?? (await firstSeen(ctx, run, item, now));
   if (now - born < env.grace) return;
 
+  // Releasing an attached IP would take the address from a server: a
+  // registered holder is named (`held`), any other server is `attached`.
+  const holder =
+    expired && row?.kind === "reservedIp" ? await holderOf(ctx, row._id) : null;
+  if (holder !== null) {
+    await reportIt(
+      ctx,
+      finding,
+      `held: its expiresAt has passed, but server ${holder._id} holds it`,
+    );
+    return;
+  }
+  if (item.attached === true) {
+    await reportIt(
+      ctx,
+      finding,
+      `attached: ${expired ? "its row's expiresAt has passed" : "no live row registers it"}, but it is attached to a server; not deleted`,
+    );
+    return;
+  }
+
   if (expired && row !== null) {
-    if (row.kind === "reservedIp") {
-      const holder = await holderOf(ctx, row._id);
-      if (holder !== null) {
-        await reportIt(
-          ctx,
-          finding,
-          `held: its expiresAt has passed, but server ${holder._id} holds it`,
-        );
-        return;
-      }
-    }
-    const reason = "expired: its row's expiresAt has passed";
     if (run.dryRun) {
-      await wouldDelete(ctx, finding, reason);
+      await wouldDelete(
+        ctx,
+        finding,
+        "expired: its row's expiresAt has passed",
+      );
       return;
     }
-    // The row's own delete: its fleet id is checked again before the call.
+    // The row's own delete: its fleet id is checked again before the call,
+    // and whether it lands is the row's to say (its status events).
     await startDelete(ctx, row, config);
-    await record(ctx, finding, "deleted", reason);
-    env.counts.deleted++;
-    await emit(ctx, config, {
-      type: "sweepDeleted",
-      account: run.account,
-      kind: run.kind,
-      providerId: item.providerId,
-      runId: run._id,
-      id: row._id,
-    });
+    await reportIt(
+      ctx,
+      finding,
+      "expired: its row's delete started (its expiresAt has passed)",
+    );
     return;
   }
 
@@ -751,6 +890,7 @@ async function decideOne(
       configHash: env.configHash,
       providerId: item.providerId,
       location: item.location ?? env.location,
+      token: item.carrier.token,
       rowId: row?._id,
       reason,
     }),
@@ -758,24 +898,46 @@ async function decideOne(
 }
 
 /**
- * A live row whose resource was listed: this run saw it (the missing pass
- * skips it), and a resource it had marked missing is back.
+ * A live row whose resource was listed: seen now (the missing pass skips a
+ * row seen since its run started, whichever run saw it), and a resource
+ * it had marked missing is back.
  */
 async function sawRow(
   ctx: MutationCtx,
-  run: Run,
   row: Row,
   item: Listed,
   now: number,
 ): Promise<void> {
-  if (row.providerId === undefined) return;
-  if (row.sweptBy === run._id && row.observed?.missing !== true) return;
   await ctx.db.patch(row._id, {
-    sweptBy: run._id,
+    sweptAt: now,
     ...(row.observed?.missing === true
       ? { observed: { state: item.state, at: now } }
       : {}),
   });
+}
+
+const sightingOf = (ctx: Pick<QueryCtx, "db">, run: Run, providerId: string) =>
+  ctx.db
+    .query("sightings")
+    .withIndex("by_provider_id", (q) =>
+      q
+        .eq("account", run.account)
+        .eq("kind", run.kind)
+        .eq("providerId", providerId),
+    )
+    .first();
+
+/** A resource with no creation time was listed again: its sighting stays. */
+async function touchSighting(
+  ctx: MutationCtx,
+  run: Run,
+  item: Listed,
+  now: number,
+): Promise<void> {
+  const seen = await sightingOf(ctx, run, item.providerId);
+  if (seen !== null && seen.lastSeen < now) {
+    await ctx.db.patch(seen._id, { lastSeen: now });
+  }
 }
 
 /** When the sweep first saw a resource the provider gives no creation time for. */
@@ -785,21 +947,14 @@ async function firstSeen(
   item: Listed,
   now: number,
 ): Promise<number> {
-  const seen = await ctx.db
-    .query("sightings")
-    .withIndex("by_provider_id", (q) =>
-      q
-        .eq("account", run.account)
-        .eq("kind", run.kind)
-        .eq("providerId", item.providerId),
-    )
-    .first();
+  const seen = await sightingOf(ctx, run, item.providerId);
   if (seen !== null) return seen.firstSeen;
   await ctx.db.insert("sightings", {
     account: run.account,
     kind: run.kind,
     providerId: item.providerId,
     firstSeen: now,
+    lastSeen: now,
   });
   return now;
 }
@@ -880,11 +1035,44 @@ async function wouldDelete(
 // ---------------------------------------------------------------------------
 
 /**
+ * Why an orphan's delete must not go ahead now, or `null`: the register is
+ * read again right before the provider call, since the job may have
+ * waited (a lease, a busy provider) since the decision. A row that
+ * registers it now (live), or protects or adopted it, in any declared
+ * account of the provider, stops it; so does a dry run.
+ */
+export const blocker = internalQuery({
+  args: {
+    ...vRunJob,
+    providerId: v.string(),
+    token: v.optional(v.string()),
+  },
+  returns: v.union(v.null(), v.string()),
+  handler: async (ctx, { runId, configHash, providerId, token }) => {
+    const run = await ctx.db.get(runId);
+    const config = await configByHash(ctx, configHash);
+    if (run === null || config === null) return "the run or its config is gone";
+    if (run.dryRun) return "the run is a dry run";
+    const { rows } = await matchedRows(ctx, run, config, providerId, token);
+    const live = rows.find(isLive);
+    if (live !== undefined) {
+      return `registered: row ${live._id} registers it now (${live.status})`;
+    }
+    const kept = rows.find((r) => r.protected || r.adopted);
+    if (kept !== undefined) {
+      return `protected: row ${kept._id} is ${kept.protected ? "protected" : "adopted"} now`;
+    }
+    return null;
+  },
+});
+
+/**
  * Deletes an orphan (no row, or a `deleted` or `failed` one) only if it is
- * provably this deployment's: `deleteOwned` reads it again and checks its
- * carrier against the job's config's fleet id, right before the delete.
- * Gone already is nothing; a refusal is reported; a busy, throttled or
- * failing provider is retried by the pool.
+ * still unregistered (`blocker`, read right before the call) and provably
+ * this deployment's: `deleteOwned` reads it again and checks its carrier
+ * against the job's config's fleet id, right before the delete. Gone
+ * already is nothing; a refusal is reported; a busy, throttled or failing
+ * provider is retried by the pool.
  */
 export const remove = internalAction({
   args: vRemoveJob,
@@ -897,6 +1085,8 @@ export const remove = internalAction({
     if (loaded === null) return null;
     const { run, config } = loaded;
     const adapter = adapterFor(run.provider);
+    const refuse = (refusal: string) =>
+      ctx.runMutation(internal.sweep.removeRefused, { ...job, refusal });
     await runOwned(
       ctx,
       config,
@@ -905,13 +1095,22 @@ export const remove = internalAction({
         purpose: "delete",
         op: "delete",
         requeue: (runAfter) => enqueueRemove(ctx, run.provider, job, runAfter),
-        onFailure: (reason) =>
-          ctx.runMutation(internal.sweep.removeRefused, {
-            ...job,
-            refusal: reason,
-          }),
+        onFailure: refuse,
       },
       async (actx) => {
+        const blocked = await ctx.runQuery(
+          internal.sweep.blocker,
+          defined({
+            runId: job.runId,
+            configHash: job.configHash,
+            providerId: job.providerId,
+            token: job.token,
+          }),
+        );
+        if (blocked !== null) {
+          await refuse(blocked);
+          return;
+        }
         const outcome = await deleteOwned(
           adapter,
           run.kind,
@@ -954,15 +1153,7 @@ export const removed = internalMutation({
       }),
     );
     await ctx.db.patch(run._id, { deleted: run.deleted + 1 });
-    const seen = await ctx.db
-      .query("sightings")
-      .withIndex("by_provider_id", (q) =>
-        q
-          .eq("account", run.account)
-          .eq("kind", run.kind)
-          .eq("providerId", job.providerId),
-      )
-      .first();
+    const seen = await sightingOf(ctx, run, job.providerId);
     if (seen !== null) await ctx.db.delete(seen._id);
     await emit(
       ctx,
@@ -1046,15 +1237,16 @@ async function refused(
 }
 
 // ---------------------------------------------------------------------------
-// Live rows whose resource is missing
+// After a complete listing: live rows whose resource is missing, and
+// sightings of resources no longer listed
 // ---------------------------------------------------------------------------
 
 /**
- * After a complete listing: each `created` and `booted` row of the run's
- * account and kind that the run didn't see is marked `observed.missing`
- * and reported, `MISSING_BATCH` rows a step. A row made within
- * `CONSISTENCY_WINDOW_MS` of the run's start is skipped: the provider may
- * not list it yet. The run finishes after the last step.
+ * Each `created` and `booted` row of the run's account and kind that no
+ * listing has seen since the run started (this run, or one overlapping
+ * it) is marked `observed.missing` and reported, `MISSING_BATCH` rows a
+ * step. A row made within `CONSISTENCY_WINDOW_MS` of the run's start is
+ * skipped: the provider may not list it yet. Then `prune`.
  */
 export const missing = internalMutation({
   args: {
@@ -1076,7 +1268,8 @@ export const missing = internalMutation({
       .paginate({ numItems: MISSING_BATCH, cursor });
     let reported = 0;
     for (const row of page.page) {
-      if (row.sweptBy === runId || row.providerId === undefined) continue;
+      if (row.providerId === undefined) continue;
+      if (row.sweptAt !== undefined && row.sweptAt >= run.startedAt) continue;
       if (
         (row.madeAt ?? row.createdAt) + CONSISTENCY_WINDOW_MS >
         run.startedAt
@@ -1112,7 +1305,9 @@ export const missing = internalMutation({
       });
       reported++;
     }
-    await ctx.db.patch(runId, { reported: run.reported + reported });
+    if (reported > 0) {
+      await ctx.db.patch(runId, { reported: run.reported + reported });
+    }
     const job = { runId, configHash };
     if (!page.isDone) {
       await ctx.scheduler.runAfter(0, internal.sweep.missing, {
@@ -1127,7 +1322,43 @@ export const missing = internalMutation({
         cursor: null,
       });
     } else {
-      await ctx.db.patch(runId, { finishedAt: now });
+      await ctx.scheduler.runAfter(0, internal.sweep.prune, {
+        ...job,
+        cursor: null,
+      });
+    }
+    return null;
+  },
+});
+
+/**
+ * Drops the sightings of the run's account and kind that no listing has
+ * touched since the run started (their resources are gone), `MISSING_BATCH`
+ * a step; then the run finishes.
+ */
+export const prune = internalMutation({
+  args: { ...vRunJob, cursor: v.union(v.string(), v.null()) },
+  returns: v.null(),
+  handler: async (ctx, { runId, configHash, cursor }) => {
+    const run = await ctx.db.get(runId);
+    if (run === null || run.finishedAt !== undefined) return null;
+    const page = await ctx.db
+      .query("sightings")
+      .withIndex("by_provider_id", (q) =>
+        q.eq("account", run.account).eq("kind", run.kind),
+      )
+      .paginate({ numItems: MISSING_BATCH, cursor });
+    for (const seen of page.page) {
+      if (seen.lastSeen < run.startedAt) await ctx.db.delete(seen._id);
+    }
+    if (!page.isDone) {
+      await ctx.scheduler.runAfter(0, internal.sweep.prune, {
+        runId,
+        configHash,
+        cursor: page.continueCursor,
+      });
+    } else {
+      await ctx.db.patch(runId, { finishedAt: Date.now() });
     }
     return null;
   },
