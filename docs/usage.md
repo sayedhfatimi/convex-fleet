@@ -81,4 +81,6 @@ export const tenantUsage = internalAction({
 
 ## What it costs to read
 
+With [`retention.rows`](reference/fleet-client.md#optionsretention) on, rows that ended longer ago than `rows` are purged and drop out of usage, so a period that ended before then is incomplete ([The register](the-register.md#retention)).
+
 Usage reads every row of its scope (a tenant, or every tenant; a kind, or every kind) created before `to`, including rows deleted long before `from`, so its cost grows with the register's history. Read it from an action, or page it, and narrow it by tenant where you can.

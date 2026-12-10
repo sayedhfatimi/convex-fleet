@@ -27,7 +27,7 @@ So a resource whose create reply was lost can be found again by its token wherev
 - `failure`: why a row failed, or what is going wrong with it;
 - `observed`: what the provider last reported (`state`), when (`at`), and `missing` with `missingSince` once the sweep found it gone.
 
-Rows stay in the register after their resource is deleted, as `deleted`, so [usage](usage.md) can count them.
+Rows stay in the register after their resource is deleted, as `deleted`, so [usage](usage.md) can count them, until [retention](#retention) purges them, if you turn it on.
 
 ## Reconciliation
 
@@ -39,6 +39,31 @@ A create whose reply was lost (a timeout, a dropped connection, a provider error
 A row stuck `creating` for 15 minutes (its action died) becomes `unknown` and is looked up the same way. A kind that carries no fleet id can't be found by token, so its ambiguous create is `failed` as `unverifiable` at once. `tick` also retries stuck deletes, reads pending images, brings made firewalls to their declared rules, and is the backstop for boot deadlines.
 
 The sweep is the other half: it lists what each account holds and compares it with the rows ([The sweep](the-sweep.md)).
+
+## Retention
+
+Without [`retention`](reference/fleet-client.md#optionsretention), nothing is ever purged: every row stays, `deleted` and `failed` ones included. With `retention.rows` set, each [`tick`](reference/background.md#tick) purges rows that became `deleted` or `failed` longer ago than that duration:
+
+```ts
+/** Keeps a month of ended rows and three months of sweep history. */
+export const keepTheRecent: FleetOptions["retention"] = {
+  rows: "30d",
+  sweep: "90d",
+};
+```
+
+A row is never purged while any of these holds:
+
+- it is protected;
+- it is live (any status but `deleted` and `failed`);
+- its resource may still exist: a create whose outcome could never be known (`unverifiable`), a row failed because its token wasn't found (for 24 hours after it failed, since a slow snapshot may still appear), or a row whose resource the sweep has seen since the row ended (listed it, or last found it with anything but a delete, such as a `late` image);
+- it is part of a region create's failover chain and any attempt in that chain is live. A chain is purged only whole, once every row in it qualifies, so `get` of the first id keeps working while the chain is live.
+
+A row kept for one of these reasons is looked at again a `rows` later. Each tick purges at most 50 register rows, after its reconciliation, so a backlog clears over successive ticks and never delays reconciliation. Rows that became `deleted` or `failed` before 0.1.1 have no end time recorded and are never purged.
+
+A purged row is gone: `get` of its id returns `null`, and a surviving row that names it (a server's `reservedIp`, `firewalls` or `keyRows`, an image's `source` or `group`) keeps the id. A resource that appears at the provider after its row is purged has no row, so the sweep treats it as an orphan.
+
+**Usage:** a purged row drops out of [usage](usage.md). With `retention.rows` on, `usage` over a period that ended longer ago than `rows` is incomplete: read the figures you need to keep before then.
 
 ## Listing rows
 

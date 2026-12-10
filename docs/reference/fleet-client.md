@@ -232,6 +232,8 @@ What [`tick`](background.md#tick) purges, and after how long. Optional: without 
 - A purged row drops out of [`usage`](register.md#usage): with `rows` set, `usage` over a period that ended longer ago than `rows` is incomplete. `get` of a purged row's id returns `null`; a surviving row that names it (a server's `reservedIp`, `firewalls` and `keyRows`, an image's `source` and `group`) keeps the id.
 - Rows that became `deleted` or `failed` before 0.1.1 are never purged.
 
+**See also:** [The register](../the-register.md#retention), [The sweep](../the-sweep.md#retention).
+
 ## `options.bootDeadline`
 
 ```ts

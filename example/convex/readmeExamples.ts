@@ -334,6 +334,14 @@ export const adoptionReport = internalQuery({
 /** A new deployment's sweep: it reports what it would delete, and touches nothing younger than two hours. */
 export const watchFirst: FleetOptions["sweep"] = { dryRun: true, grace: "2h" };
 
+// --- Retention ---------------------------------------------------------------------
+
+/** Keeps a month of ended rows and three months of sweep history. */
+export const keepTheRecent: FleetOptions["retention"] = {
+  rows: "30d",
+  sweep: "90d",
+};
+
 /** What one sweep run (an account and a kind) found. */
 export const sweepFindings = internalQuery({
   args: { runId: v.string() },

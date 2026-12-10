@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.1 (unreleased)
+
+- **Retention**, opt in: `retention: { rows?, sweep? }` in the options, each a duration ([The register](https://convex-fleet.dev/the-register/#retention), [The sweep](https://convex-fleet.dev/the-sweep/#retention)). Without it, nothing is purged, as in 0.1.0.
+  - `rows`: `tick` purges register rows that became `deleted` or `failed` longer ago, in bounded batches after its reconciliation. It never purges a protected row, a live row, a row whose resource may still exist (an `unverifiable` create, a row failed by a miss for 24 hours after, a row the sweep has seen since it ended), or a failover chain while any attempt in it is live; a chain goes only whole. Rows that ended before 0.1.1 are never purged. Purged rows drop out of `usage`.
+  - `sweep`: `tick` purges finished sweep and adoption runs older than that, with their findings, and sightings not listed for that long. A run still going is kept.
+  - `retention` is part of the stored configuration, so changing it changes the config hash.
+
 ## 0.1.0 (2026-12-10)
 
 The first release: a Convex component that creates, tracks and deletes cloud servers and the resources around them on Hetzner, AWS, Vultr, Linode and DigitalOcean. It provisions and records; it doesn't run a lifecycle.

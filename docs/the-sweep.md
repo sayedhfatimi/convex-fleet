@@ -60,6 +60,14 @@ With `sweep.dryRun`, every delete becomes a `wouldDelete` finding and a `sweepRe
 export const watchFirst: FleetOptions["sweep"] = { dryRun: true, grace: "2h" };
 ```
 
+## Retention
+
+Every run's findings and every sighting stay unless you turn on [`retention.sweep`](reference/fleet-client.md#optionsretention). With it set, each [`tick`](reference/background.md#tick) purges sweep runs, and [adoption](adoption.md) runs, that finished longer ago than that duration, with their findings, and the sightings (when a resource without a creation time was first and last listed) the sweep hasn't listed for that long. A run still going is never purged, and each tick deletes at most 50 of these, so a backlog clears over successive ticks.
+
+[`sweepReport`](reference/background.md#sweepreport) of a purged run returns `null`. An orphan's delete that lands after its run was purged is not recorded on any run. Purging a resource's sighting only restarts its grace if it is listed again.
+
+`retention.rows` keeps a row the sweep last found still there after the row ended, and reads that from the findings, so set `retention.sweep` longer than the time between two sweeps.
+
 ## Reading a run
 
 [`sweepReport`](reference/background.md#sweepreport) returns a run's counters and its first 1,000 findings (`more` when there are more), each with the provider id, the location, the row id if there is one, the action (`deleted`, `wouldDelete` or `reported`) and the reason:
