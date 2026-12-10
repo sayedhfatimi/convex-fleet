@@ -1,0 +1,30 @@
+{
+  "image": {
+    "id": 42,
+    "type": "snapshot",
+    "status": "available",
+    "name": null,
+    "description": "golden",
+    "image_size": 2.3,
+    "disk_size": 10,
+    "created": "2016-01-30T23:55:00Z",
+    "created_from": {
+      "id": 1,
+      "name": "Server"
+    },
+    "bound_to": null,
+    "os_flavor": "ubuntu",
+    "os_version": "24.04",
+    "rapid_deploy": false,
+    "protection": {
+      "delete": false
+    },
+    "deprecation": null,
+    "deleted": null,
+    "labels": {
+      "convex-fleet/fleet": "otherfleet",
+      "convex-fleet/token": "zyxwvutsrqponmlk"
+    },
+    "architecture": "x86"
+  }
+}

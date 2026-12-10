@@ -1,0 +1,42 @@
+{
+  "images": [
+    {
+      "id": 42,
+      "type": "snapshot",
+      "status": "available",
+      "name": null,
+      "description": "golden",
+      "image_size": 2.3,
+      "disk_size": 10,
+      "created": "2016-01-30T23:55:00Z",
+      "created_from": {
+        "id": 1,
+        "name": "Server"
+      },
+      "bound_to": null,
+      "os_flavor": "ubuntu",
+      "os_version": "24.04",
+      "rapid_deploy": false,
+      "protection": {
+        "delete": false
+      },
+      "deprecation": null,
+      "deleted": null,
+      "labels": {
+        "convex-fleet/fleet": "testfleet",
+        "convex-fleet/token": "abcdefghijklmnop"
+      },
+      "architecture": "x86"
+    }
+  ],
+  "meta": {
+    "pagination": {
+      "page": 1,
+      "per_page": 50,
+      "previous_page": null,
+      "next_page": null,
+      "last_page": 1,
+      "total_entries": 1
+    }
+  }
+}

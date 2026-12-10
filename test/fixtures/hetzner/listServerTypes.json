@@ -1,0 +1,120 @@
+{
+  "server_types": [
+    {
+      "id": 1,
+      "name": "cpx22",
+      "description": "CPX22",
+      "cores": 2,
+      "memory": 4,
+      "disk": 80,
+      "prices": [
+        {
+          "location": "fsn1",
+          "price_hourly": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          },
+          "price_monthly": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          },
+          "included_traffic": 654321,
+          "price_per_tb_traffic": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          }
+        },
+        {
+          "location": "nbg1",
+          "price_hourly": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          },
+          "price_monthly": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          },
+          "included_traffic": 654321,
+          "price_per_tb_traffic": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          }
+        }
+      ],
+      "storage_type": "local",
+      "cpu_type": "shared",
+      "category": "Shared vCPU",
+      "architecture": "x86",
+      "deprecation": null,
+      "locations": [
+        {
+          "id": 42,
+          "name": "fsn1",
+          "deprecation": null,
+          "recommended": true,
+          "available": true
+        },
+        {
+          "id": 2,
+          "name": "nbg1",
+          "deprecation": {
+            "announced": "2018-02-28T00:00:00Z",
+            "unavailable_after": "2018-05-31T00:00:00Z"
+          },
+          "available": false,
+          "recommended": false
+        }
+      ]
+    },
+    {
+      "id": 45,
+      "name": "cax11",
+      "description": "CAX11",
+      "cores": 2,
+      "memory": 4,
+      "disk": 40,
+      "prices": [
+        {
+          "location": "fsn1",
+          "price_hourly": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          },
+          "price_monthly": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          },
+          "included_traffic": 654321,
+          "price_per_tb_traffic": {
+            "net": "1.0000",
+            "gross": "1.1900"
+          }
+        }
+      ],
+      "storage_type": "local",
+      "cpu_type": "shared",
+      "category": "Shared vCPU",
+      "architecture": "arm",
+      "deprecation": null,
+      "locations": [
+        {
+          "id": 42,
+          "name": "fsn1",
+          "deprecation": null,
+          "recommended": false,
+          "available": false
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "pagination": {
+      "page": 1,
+      "per_page": 50,
+      "previous_page": null,
+      "next_page": null,
+      "last_page": 1,
+      "total_entries": 1
+    }
+  }
+}

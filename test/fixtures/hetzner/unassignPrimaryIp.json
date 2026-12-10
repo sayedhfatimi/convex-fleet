@@ -1,0 +1,24 @@
+{
+  "action": {
+    "id": 13,
+    "command": "unassign_primary_ip",
+    "status": "running",
+    "progress": 0,
+    "started": "2016-01-30T23:50:00Z",
+    "finished": null,
+    "resources": [
+      {
+        "id": 42,
+        "type": "server"
+      },
+      {
+        "id": 4711,
+        "type": "primary_ip"
+      }
+    ],
+    "error": {
+      "code": "action_failed",
+      "message": "Action failed"
+    }
+  }
+}

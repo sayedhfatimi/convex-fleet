@@ -1,0 +1,35 @@
+{
+  "primary_ip": {
+    "id": 42,
+    "name": "my-resource",
+    "labels": {
+      "environment": "prod"
+    },
+    "created": "2016-01-30T23:55:00Z",
+    "blocked": false,
+    "location": {
+      "id": 42,
+      "name": "fsn1",
+      "description": "Falkenstein DC Park 1",
+      "country": "DE",
+      "city": "Falkenstein",
+      "latitude": 50.47612,
+      "longitude": 12.370071,
+      "network_zone": "eu-central"
+    },
+    "ip": "2001:db8::/64",
+    "dns_ptr": [
+      {
+        "ip": "2001:db8::1",
+        "dns_ptr": "server.example.com"
+      }
+    ],
+    "protection": {
+      "delete": false
+    },
+    "type": "ipv6",
+    "auto_delete": true,
+    "assignee_type": "server",
+    "assignee_id": 17
+  }
+}

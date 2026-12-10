@@ -1,0 +1,58 @@
+{
+  "images": [
+    {
+      "id": 42,
+      "type": "system",
+      "status": "available",
+      "name": "ubuntu-24.04",
+      "description": "Ubuntu 24.04 Standard 64 bit",
+      "image_size": 2.3,
+      "disk_size": 10,
+      "created": "2016-01-30T23:55:00Z",
+      "created_from": null,
+      "bound_to": null,
+      "os_flavor": "ubuntu",
+      "os_version": "24.04",
+      "rapid_deploy": false,
+      "protection": {
+        "delete": false
+      },
+      "deprecation": null,
+      "deleted": null,
+      "labels": {},
+      "architecture": "x86"
+    },
+    {
+      "id": 43,
+      "type": "system",
+      "status": "available",
+      "name": "ubuntu-24.04",
+      "description": "Ubuntu 24.04 Standard 64 bit",
+      "image_size": 2.3,
+      "disk_size": 10,
+      "created": "2016-01-30T23:55:00Z",
+      "created_from": null,
+      "bound_to": null,
+      "os_flavor": "ubuntu",
+      "os_version": "24.04",
+      "rapid_deploy": false,
+      "protection": {
+        "delete": false
+      },
+      "deprecation": null,
+      "deleted": null,
+      "labels": {},
+      "architecture": "arm"
+    }
+  ],
+  "meta": {
+    "pagination": {
+      "page": 1,
+      "per_page": 50,
+      "previous_page": null,
+      "next_page": null,
+      "last_page": 1,
+      "total_entries": 1
+    }
+  }
+}
