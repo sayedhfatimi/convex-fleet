@@ -62,6 +62,8 @@ const options = {
       inbound: [
         { protocol: "tcp", ports: "22", sources: ["203.0.113.0/24"] },
         { protocol: "icmp", sources: ["0.0.0.0/0"] },
+        // No ports: every port (Hetzner: proves it takes `1-65535`).
+        { protocol: "udp", sources: ["203.0.113.0/24"] },
       ],
     },
   ],

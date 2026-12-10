@@ -2,6 +2,7 @@ import { v } from "convex/values";
 import { hourlyPrices } from "../../../src/providers/aws/pricing.js";
 import { ec2 } from "../../../src/providers/aws/query.js";
 import { api } from "../../../src/providers/digitalocean/http.js";
+import { call as hetznerCall } from "../../../src/providers/hetzner/http.js";
 import { call as linodeCall } from "../../../src/providers/linode/http.js";
 import { adapterFor } from "../../../src/providers/registry.js";
 import type {
@@ -10,6 +11,7 @@ import type {
   ProviderCredentials,
   ProviderName,
 } from "../../../src/providers/types.js";
+import { call as vultrCall } from "../../../src/providers/vultr/http.js";
 import { credentialSecrets } from "../../../src/shared/http.js";
 import { scrub } from "../../../src/shared/scrub.js";
 import { xmlChildText, xmlItems } from "../../../src/shared/xml.js";
@@ -34,7 +36,7 @@ const KINDS = [
 ] as const;
 type Kind = (typeof KINDS)[number];
 
-const ACCOUNTS: Record<
+export const ACCOUNTS: Record<
   string,
   {
     provider: ProviderName;
@@ -59,7 +61,7 @@ const ACCOUNTS: Record<
 /** A page cap per listing: a throwaway account never comes near it. */
 const MAX_PAGES = 20;
 
-function credentialsOf(provider: ProviderName): ProviderCredentials {
+export function credentialsOf(provider: ProviderName): ProviderCredentials {
   const env = (name: string) => {
     const value = process.env[name];
     if (value === undefined || value === "") {
@@ -229,7 +231,7 @@ const bufferedFetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
   return await fetch(input, init);
 }) as typeof fetch;
 
-function contextFor(credentials: ProviderCredentials): AdapterContext {
+export function contextFor(credentials: ProviderCredentials): AdapterContext {
   const secrets = credentialSecrets(credentials);
   return {
     credentials,
@@ -239,7 +241,10 @@ function contextFor(credentials: ProviderCredentials): AdapterContext {
   };
 }
 
-function described(e: unknown, credentials: ProviderCredentials): string {
+export function described(
+  e: unknown,
+  credentials: ProviderCredentials,
+): string {
   const text = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
   return scrub(text, credentialSecrets(credentials)).slice(0, 500);
 }
@@ -434,5 +439,37 @@ export const awsCatalog = internalAction({
       out.quotasError = described(e, credentials);
     }
     return out;
+  },
+});
+
+/**
+ * One read-only `GET` of a token provider's API, for checks the adapters
+ * don't expose (a server's actions, an image's status, an error reply).
+ * The reply is returned as the provider sent it, scrubbed of the token.
+ */
+export const raw = internalAction({
+  args: { account: v.string(), path: v.string() },
+  handler: async (_ctx, { account, path }) => {
+    const decl = ACCOUNTS[account];
+    if (decl === undefined) throw new Error(`unknown account "${account}"`);
+    if (!path.startsWith("/")) throw new Error("a path starts with /");
+    const credentials = credentialsOf(decl.provider);
+    const actx = contextFor(credentials);
+    try {
+      switch (decl.provider) {
+        case "hetzner":
+          return await hetznerCall(actx, "GET", path);
+        case "vultr":
+          return await vultrCall(actx, "GET", path);
+        case "linode":
+          return await linodeCall(actx, "GET", path);
+        case "digitalocean":
+          return await api(actx, "GET", path);
+        case "aws":
+          throw new Error("AWS takes no path");
+      }
+    } catch (e) {
+      return { error: described(e, credentials) };
+    }
   },
 });

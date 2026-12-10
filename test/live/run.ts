@@ -17,6 +17,20 @@
  *   bun test/live/run.ts sync                          queue a catalog sync of every account
  *   bun test/live/run.ts catalog <account> [type…]     cheapest types, and the named ones
  *   bun test/live/run.ts aws-catalog                   AWS offerings, prices and quotas
+ *   bun test/live/run.ts create <name> <account> <location> <type> <image> [json]
+ *                                                      a server (base image), expiring in 25 min
+ *   bun test/live/run.ts reserve <name> <account> <location>  a reserved IP
+ *   bun test/live/run.ts snapshot <server> <name>      an image of a server
+ *   bun test/live/run.ts copy <image> <location>       an image copied to a location
+ *   bun test/live/run.ts power <id> on|off|reboot
+ *   bun test/live/run.ts delete <id>
+ *   bun test/live/run.ts rows <kind>                   every row of a kind
+ *   bun test/live/run.ts sweep <account> [live]        one account's sweep (dry unless live)
+ *   bun test/live/run.ts sweep-report <runId>
+ *   bun test/live/run.ts token                         a fresh row token
+ *   bun test/live/run.ts plant <json>                  a resource with no row (plant.ts)
+ *   bun test/live/run.ts unplant <json>                delete a planted test resource
+ *   bun test/live/run.ts raw <account> <path>          one read-only GET of the provider's API
  *   bun test/live/run.ts get <id>                      a row
  *   bun test/live/run.ts events [id]                   events, newest first
  *   bun test/live/run.ts wait <id> <status>[,<status>…] [minutes]
@@ -29,6 +43,18 @@ import { join } from "node:path";
 const ROOT = join(import.meta.dirname, "..", "..");
 const DEPLOYMENT = "dev:decisive-dragon-745";
 const ACCOUNTS = ["hetzner", "vultr", "linode", "digitalocean", "aws"];
+/** Every resource the tests make is named with this. */
+const PREFIX = "cflt-";
+/** A server lives 25 minutes at most, as a backstop (the cost rules allow 30). */
+const LIFETIME_MS = 25 * 60_000;
+
+function named(name: string | undefined): string {
+  if (name === undefined || !name.startsWith(PREFIX)) {
+    throw new Error(`names start with ${PREFIX}`);
+  }
+  return name;
+}
+
 const AWS_TYPES = [
   "t4g.nano",
   "t3.nano",
@@ -117,6 +143,86 @@ async function main(argv: string[]): Promise<void> {
           locations: ["eu-central-1"],
         }),
       );
+      return;
+    case "create": {
+      const [name, account, location, serverType, image, extra] = rest;
+      print(
+        run("fleet:createServer", {
+          input: {
+            name: named(name),
+            account,
+            location,
+            serverType,
+            image: { base: image },
+            expiresAt: Date.now() + LIFETIME_MS,
+            ...(extra === undefined ? {} : JSON.parse(extra)),
+          },
+        }),
+      );
+      return;
+    }
+    case "reserve": {
+      const [name, account, location] = rest;
+      print(
+        run("fleet:createReservedIp", {
+          input: { name: named(name), account, location },
+        }),
+      );
+      return;
+    }
+    case "snapshot":
+      print(
+        run("fleet:snapshot", {
+          input: { server: rest[0], name: named(rest[1]) },
+        }),
+      );
+      return;
+    case "copy":
+      print(run("fleet:copy", { image: rest[0], location: rest[1] }));
+      return;
+    case "power":
+      print(run("fleet:power", { id: rest[0], action: rest[1] }));
+      return;
+    case "delete":
+      print(run("fleet:remove", { id: rest[0] }));
+      return;
+    case "rows": {
+      const rows: unknown[] = [];
+      let cursor: string | null = null;
+      for (;;) {
+        const page = run("fleet:list", {
+          input: {
+            kind: rest[0],
+            paginationOpts: { numItems: 100, cursor },
+          },
+        }) as { page: unknown[]; isDone: boolean; continueCursor: string };
+        rows.push(...page.page);
+        if (page.isDone) break;
+        cursor = page.continueCursor;
+      }
+      print(rows);
+      return;
+    }
+    case "sweep":
+      print(run("fleet:sweep", { account: rest[0], live: rest[1] === "live" }));
+      return;
+    case "sweep-report":
+      print(run("fleet:sweepReport", { runId: rest[0] }));
+      return;
+    case "token":
+      print(run("plant:token"));
+      return;
+    case "plant": {
+      const args = JSON.parse(rest[0] ?? "{}") as { name?: string };
+      named(args.name);
+      print(run("plant:plant", args));
+      return;
+    }
+    case "unplant":
+      print(run("plant:remove", JSON.parse(rest[0] ?? "{}")));
+      return;
+    case "raw":
+      print(run("inventory:raw", { account: rest[0], path: rest[1] }));
       return;
     case "get":
       print(run("fleet:get", { id: rest[0] }));

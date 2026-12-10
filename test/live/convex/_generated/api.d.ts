@@ -13,6 +13,7 @@ import type * as crons from "../crons.js";
 import type * as fleet from "../fleet.js";
 import type * as http from "../http.js";
 import type * as inventory from "../inventory.js";
+import type * as plant from "../plant.js";
 
 import type {
   ApiFromModules,
@@ -26,6 +27,7 @@ declare const fullApi: ApiFromModules<{
   fleet: typeof fleet;
   http: typeof http;
   inventory: typeof inventory;
+  plant: typeof plant;
 }>;
 
 /**
