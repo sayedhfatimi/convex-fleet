@@ -13,6 +13,11 @@ import type {
   CatalogLocation,
   CatalogType,
   FleetAdapter,
+  ProviderFirewall,
+  ProviderImage,
+  ProviderReservedIp,
+  ProviderServer,
+  ProviderSshKey,
 } from "../providers/types.js";
 import type {
   Capabilities,
@@ -53,6 +58,71 @@ describe("FleetAdapter", () => {
     if (adapter.servers.power) void adapter.servers.power(ctx, "id", "on");
   });
 
+  test("firewalls, keys and images can be read and carry the fleet id in place", () => {
+    const fw = adapter.firewalls;
+    if (fw) {
+      expectTypeOf(fw.get).parameters.toEqualTypeOf<
+        [AdapterContext, string, (string | undefined)?]
+      >();
+      expectTypeOf(
+        fw.get,
+      ).returns.resolves.toEqualTypeOf<ProviderFirewall | null>();
+      // @ts-expect-error setCarrier is absent where the provider can't write it
+      void fw.setCarrier(ctx, "id", "prod1", "t");
+      if (fw.setCarrier) void fw.setCarrier(ctx, "id", "prod1", "t", "loc");
+    }
+    const keys = adapter.sshKeys;
+    if (keys) {
+      expectTypeOf(
+        keys.get,
+      ).returns.resolves.toEqualTypeOf<ProviderSshKey | null>();
+      if (keys.setCarrier) void keys.setCarrier(ctx, "id", "prod1", "t");
+    }
+    const images = adapter.images;
+    if (images?.setCarrier) void images.setCarrier(ctx, "id", "prod1", "t");
+  });
+
+  test("provider shapes carry the raw labels or tags (adoption by label)", () => {
+    const carrier = null;
+    const raw = { labels: { env: "prod" }, tags: ["web"] };
+    const server: ProviderServer = {
+      providerId: "1",
+      name: "n",
+      location: "l",
+      serverType: "t",
+      state: "running",
+      carrier,
+      ...raw,
+    };
+    const ip: ProviderReservedIp = {
+      providerId: "1",
+      ip: "192.0.2.1",
+      location: "l",
+      carrier,
+      ...raw,
+    };
+    const fw: ProviderFirewall = {
+      providerId: "1",
+      name: "n",
+      carrier,
+      ...raw,
+    };
+    const key: ProviderSshKey = { providerId: "1", name: "n", carrier, ...raw };
+    const image: ProviderImage = {
+      providerId: "1",
+      name: "n",
+      state: "available",
+      carrier,
+      ...raw,
+    };
+    for (const shape of [server, ip, fw, key, image]) {
+      expectTypeOf(shape.labels).toEqualTypeOf<
+        Record<string, string> | undefined
+      >();
+      expectTypeOf(shape.tags).toEqualTypeOf<string[] | undefined>();
+    }
+  });
+
   test("the required core is always there", () => {
     expectTypeOf(adapter.servers.create).toBeFunction();
     expectTypeOf(adapter.servers.findByToken).toBeFunction();
@@ -79,7 +149,7 @@ describe("Capabilities", () => {
     void missing;
   });
 
-  test("IdCarrier has no `inline` (Linode keys go inline with carrier `none`)", () => {
+  test("IdCarrier has no `inline` (inline-key providers use carrier `none`)", () => {
     // @ts-expect-error `inline` is an sshKeys capability, not a carrier
     const carrier: IdCarrier = "inline";
     void carrier;
@@ -117,6 +187,11 @@ describe("FleetOptions", () => {
     },
   });
 
+  const onEventVoid = internalMutationGeneric({
+    args: onEventArgs,
+    handler: async () => {},
+  });
+
   type Internal = FilterApi<
     ApiFromModules<{
       fleet: {
@@ -124,6 +199,7 @@ describe("FleetOptions", () => {
         credentialsAction: typeof credentialsAction;
         bootScript: typeof bootScript;
         onEvent: typeof onEvent;
+        onEventVoid: typeof onEventVoid;
       };
     }>,
     FunctionReference<"query" | "mutation" | "action", "internal">
@@ -141,6 +217,10 @@ describe("FleetOptions", () => {
       NonNullable<FleetOptions["bootScript"]>
     >();
     expectTypeOf<Fleet["onEvent"]>().toExtend<
+      NonNullable<FleetOptions["onEvent"]>
+    >();
+    // A hook that returns nothing fits too.
+    expectTypeOf<Fleet["onEventVoid"]>().toExtend<
       NonNullable<FleetOptions["onEvent"]>
     >();
   });

@@ -7,7 +7,7 @@ import { FleetError } from "./types.js";
 
 const FLEET_ID = /^[a-z0-9]{1,16}$/;
 const ROW_TOKEN = /^[a-z0-9]{16}$/;
-const APP_NAME = /^[a-z0-9][a-z0-9-]{0,25}$/;
+const APP_NAME = /^[a-z0-9](?:[a-z0-9-]{0,24}[a-z0-9])?$/;
 const CARRIER = /(?:^|-)cf-([a-z0-9]{1,16})-([a-z0-9]{16})$/;
 
 /** The longest app name `nameWithCarrier` takes: with the carrier, 63 characters. */
@@ -66,8 +66,9 @@ export function carrierToken(fleetId: string, token: string): string {
 
 /**
  * The app's name with the carrier appended. `appName` is `[a-z0-9-]`, at
- * most 26 characters and not led by a hyphen, so the whole stays a valid
- * hostname of at most 63 characters.
+ * most 26 characters, and neither starts nor ends with a hyphen (no `--`
+ * before the carrier), so the whole stays a valid hostname of at most 63
+ * characters.
  */
 export function nameWithCarrier(
   appName: string,
@@ -77,7 +78,7 @@ export function nameWithCarrier(
   if (!APP_NAME.test(appName)) {
     throw new FleetError(
       "VALIDATION",
-      `a name is 1 to ${MAX_APP_NAME} lower-case letters, digits and hyphens, not led by a hyphen`,
+      `a name is 1 to ${MAX_APP_NAME} lower-case letters, digits and hyphens, not starting or ending with a hyphen`,
     );
   }
   return `${appName}-${carrierToken(fleetId, token)}`;

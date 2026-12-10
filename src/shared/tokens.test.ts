@@ -128,6 +128,16 @@ describe("nameWithCarrier", () => {
       "VALIDATION",
     );
   });
+  test("rejects a trailing hyphen, which would put `--` before the carrier", () => {
+    for (const app of ["ab-", "a-", "bot-abc-"]) {
+      expect(
+        codeOf(() => nameWithCarrier(app, "prod1", t)),
+        app,
+      ).toBe("VALIDATION");
+    }
+    expect(nameWithCarrier("a", "prod1", t)).toBe(`a-cf-prod1-${t}`);
+    expect(nameWithCarrier("a-b", "prod1", t)).toBe(`a-b-cf-prod1-${t}`);
+  });
   test("rejects characters outside [a-z0-9-] and an empty or hyphen-led name", () => {
     for (const app of ["", "Bot", "bot_1", "bot.1", "-bot"]) {
       expect(

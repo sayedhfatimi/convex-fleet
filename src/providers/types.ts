@@ -37,12 +37,21 @@ export type ListFilter = { location?: string; cursor?: string };
 // ---------------------------------------------------------------------------
 // Provider-side shapes. `carrier` is what the resource carries in the place
 // its adapter declares, parsed exactly, or `null`. `createdAt` is the
-// provider's creation time (ms), where it gives one.
+// provider's creation time (ms), where it gives one. `labels` and `tags` are
+// the resource's raw labels or tags as `get` and `list` read them (adoption
+// matches on them): `labels` where the provider's are key/value, `tags`
+// where they are bare strings.
 // ---------------------------------------------------------------------------
+
+/** A resource's raw labels or tags, as the provider lists them. */
+export type RawLabels = {
+  labels?: Record<string, string>;
+  tags?: string[];
+};
 
 export type ServerState = "pending" | "running" | "off" | "deleting" | "other";
 
-export type ProviderServer = {
+export type ProviderServer = RawLabels & {
   providerId: string;
   name: string;
   location: string;
@@ -54,7 +63,7 @@ export type ProviderServer = {
   createdAt?: number;
 };
 
-export type ProviderReservedIp = {
+export type ProviderReservedIp = RawLabels & {
   providerId: string;
   ip: string;
   location: string;
@@ -64,7 +73,7 @@ export type ProviderReservedIp = {
   createdAt?: number;
 };
 
-export type ProviderFirewall = {
+export type ProviderFirewall = RawLabels & {
   providerId: string;
   name: string;
   /** Where the provider scopes firewalls to a location. */
@@ -73,7 +82,7 @@ export type ProviderFirewall = {
   createdAt?: number;
 };
 
-export type ProviderSshKey = {
+export type ProviderSshKey = RawLabels & {
   providerId: string;
   name: string;
   /** Where the provider scopes keys to a location. */
@@ -85,7 +94,7 @@ export type ProviderSshKey = {
 
 export type ImageState = "pending" | "available" | "other";
 
-export type ProviderImage = {
+export type ProviderImage = RawLabels & {
   providerId: string;
   name: string;
   /** Where the provider makes images regional. */
@@ -311,6 +320,11 @@ export interface FleetAdapter {
       serverId: string,
       location?: string,
     ): Promise<void>;
+    get(
+      ctx: AdapterContext,
+      id: string,
+      location?: string,
+    ): Promise<ProviderFirewall | null>;
     list(ctx: AdapterContext, f: ListFilter): Promise<Page<ProviderFirewall>>;
     findByToken(
       ctx: AdapterContext,
@@ -318,10 +332,23 @@ export interface FleetAdapter {
       location?: string,
     ): Promise<ProviderFirewall | null>;
     delete(ctx: AdapterContext, id: string, location?: string): Promise<void>;
+    /** Puts the carrier on an existing firewall in place (adoption). */
+    setCarrier?(
+      ctx: AdapterContext,
+      id: string,
+      fleetId: string,
+      token: string,
+      location?: string,
+    ): Promise<void>;
   };
 
   sshKeys?: {
     create(ctx: AdapterContext, i: CreateSshKeyInput): Promise<ProviderSshKey>;
+    get(
+      ctx: AdapterContext,
+      id: string,
+      location?: string,
+    ): Promise<ProviderSshKey | null>;
     list(ctx: AdapterContext, f: ListFilter): Promise<Page<ProviderSshKey>>;
     findByToken(
       ctx: AdapterContext,
@@ -329,6 +356,14 @@ export interface FleetAdapter {
       location?: string,
     ): Promise<ProviderSshKey | null>;
     delete(ctx: AdapterContext, id: string, location?: string): Promise<void>;
+    /** Puts the carrier on an existing key in place (adoption). */
+    setCarrier?(
+      ctx: AdapterContext,
+      id: string,
+      fleetId: string,
+      token: string,
+      location?: string,
+    ): Promise<void>;
   };
 
   images?: {
@@ -347,6 +382,14 @@ export interface FleetAdapter {
       location?: string,
     ): Promise<ProviderImage | null>;
     delete(ctx: AdapterContext, id: string, location?: string): Promise<void>;
+    /** Puts the carrier on an existing image in place (adoption). */
+    setCarrier?(
+      ctx: AdapterContext,
+      id: string,
+      fleetId: string,
+      token: string,
+      location?: string,
+    ): Promise<void>;
     /** The provider image id of a public base image reference in a location. */
     resolveBase(
       ctx: AdapterContext,

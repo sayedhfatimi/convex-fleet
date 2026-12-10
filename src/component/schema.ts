@@ -59,10 +59,13 @@ export default defineSchema({
     keyRows: v.optional(v.array(v.id("resources"))),
     costAtCreation: v.optional(vCost),
     bootParams: v.optional(vBootParams),
-    /** The booted signal: the token's SHA-256 (cleared once used) and the deadline. */
+    /**
+     * The booted signal: the booted token's SHA-256 (unset once used, so the
+     * URL is single-use), the deadline, and when the server called.
+     */
     boot: v.optional(
       v.object({
-        tokenHash: v.string(),
+        tokenHash: v.optional(v.string()),
         deadline: v.optional(v.number()),
         bootedAt: v.optional(v.number()),
       }),
