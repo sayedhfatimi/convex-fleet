@@ -5,7 +5,7 @@
  * most two servers alive. It logs one JSON line per event to the log file
  * (IPv4 addresses redacted to 192.0.2.x) and prints a summary.
  *
- *   bun test/live/steps.ts <vultr|linode|aws|digitalocean> <log file>
+ *   FLEET_LIVE_DEPLOYMENT=dev:<name> bun test/live/steps.ts <vultr|linode|aws|digitalocean> <log file>
  *
  * Steps: 1 create and boot (firewall and key set declared), reboot, off;
  * 3 snapshot while off (AWS: copy to eu-west-1, then deregister both),
@@ -19,9 +19,9 @@
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { liveDeployment } from "./deployment.js";
 
 const ROOT = join(import.meta.dirname, "..", "..");
-const DEPLOYMENT = "dev:decisive-dragon-745";
 
 type Config = {
   location: string;
@@ -71,12 +71,7 @@ const cfg = CONFIG[account];
 if (cfg === undefined || logFile === "") {
   throw new Error("usage: steps.ts <vultr|linode|aws|digitalocean> <log>");
 }
-const env = readFileSync(join(ROOT, ".env.local"), "utf8");
-if (
-  !env.split("\n").some((l) => l.trim() === `CONVEX_DEPLOYMENT=${DEPLOYMENT}`)
-) {
-  throw new Error(`.env.local is not ${DEPLOYMENT}: refusing to run`);
-}
+liveDeployment(process.env, readFileSync(join(ROOT, ".env.local"), "utf8"));
 
 const redact = (text: string) =>
   text.replace(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g, "192.0.2.x");

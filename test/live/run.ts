@@ -1,9 +1,9 @@
 /**
  * Task 19's live-test driver. It runs the live app's functions
- * (`test/live/convex`) on the throwaway `convex-fleet-livetest` dev
- * deployment through `bunx convex run`, and prints JSON. It refuses any
+ * (`test/live/convex`) on a throwaway dev deployment through `bunx convex run`, and prints JSON. It refuses any
  * other deployment, and never prints a secret: the functions it calls
- * return none.
+ * return none. `FLEET_LIVE_DEPLOYMENT` names the deployment (`dev:<name>`),
+ * and `.env.local` must name the same one.
  *
  * Deploying the app (once per change, from the repo root):
  *   1. point `convex.json`'s `functions` at `test/live/convex` (never
@@ -39,9 +39,9 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { liveDeployment } from "./deployment.js";
 
 const ROOT = join(import.meta.dirname, "..", "..");
-const DEPLOYMENT = "dev:decisive-dragon-745";
 const ACCOUNTS = ["hetzner", "vultr", "linode", "digitalocean", "aws"];
 /** Every resource the tests make is named with this. */
 const PREFIX = "cflt-";
@@ -66,14 +66,7 @@ const AWS_TYPES = [
 
 /** Refuses to run against anything but the live-test deployment. */
 function assertDeployment(): void {
-  const env = readFileSync(join(ROOT, ".env.local"), "utf8");
-  const line = env.split("\n").find((l) => l.startsWith("CONVEX_DEPLOYMENT="));
-  const value = line?.slice("CONVEX_DEPLOYMENT=".length).split("#")[0]?.trim();
-  if (value !== DEPLOYMENT) {
-    throw new Error(
-      `.env.local names ${JSON.stringify(value)}, not ${DEPLOYMENT}: refusing to run`,
-    );
-  }
+  liveDeployment(process.env, readFileSync(join(ROOT, ".env.local"), "utf8"));
 }
 
 /** Runs one of the live app's functions and parses its JSON result. */
