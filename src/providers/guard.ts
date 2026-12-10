@@ -12,7 +12,8 @@ export const KIND_GROUP = {
   image: "images",
 } as const satisfies Record<ResourceKind, string>;
 
-type Found = { providerId: string; carrier: Carrier | null };
+/** What `get` and `findByToken` return, for every kind. */
+export type Found = { providerId: string; carrier: Carrier | null };
 
 /** What every kind's group can do, whatever the kind. */
 export type KindOps = {
@@ -47,6 +48,34 @@ export function kindOps(adapter: FleetAdapter, kind: ResourceKind): KindOps {
 }
 
 /**
+ * Throws `FOREIGN` (naming only the kind, and that it was not `done`) unless
+ * a resource read from the provider is provably this fleet's: where the kind
+ * carries the fleet id, its carrier must name `fleetId`; where it carries
+ * nothing (`none`), the row's stored `rowFleetId` must equal `fleetId`.
+ */
+export function assertOwned(
+  adapter: FleetAdapter,
+  kind: ResourceKind,
+  found: Found,
+  a: { fleetId: string; rowFleetId?: string },
+  done: string,
+): void {
+  if (adapter.capabilities.carriers[kind] === "none") {
+    if (a.rowFleetId !== a.fleetId) {
+      throw new FleetError(
+        "FOREIGN",
+        `this ${kind} carries no fleet id and its row is not this fleet's; not ${done}`,
+      );
+    }
+  } else if (found.carrier?.fleetId !== a.fleetId) {
+    throw new FleetError(
+      "FOREIGN",
+      `this ${kind} does not carry this fleet's id; not ${done}`,
+    );
+  }
+}
+
+/**
  * Deletes a provider resource only if it is provably this fleet's. It reads
  * the resource first: gone is `"missing"`. Where the kind carries the fleet
  * id, the carrier must name `fleetId`; where it carries nothing (`none`),
@@ -65,19 +94,7 @@ export async function deleteOwned(
   const ops = kindOps(adapter, kind);
   const found = await ops.get(ctx, a.id, a.location);
   if (found === null) return "missing";
-  if (adapter.capabilities.carriers[kind] === "none") {
-    if (a.rowFleetId !== a.fleetId) {
-      throw new FleetError(
-        "FOREIGN",
-        `this ${kind} carries no fleet id and its row is not this fleet's; not deleted`,
-      );
-    }
-  } else if (found.carrier?.fleetId !== a.fleetId) {
-    throw new FleetError(
-      "FOREIGN",
-      `this ${kind} does not carry this fleet's id; not deleted`,
-    );
-  }
+  assertOwned(adapter, kind, found, a, "deleted");
   try {
     await ops.delete(ctx, a.id, a.location);
   } catch (e) {

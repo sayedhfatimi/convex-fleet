@@ -1,0 +1,262 @@
+import { v } from "convex/values";
+import { kindOps } from "../providers/guard.js";
+import { adapterFor } from "../providers/registry.js";
+import { isProviderCallError, RETRY_BEHAVIOR } from "../shared/classify.js";
+import {
+  DEFAULT_SWEEP_GRACE,
+  type FleetConfig,
+  type ProviderCredentials,
+  type ProviderName,
+  type ResourceStatus,
+} from "../shared/types.js";
+import { vFleetConfig } from "../shared/validators.js";
+import { internal } from "./_generated/api.js";
+import type { Doc } from "./_generated/dataModel.js";
+import {
+  type ActionCtx,
+  internalAction,
+  internalMutation,
+  type MutationCtx,
+  mutation,
+} from "./_generated/server.js";
+import {
+  adapterContext,
+  enqueueDelete,
+  type Job,
+  poolFor,
+  providerFailure,
+  requeueDelay,
+  rethrowScrubbed,
+  vJob,
+  withLease,
+} from "./calls.js";
+import { configByHash, graceMs, recordConfig } from "./config.js";
+import {
+  credentialSecrets,
+  describeError,
+  fleetErrorData,
+  forAccount,
+} from "./credentials.js";
+import {
+  becomeAmbiguous,
+  DELETE_GUARD_MS,
+  transition,
+  UNKNOWN_RECHECK_MS,
+} from "./resources.js";
+
+/** Rows one tick step takes on (each queues a job); more are left to a scheduled next step. */
+const TICK_BATCH = 100;
+
+/** The statuses `tick` looks at, each by `by_status_next` from 0 to now. */
+const DUE: readonly ResourceStatus[] = ["creating", "unknown", "deleting"];
+
+/**
+ * One reconciliation step, for the app's cron. Every row due by
+ * `nextCheckAt` is taken on, under `config` (the deployment's own):
+ * - `creating` past `CREATING_STUCK_MS`: its action is dead, so it becomes
+ *   `unknown` (or `failed` as `unverifiable`) and is looked up;
+ * - `unknown`: looked up by its token (`resolve`);
+ * - `deleting` (a delete that ran out of retries, or was never finished):
+ *   its delete is queued again.
+ * Each taken row's `nextCheckAt` moves on first, so a step never takes a
+ * row twice; past `TICK_BATCH` rows the rest go to a scheduled next step.
+ */
+export const tick = mutation({
+  args: { config: vFleetConfig },
+  returns: v.null(),
+  handler: async (ctx, { config }) => {
+    await recordConfig(ctx, config);
+    await runTick(ctx, config);
+    return null;
+  },
+});
+
+/** The next step of a tick that had more rows due than one step takes. */
+export const step = internalMutation({
+  args: { configHash: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { configHash }) => {
+    const config = await configByHash(ctx, configHash);
+    if (config !== null) await runTick(ctx, config);
+    return null;
+  },
+});
+
+async function runTick(ctx: MutationCtx, config: FleetConfig): Promise<void> {
+  const now = Date.now();
+  let budget = TICK_BATCH;
+  for (const status of DUE) {
+    const due = await ctx.db
+      .query("resources")
+      .withIndex("by_status_next", (q) =>
+        q.eq("status", status).gte("nextCheckAt", 0).lte("nextCheckAt", now),
+      )
+      .take(budget);
+    for (const row of due) await take(ctx, row, config, now);
+    budget -= due.length;
+    if (budget <= 0) {
+      await ctx.scheduler.runAfter(0, internal.reconcile.step, {
+        configHash: config.hash,
+      });
+      return;
+    }
+  }
+}
+
+async function take(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+  config: FleetConfig,
+  now: number,
+): Promise<void> {
+  const job: Job = { rowId: row._id, configHash: config.hash };
+  switch (row.status) {
+    case "creating": {
+      await becomeAmbiguous(
+        ctx,
+        row,
+        config,
+        "the create action never finished",
+      );
+      const after = await ctx.db.get(row._id);
+      if (after?.status === "unknown") {
+        await enqueueResolve(ctx, row.provider, job);
+      }
+      return;
+    }
+    case "unknown":
+      await transition(
+        ctx,
+        row,
+        { nextCheckAt: now + UNKNOWN_RECHECK_MS },
+        config,
+      );
+      await enqueueResolve(ctx, row.provider, job);
+      return;
+    case "deleting":
+      await transition(
+        ctx,
+        row,
+        { nextCheckAt: now + DELETE_GUARD_MS },
+        config,
+      );
+      await enqueueDelete(ctx, row.provider, job);
+      return;
+  }
+}
+
+async function enqueueResolve(
+  ctx: MutationCtx | ActionCtx,
+  provider: ProviderName,
+  job: Job,
+  runAfter?: number,
+): Promise<void> {
+  await poolFor(provider).enqueueAction(ctx, internal.reconcile.resolve, job, {
+    retry: RETRY_BEHAVIOR.read,
+    ...(runAfter === undefined ? {} : { runAfter }),
+  });
+}
+
+/**
+ * Looks an `unknown` row up at the provider by its token. Found, carrying
+ * the row's own fleet id: `created`, with what the provider reports. Not
+ * found: left `unknown` until the grace (`sweep.grace`) has passed since
+ * the row was created, then `failed` (a provider may not list a resource
+ * just made, as AWS's `InvalidInstanceID.NotFound` shows). A transient or
+ * throttled read is retried by the pool; other refusals are noted on the
+ * row and it is looked at again on a later tick.
+ */
+export const resolve = internalAction({
+  args: vJob,
+  returns: v.null(),
+  handler: async (ctx, job) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null || loaded.row.status !== "unknown") return null;
+    const { row, config } = loaded;
+    const adapter = adapterFor(row.provider);
+    const requeue = (runAfter: number) =>
+      enqueueResolve(ctx, row.provider, job, runAfter);
+    const note = (reason: string) =>
+      ctx.runMutation(internal.resources.noteFailure, { ...job, reason });
+    await withLease(
+      ctx,
+      config,
+      row,
+      () => requeue(requeueDelay()),
+      async () => {
+        let credentials: ProviderCredentials;
+        try {
+          credentials = await forAccount(ctx, config, row.account, "read");
+        } catch (e) {
+          await note(describeError(e, []));
+          return;
+        }
+        const secrets = credentialSecrets(credentials);
+        let found: Record<string, unknown> | null;
+        try {
+          found = (await kindOps(adapter, row.kind).findByToken(
+            adapterContext(credentials, secrets),
+            row.token,
+            row.location,
+          )) as Record<string, unknown> | null;
+        } catch (e) {
+          if (fleetErrorData(e)) {
+            await note(describeError(e, secrets));
+            return;
+          }
+          if (!isProviderCallError(e)) rethrowScrubbed(e, secrets);
+          const failure = await providerFailure(
+            e,
+            adapter,
+            "read",
+            secrets,
+            requeue,
+          );
+          if (failure !== "requeued") await note(failure);
+          return;
+        }
+        const carrier = found?.carrier as
+          | { fleetId?: string }
+          | null
+          | undefined;
+        if (found !== null && carrier?.fleetId === row.fleetId) {
+          const ip = found.ipv4 ?? found.ip;
+          await ctx.runMutation(internal.resources.markCreated, {
+            ...job,
+            providerId: found.providerId as string,
+            ...(typeof ip === "string" ? { ip } : {}),
+            state: typeof found.state === "string" ? found.state : "present",
+          });
+          return;
+        }
+        await ctx.runMutation(internal.reconcile.missed, job);
+      },
+    );
+    return null;
+  },
+});
+
+/** An `unknown` row its token didn't find: `failed` once the grace has passed since it was created. */
+export const missed = internalMutation({
+  args: vJob,
+  returns: v.null(),
+  handler: async (ctx, { rowId, configHash }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "unknown") return null;
+    const config = await configByHash(ctx, configHash);
+    if (config === null) return null;
+    const grace = graceMs(config);
+    if (Date.now() < row.createdAt + grace) return null;
+    await transition(
+      ctx,
+      row,
+      {
+        status: "failed",
+        failure: `not found at the provider by its token within ${config.sweep?.grace ?? DEFAULT_SWEEP_GRACE} of the create`,
+        nextCheckAt: undefined,
+      },
+      config,
+    );
+    return null;
+  },
+});

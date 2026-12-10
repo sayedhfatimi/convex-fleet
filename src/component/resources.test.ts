@@ -1,0 +1,502 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import {
+  type BootCall,
+  resetScript,
+  SCRIPT_MARKER,
+  script,
+  TEST_TOKEN,
+} from "../../test/app/script.js";
+import {
+  BOOT_URL_BASE,
+  COMPONENT_PATHS,
+  credentialsAction,
+  MINUTE,
+  NOW,
+  POOLS,
+  setup,
+} from "../../test/harness.js";
+import { FAKE_ERRORS } from "../providers/fake.js";
+import { resetAdapters } from "../providers/registry.js";
+import { ProviderCallError } from "../shared/classify.js";
+import { internal } from "./_generated/api.js";
+import schema from "./schema.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetAdapters();
+});
+
+/** Workpool's tables, and its batch worker's. */
+const WORKPOOL_TABLES = [
+  "globals",
+  "internalState",
+  "work",
+  "pendingStart",
+  "pendingCompletion",
+  "pendingCancelation",
+  "deadLetter",
+  "payload",
+];
+const BATCH_WORKER_TABLES = ["workers", "workerState"];
+
+/** Silences and records every console line. */
+function captureLogs(): string[] {
+  const lines: string[] = [];
+  const show = (x: unknown) =>
+    x instanceof Error
+      ? `${x.message} ${x.stack ?? ""} ${JSON.stringify((x as { data?: unknown }).data ?? null)}`
+      : typeof x === "string"
+        ? x
+        : JSON.stringify(x);
+  for (const level of ["log", "info", "warn", "error", "debug"] as const) {
+    vi.spyOn(console, level).mockImplementation((...args: unknown[]) => {
+      lines.push(args.map(show).join(" "));
+    });
+  }
+  return lines;
+}
+
+const callsOf = (fake: { calls: { method: string }[] }, method: string) =>
+  fake.calls.filter((c) => c.method === method);
+
+describe("create", () => {
+  test("create writes the row before the provider call", async () => {
+    const { fake, inComponent, create, settle, row, fleet, t } = setup();
+    const seen: Record<string, unknown>[] = [];
+    fake.onCall = async (call) => {
+      if (call.method !== "servers.create") return;
+      const { token } = call.args[0] as { token: string };
+      const all = await inComponent((ctx) =>
+        ctx.db.query("resources").collect(),
+      );
+      seen.push(...all.filter((r) => r.token === token));
+    };
+    const id = await create();
+    expect(await row(id)).toMatchObject({
+      kind: "server",
+      status: "requested",
+      account: "main",
+      provider: "hetzner",
+      fleetId: "dev",
+      desired: { present: true },
+    });
+    expect(callsOf(fake, "servers.create")).toEqual([]);
+    await settle();
+    expect(seen).toHaveLength(1);
+    expect(seen[0]).toMatchObject({ _id: id, status: "creating" });
+    const server = fake.resources("server")[0];
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      providerId: server?.providerId,
+      ip: server?.ipv4,
+      observed: { state: "running", at: expect.any(Number) },
+    });
+    expect(server?.carrier).toMatchObject({ fleetId: "dev" });
+    const info = await t.run((ctx) => fleet.get(ctx, id));
+    expect(info).toMatchObject({
+      id,
+      kind: "server",
+      status: "created",
+      name: "web-1",
+      location: "loc-a",
+      costAtCreation: { source: "unknown" },
+    });
+  });
+
+  test("the app's cost is recorded when the catalog has none", async () => {
+    const { created, row } = setup();
+    const id = await created({
+      cost: { hourly: "0.0100", monthly: "6.00", currency: "USD" },
+    });
+    expect((await row(id))?.costAtCreation).toEqual({
+      hourly: "0.0100",
+      monthly: "6.00",
+      currency: "USD",
+      source: "app",
+    });
+  });
+
+  test("capacity error fails the row with a scrubbed reason", async () => {
+    const { fake, created, row } = setup();
+    fake.fail("servers.create", 1, {
+      ...FAKE_ERRORS.capacity,
+      message: `no capacity for key ${TEST_TOKEN}`,
+    });
+    const id = await created();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/^capacity: no capacity for key \[redacted\]/);
+    expect(r?.failure).not.toContain(TEST_TOKEN);
+    expect(r?.nextCheckAt).toBeUndefined();
+    // A create is never retried.
+    expect(callsOf(fake, "servers.create")).toHaveLength(1);
+    expect(script.events).toContainEqual({
+      type: "status",
+      id,
+      status: "failed",
+      previous: "creating",
+    });
+  });
+
+  test("create without fleet id throws NO_FLEET_ID", async () => {
+    const { makeFleet, create, created, rows, t, fake } = setup();
+    const unset = makeFleet({ fleetId: "" });
+    await expect(create({}, unset)).rejects.toMatchObject({
+      data: { code: "NO_FLEET_ID" },
+    });
+    expect(await rows("resources")).toEqual([]);
+    const id = await created();
+    await expect(t.run((ctx) => unset.delete(ctx, id))).rejects.toMatchObject({
+      data: { code: "NO_FLEET_ID" },
+    });
+    expect(fake.resources("server")).toHaveLength(1);
+  });
+
+  test("credentials as an action handle are called with runAction", async () => {
+    const { created, row } = setup({
+      options: { credentials: { action: credentialsAction } },
+    });
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "created" });
+    expect(script.calls).toEqual([
+      { account: "main", purpose: "create", via: "action" },
+    ]);
+  });
+
+  test("credentials handle throwing gives CREDENTIALS", async () => {
+    const { fake, created, row } = setup();
+    script.respond = () => {
+      throw new Error(`the vault refused ${TEST_TOKEN}`);
+    };
+    const id = await created();
+    expect(await row(id)).toMatchObject({
+      status: "failed",
+      failure: "CREDENTIALS: credentials callback failed",
+    });
+    script.respond = () => null;
+    const none = await created({ name: "web-2" });
+    expect((await row(none))?.failure).toMatch(/^CREDENTIALS: /);
+    expect(fake.calls).toEqual([]);
+  });
+
+  test("killed create action leaves the row unknown", async () => {
+    const { create, row, inComponent, settle, fake } = setup();
+    const id = await create();
+    const configHash = (await row(id))?.configHash;
+    // The action moved the row to `creating`, then was killed: no catch ran.
+    await inComponent((ctx) => ctx.db.patch(id, { status: "creating" }));
+    await inComponent((ctx) =>
+      ctx.runMutation(internal.resources.createDone, {
+        workId: "work-1",
+        context: { rowId: id, configHash },
+        result: { kind: "failed", error: "action timed out" },
+      }),
+    );
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "unknown" });
+    expect(r?.nextCheckAt).toBeGreaterThan(NOW);
+    // The queued create finds the row no longer `requested`: no call.
+    await settle();
+    expect(fake.calls).toEqual([]);
+
+    // A canceled job whose row never left `requested` is unknown too.
+    const other = await create({ name: "web-2" });
+    await inComponent((ctx) =>
+      ctx.runMutation(internal.resources.createDone, {
+        workId: "work-2",
+        context: { rowId: other, configHash },
+        result: { kind: "canceled" },
+      }),
+    );
+    expect(await row(other)).toMatchObject({ status: "unknown" });
+  });
+
+  test("per-account lease caps concurrent provider calls at 4", async () => {
+    const { fake, create, settle, rows, row } = setup();
+    let active = 0;
+    let peak = 0;
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    fake.onCall = async (call) => {
+      if (call.method !== "servers.create") return;
+      active++;
+      peak = Math.max(peak, active);
+      await gate;
+      active--;
+    };
+    const ids: string[] = [];
+    for (let i = 0; i < 6; i++) ids.push(await create({ name: `web-${i}` }));
+    // Let the pool start every job, and the two over the cap requeue a few times.
+    for (let i = 0; i < 40; i++) await vi.advanceTimersByTimeAsync(500);
+    expect(active).toBe(4);
+    expect(await rows("leases")).toHaveLength(4);
+    open();
+    await settle(5 * MINUTE);
+    expect(peak).toBe(4);
+    expect(callsOf(fake, "servers.create")).toHaveLength(6);
+    for (const id of ids) {
+      expect(await row(id)).toMatchObject({ status: "created" });
+    }
+    expect(await rows("leases")).toEqual([]);
+  });
+
+  test("boot script, token and URL in no args or table", async () => {
+    const { created, row, rows, scheduled, fake, t } = setup();
+    const id = await created({ bootParams: { role: "web" } });
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      bootParams: { role: "web" },
+      boot: { tokenHash: expect.stringMatching(/^[0-9a-f]{64}$/) },
+    });
+    expect(script.bootCalls).toHaveLength(1);
+    const call = script.bootCalls[0] as BootCall;
+    expect(call).toMatchObject({ id, tenant: null, params: { role: "web" } });
+    expect(call.bootedUrl.startsWith(`${BOOT_URL_BASE}?t=`)).toBe(true);
+    const token = new URL(call.bootedUrl).searchParams.get("t") as string;
+    expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
+    const rendered = script.render(call) as string;
+    // The provider got the script, encoded.
+    expect(fake.resources("server")[0]?.userData).toBe(btoa(rendered));
+
+    const dump: unknown[] = [
+      await t.run((ctx) =>
+        ctx.db.system.query("_scheduled_functions").collect(),
+      ),
+    ];
+    for (const table of Object.keys(schema.tables)) {
+      dump.push(await rows(table));
+    }
+    for (const pool of POOLS) {
+      for (const table of WORKPOOL_TABLES) {
+        dump.push(await rows(table, `fleet/${pool}`));
+      }
+      for (const table of BATCH_WORKER_TABLES) {
+        dump.push(await rows(table, `fleet/${pool}/batchWorker`));
+      }
+    }
+    for (const path of COMPONENT_PATHS) dump.push(await scheduled(path));
+    const all = JSON.stringify(dump, (_k, x) =>
+      typeof x === "bigint" ? x.toString() : x,
+    );
+    // The scan read the create's job.
+    expect(all).toContain("calls:createServer");
+    for (const secret of [
+      SCRIPT_MARKER,
+      rendered,
+      btoa(rendered),
+      token,
+      call.bootedUrl,
+      TEST_TOKEN,
+    ]) {
+      expect(all).not.toContain(secret);
+    }
+  });
+
+  test("scrubbed in failure, event, error and log", async () => {
+    const logs = captureLogs();
+    const { fake, created, row, t, fleet, advance } = setup();
+    // The provider echoes the credentials and the rendered boot script.
+    fake.onCall = (call) => {
+      if (call.method !== "servers.create") return;
+      const { bootScript } = call.args[0] as { bootScript: string };
+      throw new ProviderCallError({
+        status: 422,
+        code: "invalid_input",
+        message: `bad request from ${TEST_TOKEN} with ${bootScript}`,
+      });
+    };
+    const failed = await created();
+    const failure = (await row(failed))?.failure as string;
+    expect(failure).toMatch(/^validation: bad request from \[redacted\]/);
+    fake.onCall = undefined;
+
+    // A delete the provider keeps refusing, echoing the token each time.
+    const id = await created({ name: "web-2" });
+    fake.fail("servers.delete", 8, {
+      ...FAKE_ERRORS.busy,
+      message: `locked; token ${TEST_TOKEN}`,
+    });
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await advance(10 * MINUTE);
+    const stuck = await row(id);
+    expect(stuck?.status).toBe("deleting");
+    expect(stuck?.failure).toMatch(/\[redacted\]/);
+    const event = script.events.find((e) => e.type === "deleteStuck");
+    expect(event).toMatchObject({
+      id,
+      reason: expect.stringMatching(/\[redacted\]/),
+    });
+
+    const bootUrls = script.bootCalls.map((c) => c.bootedUrl);
+    const everything = JSON.stringify([
+      failure,
+      stuck?.failure,
+      script.events,
+      logs,
+    ]);
+    // The workpool logged the thrown, retried errors.
+    expect(logs.join("\n")).toMatch(/locked; token \[redacted\]/);
+    for (const secret of [TEST_TOKEN, SCRIPT_MARKER, ...bootUrls]) {
+      expect(everything).not.toContain(secret);
+    }
+  });
+});
+
+describe("delete", () => {
+  test("delete refuses a resource carrying another fleet id", async () => {
+    const { makeFleet, created, t, fake, row, settle } = setup({
+      options: { fleetId: "prod" },
+    });
+    // Prod's rows, imported into dev: dev's fleet id differs.
+    const dev = makeFleet({ fleetId: "dev" });
+    const id = await created();
+    await t.run((ctx) => dev.delete(ctx, id));
+    expect(await row(id)).toMatchObject({
+      status: "deleting",
+      statusBeforeDelete: "created",
+      desired: { present: false },
+    });
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "created", desired: { present: true } });
+    expect(r?.statusBeforeDelete).toBeUndefined();
+    expect(r?.nextCheckAt).toBeUndefined();
+    expect(fake.resources("server")).toHaveLength(1);
+    expect(callsOf(fake, "servers.delete")).toEqual([]);
+    expect(script.events).toContainEqual({
+      type: "deleteRefused",
+      id,
+      reason: expect.stringMatching(/^FOREIGN: /),
+    });
+  });
+
+  test("carrier-none delete needs the stored fleet id", async () => {
+    const { fleet, makeFleet, created, t, fake, row, settle } = setup({
+      capabilities: { carriers: { server: "none" } },
+      options: { fleetId: "prod" },
+    });
+    const dev = makeFleet({ fleetId: "dev" });
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "created", fleetId: "prod" });
+
+    await t.run((ctx) => dev.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "created" });
+    expect(fake.resources("server")).toHaveLength(1);
+    expect(script.events).toContainEqual({
+      type: "deleteRefused",
+      id,
+      reason: expect.stringMatching(/^FOREIGN: /),
+    });
+
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "deleted",
+      deletedAt: expect.any(Number),
+    });
+    expect(fake.resources("server")).toEqual([]);
+  });
+
+  test("vultr locked delete retries until gone", async () => {
+    const { fake, created, t, fleet, row, advance } = setup({
+      provider: "vultr",
+    });
+    const id = await created();
+    fake.fail("servers.delete", 3, FAKE_ERRORS.busy);
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await advance(5 * MINUTE);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "deleted" });
+    expect(r?.nextCheckAt).toBeUndefined();
+    expect(callsOf(fake, "servers.delete")).toHaveLength(4);
+    expect(fake.resources("server")).toEqual([]);
+    expect(script.events.filter((e) => e.type === "deleteStuck")).toEqual([]);
+  });
+
+  test("delete stuck after retries raises deleteStuck and rechecks", async () => {
+    captureLogs();
+    const { fake, created, t, fleet, row, advance, until, settle } = setup();
+    const id = await created();
+    fake.fail("servers.delete", 8, FAKE_ERRORS.busy);
+    await t.run((ctx) => fleet.delete(ctx, id));
+    await advance(10 * MINUTE);
+    const stuck = await row(id);
+    expect(stuck).toMatchObject({ status: "deleting" });
+    expect(callsOf(fake, "servers.delete")).toHaveLength(8);
+    expect(script.events).toContainEqual({
+      type: "deleteStuck",
+      id,
+      reason: expect.any(String),
+    });
+    const due = stuck?.nextCheckAt as number;
+    expect(due).toBeGreaterThan(Date.now());
+
+    // Not due yet: the tick leaves it.
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(callsOf(fake, "servers.delete")).toHaveLength(8);
+
+    await until(due);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    expect(fake.resources("server")).toEqual([]);
+  });
+
+  test("protected row refuses delete", async () => {
+    const { created, t, fleet, row, fake } = setup();
+    const id = await created({ protected: true });
+    await expect(t.run((ctx) => fleet.delete(ctx, id))).rejects.toMatchObject({
+      data: { code: "PROTECTED" },
+    });
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      desired: { present: true },
+    });
+    expect(fake.resources("server")).toHaveLength(1);
+  });
+
+  test("a delete asked for before the create finishes runs once it is created", async () => {
+    const { create, t, fleet, row, settle, fake } = setup();
+    const id = await create();
+    await t.run((ctx) => fleet.delete(ctx, id));
+    // Nothing was called yet, so nothing is left to delete.
+    expect(await row(id)).toMatchObject({ status: "deleted" });
+    await settle();
+    expect(fake.calls).toEqual([]);
+  });
+});
+
+describe("power", () => {
+  test("power off reaches the provider and is observed", async () => {
+    const { created, t, fleet, row, settle, fake } = setup();
+    const id = await created();
+    await t.run((ctx) => fleet.power(ctx, id, "off"));
+    await settle();
+    expect(await row(id)).toMatchObject({
+      desired: { power: "off" },
+      observed: { state: "off" },
+    });
+    expect(fake.resources("server")[0]?.state).toBe("off");
+  });
+
+  test("power on a provider without it throws CAPABILITY", async () => {
+    const { created, t, fleet } = setup({ capabilities: { power: false } });
+    const id = await created();
+    await expect(
+      t.run((ctx) => fleet.power(ctx, id, "reboot")),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "power" },
+    });
+  });
+});

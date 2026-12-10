@@ -41,6 +41,7 @@ export const vCredentialPurpose = v.union(
   v.literal("create"),
   v.literal("read"),
   v.literal("delete"),
+  v.literal("power"),
   v.literal("list"),
   v.literal("catalog"),
   v.literal("quota"),

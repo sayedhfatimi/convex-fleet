@@ -26,4 +26,327 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
     queries: {
       ping: FunctionReference<"query", "internal", {}, any, Name>;
     };
+    reconcile: {
+      tick: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+        },
+        null,
+        Name
+      >;
+    };
+    resources: {
+      createServer: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          account: string;
+          bootParams?: Record<string, any>;
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+          cost?: { currency: string; hourly?: string; monthly?: string };
+          expiresAt?: number;
+          firewalls?: Array<string>;
+          image: string;
+          keySets?: Array<string>;
+          location: string;
+          name: string;
+          protected?: boolean;
+          reservedIp?: string;
+          serverType: string;
+          tenant?: string;
+        },
+        string,
+        Name
+      >;
+      delete: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+          id: string;
+        },
+        null,
+        Name
+      >;
+      get: FunctionReference<
+        "query",
+        "internal",
+        { id: string },
+        {
+          account: string;
+          adopted: boolean;
+          bootedAt?: number;
+          costAtCreation?: {
+            currency: string;
+            hourly?: string;
+            monthly?: string;
+            source: "catalog" | "app" | "unknown";
+          };
+          createdAt: number;
+          deletedAt?: number;
+          expiresAt?: number;
+          failure?: string;
+          group?: string;
+          id: string;
+          image?: string;
+          ip?: string;
+          kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+          location?: string;
+          name: string;
+          observed?: { at: number; missing?: true; state: string };
+          protected: boolean;
+          provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+          providerId?: string;
+          region?: string;
+          reservedIp?: string;
+          serverType?: string;
+          status:
+            | "requested"
+            | "creating"
+            | "unknown"
+            | "created"
+            | "booted"
+            | "deleting"
+            | "deleted"
+            | "failed";
+          tenant?: string;
+        } | null,
+        Name
+      >;
+      list: FunctionReference<
+        "query",
+        "internal",
+        {
+          account?: string;
+          kind?: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+          paginationOpts: {
+            cursor: string | null;
+            endCursor?: string | null;
+            id?: number;
+            maximumBytesRead?: number;
+            maximumRowsRead?: number;
+            numItems: number;
+          };
+          status?:
+            | "requested"
+            | "creating"
+            | "unknown"
+            | "created"
+            | "booted"
+            | "deleting"
+            | "deleted"
+            | "failed";
+          tenant?: string;
+        },
+        {
+          continueCursor: string;
+          isDone: boolean;
+          page: Array<{
+            account: string;
+            adopted: boolean;
+            bootedAt?: number;
+            costAtCreation?: {
+              currency: string;
+              hourly?: string;
+              monthly?: string;
+              source: "catalog" | "app" | "unknown";
+            };
+            createdAt: number;
+            deletedAt?: number;
+            expiresAt?: number;
+            failure?: string;
+            group?: string;
+            id: string;
+            image?: string;
+            ip?: string;
+            kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+            location?: string;
+            name: string;
+            observed?: { at: number; missing?: true; state: string };
+            protected: boolean;
+            provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            providerId?: string;
+            region?: string;
+            reservedIp?: string;
+            serverType?: string;
+            status:
+              | "requested"
+              | "creating"
+              | "unknown"
+              | "created"
+              | "booted"
+              | "deleting"
+              | "deleted"
+              | "failed";
+            tenant?: string;
+          }>;
+        },
+        Name
+      >;
+      power: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          action: "on" | "off" | "reboot";
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+          };
+          id: string;
+        },
+        null,
+        Name
+      >;
+    };
   };

@@ -1,0 +1,134 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript } from "../../test/app/script.js";
+import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
+import { FAKE_ERRORS } from "../providers/fake.js";
+import { resetAdapters } from "../providers/registry.js";
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetAdapters();
+});
+
+const callsOf = (fake: { calls: { method: string }[] }, method: string) =>
+  fake.calls.filter((c) => c.method === method);
+
+describe("reconciliation", () => {
+  test("ambiguous create becomes unknown and reconciles by token", async () => {
+    const { fake, created, row, t, fleet, until, settle } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    const lost = await row(id);
+    expect(lost).toMatchObject({ status: "unknown" });
+    expect(lost?.providerId).toBeUndefined();
+    expect(lost?.nextCheckAt).toBeGreaterThan(NOW);
+    // The provider made it.
+    expect(fake.resources("server")).toHaveLength(1);
+
+    // Not due yet: the tick leaves it.
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(callsOf(fake, "servers.findByToken")).toEqual([]);
+
+    await until(lost?.nextCheckAt as number);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    const server = fake.resources("server")[0];
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      providerId: server?.providerId,
+      ip: server?.ipv4,
+      observed: { state: "running" },
+    });
+    expect(callsOf(fake, "servers.findByToken")).toHaveLength(1);
+    // Never created twice.
+    expect(callsOf(fake, "servers.create")).toHaveLength(1);
+  });
+
+  test("carrier-none ambiguous create fails as unverifiable", async () => {
+    const { fake, created, row } = setup({
+      capabilities: { carriers: { server: "none" } },
+    });
+    fake.loseResponse("servers.create");
+    const id = await created();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/^unverifiable: /);
+    expect(r?.nextCheckAt).toBeUndefined();
+  });
+
+  test("an unknown row is failed only once the grace has passed", async () => {
+    const { fake, created, row, t, fleet, until, settle } = setup();
+    // A 503: the provider may or may not have made it (here it didn't).
+    fake.fail("servers.create", 1, FAKE_ERRORS.transient);
+    const id = await created();
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+
+    // Inside the grace a miss (eventual consistency, say) never fails it.
+    await until(NOW + 2 * MINUTE);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(callsOf(fake, "servers.findByToken")).toHaveLength(1);
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+
+    await until(NOW + HOUR + MINUTE);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/not found/);
+    expect(r?.nextCheckAt).toBeUndefined();
+  });
+
+  test("a create stuck in creating is reconciled by the tick", async () => {
+    const { fake, create, row, t, fleet, inComponent, until, settle } = setup();
+    const id = await create();
+    const token = (await row(id))?.token as string;
+    // The action made the server, then died before any write and before
+    // its onComplete.
+    await inComponent((ctx) =>
+      ctx.db.patch(id, { status: "creating", nextCheckAt: NOW + 15 * MINUTE }),
+    );
+    const seeded = fake.seed("server", {
+      name: "web-1",
+      location: "loc-a",
+      serverType: "small",
+      state: "running",
+      carrier: { fleetId: "dev", token },
+    });
+    await settle();
+    expect(callsOf(fake, "servers.create")).toEqual([]);
+
+    await until(NOW + 15 * MINUTE);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      providerId: seeded.providerId,
+    });
+  });
+
+  test("a resource found by token with another fleet's id is not taken", async () => {
+    const { fake, created, row, t, fleet, until, settle } = setup();
+    fake.fail("servers.create", 1, FAKE_ERRORS.transient);
+    const id = await created();
+    const token = (await row(id))?.token as string;
+    fake.seed("server", {
+      name: "web-1",
+      location: "loc-a",
+      serverType: "small",
+      carrier: { fleetId: "other", token },
+    });
+    await until(NOW + 2 * MINUTE);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "unknown" });
+    expect((await row(id))?.providerId).toBeUndefined();
+  });
+});

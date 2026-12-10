@@ -157,6 +157,7 @@ export type CredentialPurpose =
   | "create"
   | "read"
   | "delete"
+  | "power"
   | "list"
   | "catalog"
   | "quota"

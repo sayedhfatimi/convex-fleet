@@ -8,7 +8,14 @@
  * @module
  */
 
+import type * as calls from "../calls.js";
+import type * as config from "../config.js";
+import type * as credentials from "../credentials.js";
+import type * as events from "../events.js";
+import type * as leases from "../leases.js";
 import type * as queries from "../queries.js";
+import type * as reconcile from "../reconcile.js";
+import type * as resources from "../resources.js";
 
 import type {
   ApiFromModules,
@@ -18,7 +25,14 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  calls: typeof calls;
+  config: typeof config;
+  credentials: typeof credentials;
+  events: typeof events;
+  leases: typeof leases;
   queries: typeof queries;
+  reconcile: typeof reconcile;
+  resources: typeof resources;
 }> = anyApi as any;
 
 /**

@@ -161,7 +161,14 @@ describe("FleetOptions", () => {
     args: credentialsArgs,
     handler: async (_ctx, args): Promise<ProviderCredentials | null> => {
       expectTypeOf(args.purpose).toEqualTypeOf<
-        "create" | "read" | "delete" | "list" | "catalog" | "quota" | "price"
+        | "create"
+        | "read"
+        | "delete"
+        | "power"
+        | "list"
+        | "catalog"
+        | "quota"
+        | "price"
       >();
       return { token: args.account };
     },
