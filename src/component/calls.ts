@@ -105,6 +105,9 @@ export type DeleteJob = Job & { requeues?: number };
  */
 export const CONSISTENCY_WINDOW_MS = 60_000;
 
+/** A `creating` row this old is dead (an action runs at most 10 minutes): it becomes `unknown`. */
+export const CREATING_STUCK_MS = 15 * 60_000;
+
 const DELETE_ATTEMPTS = (RETRY_BEHAVIOR.delete as RetryBehavior).maxAttempts;
 
 type EnqueueCtx = MutationCtx | ActionCtx;
@@ -280,6 +283,16 @@ export function adapterContext(
 }
 
 /**
+ * What holds an account slot: a row (or a sweep run), by its id, in its
+ * account, at its provider.
+ */
+export type SlotHolder = {
+  _id: string;
+  account: string;
+  provider: ProviderName;
+};
+
+/**
  * Runs `run` holding one of the row's account slots, released after. With
  * every slot held, it calls `requeue` instead (the job queues itself again,
  * carrying only its row id and config hash) and returns.
@@ -287,7 +300,7 @@ export function adapterContext(
 export async function withLease(
   ctx: ActionCtx,
   config: FleetConfig,
-  row: Doc<"resources">,
+  row: Pick<SlotHolder, "_id" | "account">,
   requeue: () => Promise<void>,
   run: () => Promise<void>,
 ): Promise<void> {
@@ -876,7 +889,7 @@ async function plan(
 export async function runOwned(
   ctx: ActionCtx,
   config: FleetConfig,
-  row: Doc<"resources">,
+  row: SlotHolder,
   a: {
     purpose: CredentialPurpose;
     op: Exclude<RetryOp, "create">;

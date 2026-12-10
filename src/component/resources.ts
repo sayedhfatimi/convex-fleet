@@ -40,6 +40,7 @@ import {
 } from "./_generated/server.js";
 import { armDeadline, lookUpBooted } from "./boot.js";
 import {
+  CREATING_STUCK_MS,
   enqueueAttach,
   enqueueCopy,
   enqueueCreate,
@@ -78,8 +79,10 @@ import {
 // When rows are looked at again (`nextCheckAt`, read by `reconcile.tick`)
 // ---------------------------------------------------------------------------
 
-/** A `creating` row this old is dead (an action runs at most 10 minutes): it becomes `unknown`. */
-export const CREATING_STUCK_MS = 15 * 60_000;
+// `CREATING_STUCK_MS` lives in `calls.ts`, so `materialise.ts` needn't
+// import this module (an import cycle through it left `calls.ts`'s
+// validators undefined here when another module was loaded first).
+export { CREATING_STUCK_MS };
 /** An `unknown` row is looked up by its token this often. */
 export const UNKNOWN_RECHECK_MS = 60_000;
 /** A `deleting` row whose delete is in flight is left alone this long. */
@@ -206,8 +209,12 @@ const vAppCost = v.object({
   currency: v.string(),
 });
 
-/** The live statuses: a server in one of these holds its reserved IP. */
-const LIVE = [
+/**
+ * The live statuses: a server in one of these holds its reserved IP, and a
+ * resource whose row is in one is registered (the sweep leaves it alone,
+ * unless its `expiresAt` has passed).
+ */
+export const LIVE = [
   "requested",
   "creating",
   "unknown",
@@ -809,68 +816,85 @@ export const markCreated = internalMutation({
   returns: v.null(),
   handler: async (ctx, { rowId, configHash, providerId, ip, state }) => {
     const row = await ctx.db.get(rowId);
-    if (row === null) return null;
-    const bootedFirst = row.status === "booted" && row.providerId === undefined;
-    if (row.status !== "creating" && row.status !== "unknown" && !bootedFirst) {
-      return null;
-    }
-    const config = await configByHash(ctx, configHash);
-    const now = Date.now();
-    const resolved = row.status === "unknown";
-    const patch: Patch = {
-      ...(bootedFirst ? {} : { status: "created" as const }),
-      providerId,
-      ip,
-      observed: { state, at: now },
-      madeAt: now,
-      nextCheckAt:
-        row.kind === "image" && state === "pending"
-          ? now + IMAGE_POLL_MS
-          : undefined,
-      failure: undefined,
-    };
-    if (row.kind === "server") {
-      patch.costAtCreation = await costAtCreation(ctx, row);
-      if (!bootedFirst && row.desired.present) {
-        Object.assign(
-          patch,
-          await armDeadline(ctx, row, config, configHash, now),
-        );
-      }
-    }
-    if (row.kind === "firewall" && resolved) patch.declHash = undefined;
-    await transition(ctx, row, patch, config);
-    const after = { ...row, ...patch } as Row;
-    if (!row.desired.present) {
-      if (config !== null) await startDelete(ctx, after, config);
-      return null;
-    }
-    if (row.kind === "firewall" && resolved) {
-      await enqueueUpdate(ctx, after, configHash, true);
-    }
-    if (row.kind === "server") {
-      const ips = adapterFor(row.provider).capabilities.reservedIps;
-      if (row.reservedIp !== undefined && ips && ips.attach === "atCreate") {
-        await observeIp(ctx, row.reservedIp, "attached");
-      }
-      // Firewalls first; their step queues the IP's.
-      if (firewallsAfterCreate(row)) {
-        await enqueueAttach(ctx, row.provider, {
-          rowId,
-          configHash,
-          step: "firewalls",
-        });
-      } else if (ipAfterReady(row)) {
-        await enqueueAttach(ctx, row.provider, {
-          rowId,
-          configHash,
-          step: "reservedIp",
-        });
-      }
+    if (row !== null) {
+      await recordCreated(ctx, row, configHash, { providerId, ip, state });
     }
     return null;
   },
 });
+
+/**
+ * `markCreated`'s work, for a row read in the same transaction (the sweep
+ * records what it found by token this way): nothing unless the row is
+ * `creating`, `unknown`, or `booted` with no provider id.
+ */
+export async function recordCreated(
+  ctx: MutationCtx,
+  row: Row,
+  configHash: string,
+  found: { providerId: string; ip?: string; state: string },
+): Promise<void> {
+  const { providerId, ip, state } = found;
+  const rowId = row._id;
+  const bootedFirst = row.status === "booted" && row.providerId === undefined;
+  if (row.status !== "creating" && row.status !== "unknown" && !bootedFirst) {
+    return;
+  }
+  const config = await configByHash(ctx, configHash);
+  const now = Date.now();
+  const resolved = row.status === "unknown";
+  const patch: Patch = {
+    ...(bootedFirst ? {} : { status: "created" as const }),
+    providerId,
+    ip,
+    observed: { state, at: now },
+    madeAt: now,
+    nextCheckAt:
+      row.kind === "image" && state === "pending"
+        ? now + IMAGE_POLL_MS
+        : undefined,
+    failure: undefined,
+  };
+  if (row.kind === "server") {
+    patch.costAtCreation = await costAtCreation(ctx, row);
+    if (!bootedFirst && row.desired.present) {
+      Object.assign(
+        patch,
+        await armDeadline(ctx, row, config, configHash, now),
+      );
+    }
+  }
+  if (row.kind === "firewall" && resolved) patch.declHash = undefined;
+  await transition(ctx, row, patch, config);
+  const after = { ...row, ...patch } as Row;
+  if (!row.desired.present) {
+    if (config !== null) await startDelete(ctx, after, config);
+    return;
+  }
+  if (row.kind === "firewall" && resolved) {
+    await enqueueUpdate(ctx, after, configHash, true);
+  }
+  if (row.kind === "server") {
+    const ips = adapterFor(row.provider).capabilities.reservedIps;
+    if (row.reservedIp !== undefined && ips && ips.attach === "atCreate") {
+      await observeIp(ctx, row.reservedIp, "attached");
+    }
+    // Firewalls first; their step queues the IP's.
+    if (firewallsAfterCreate(row)) {
+      await enqueueAttach(ctx, row.provider, {
+        rowId,
+        configHash,
+        step: "firewalls",
+      });
+    } else if (ipAfterReady(row)) {
+      await enqueueAttach(ctx, row.provider, {
+        rowId,
+        configHash,
+        step: "reservedIp",
+      });
+    }
+  }
+}
 
 /** A server's `afterReady` reserved IP is attached. */
 export const markAttached = internalMutation({

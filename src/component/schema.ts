@@ -119,6 +119,8 @@ export default defineSchema({
     /** Scrubbed. */
     failure: v.optional(v.string()),
     nextCheckAt: v.optional(v.number()),
+    /** The last sweep run that saw this row's resource listed (live rows only). */
+    sweptBy: v.optional(v.id("sweepRuns")),
   })
     .index("by_token", ["token"])
     .index("by_provider_id", ["account", "kind", "providerId"])
@@ -133,7 +135,10 @@ export default defineSchema({
     .index("by_boot_token", ["boot.tokenHash"])
     .index("by_attempt_of", ["attemptOf"])
     // The servers holding a reserved IP.
-    .index("by_reserved_ip", ["reservedIp", "status"]),
+    .index("by_reserved_ip", ["reservedIp", "status"])
+    // The locations an account's rows are in (the sweep lists each, where
+    // the provider lists per location).
+    .index("by_account_location", ["account", "location"]),
 
   /** Synced locations per account. `baseImages`: resolved base images by reference (the per-region AMI cache). */
   catalogLocations: defineTable({
@@ -173,16 +178,29 @@ export default defineSchema({
     firstSeen: v.number(),
   }).index("by_provider_id", ["account", "kind", "providerId"]),
 
-  /** One sweep run per account and kind; `cursor` is the next provider page. */
+  /**
+   * One sweep run per account and kind. Where the provider lists per
+   * location, `locations` are listed in turn (`at`: the one being listed);
+   * `cursor` is the next provider page there, `pages` the pages read there.
+   */
   sweepRuns: defineTable({
     account: v.string(),
+    provider: vProviderName,
     kind: vResourceKind,
     dryRun: v.boolean(),
     startedAt: v.number(),
     finishedAt: v.optional(v.number()),
+    locations: v.optional(v.array(v.string())),
+    at: v.optional(v.number()),
     cursor: v.optional(v.string()),
+    pages: v.optional(v.number()),
     deleted: v.number(),
+    wouldDelete: v.number(),
     reported: v.number(),
+    /** Why the listing stopped early (so missing resources weren't looked for). */
+    incomplete: v.optional(v.string()),
+    /** Why the run stopped (scrubbed). */
+    failure: v.optional(v.string()),
   }),
 
   /** What a sweep run deleted, would have deleted (dry run) or reported, and why. */
@@ -191,6 +209,9 @@ export default defineSchema({
     account: v.string(),
     kind: vResourceKind,
     providerId: v.string(),
+    location: v.optional(v.string()),
+    /** The resource's row, if it has one. */
+    id: v.optional(v.id("resources")),
     reason: v.string(),
     action: v.union(
       v.literal("deleted"),

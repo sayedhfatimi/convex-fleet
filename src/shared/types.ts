@@ -381,6 +381,47 @@ export type ResourceInfo = {
   observed?: Observed;
 };
 
+/**
+ * What a sweep run did with one provider resource: `deleted` it,
+ * `wouldDelete` it (dry run), or `reported` it, and why (`reason` starts
+ * with a word naming the case: `orphan`, `expired`, `unlabelled`,
+ * `otherFleet`, `carrierNone`, `protected`, `held`, `missing`, `refused`).
+ * `id` is the resource's row, if it has one.
+ */
+export type SweepFinding = {
+  providerId: string;
+  location?: string;
+  id?: string;
+  action: "deleted" | "wouldDelete" | "reported";
+  reason: string;
+  at: number;
+};
+
+/** One sweep run (an account and a kind) and what it found. */
+export type SweepReport = {
+  runId: string;
+  account: string;
+  kind: ResourceKind;
+  dryRun: boolean;
+  startedAt: number;
+  /** Absent while the run is still listing. */
+  finishedAt?: number;
+  deleted: number;
+  wouldDelete: number;
+  reported: number;
+  /** Why the listing stopped early; missing resources weren't looked for. */
+  incomplete?: string;
+  /** Why the run stopped (the credentials, or the provider, refused the listing). */
+  failure?: string;
+  /** The first `MAX_REPORT_FINDINGS` findings. */
+  findings: SweepFinding[];
+  /** The run has more findings than `findings` holds. */
+  more: boolean;
+};
+
+/** The most findings one `sweepReport` returns. */
+export const MAX_REPORT_FINDINGS = 1000;
+
 // ---------------------------------------------------------------------------
 // Events: ids and reasons only (no credential, script, token or URL)
 //

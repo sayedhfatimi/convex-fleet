@@ -24,10 +24,15 @@ import {
   internalMutation,
   type MutationCtx,
 } from "./_generated/server.js";
-import { createOutcome, fresh, poolFor, runOwned } from "./calls.js";
+import {
+  CREATING_STUCK_MS,
+  createOutcome,
+  fresh,
+  poolFor,
+  runOwned,
+} from "./calls.js";
 import { accountOf, configByHash, recordConfig } from "./config.js";
 import { describeError } from "./credentials.js";
-import { CREATING_STUCK_MS } from "./resources.js";
 
 /**
  * Declared firewalls and key sets, materialised where a server needs them:

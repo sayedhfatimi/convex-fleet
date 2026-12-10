@@ -581,4 +581,84 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         Name
       >;
     };
+    sweep: {
+      report: FunctionReference<
+        "query",
+        "internal",
+        { runId: string },
+        null | {
+          account: string;
+          deleted: number;
+          dryRun: boolean;
+          failure?: string;
+          findings: Array<{
+            action: "deleted" | "wouldDelete" | "reported";
+            at: number;
+            id?: string;
+            location?: string;
+            providerId: string;
+            reason: string;
+          }>;
+          finishedAt?: number;
+          incomplete?: string;
+          kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+          more: boolean;
+          reported: number;
+          runId: string;
+          startedAt: number;
+          wouldDelete: number;
+        },
+        Name
+      >;
+      start: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              endpoint?: string;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
+          };
+        },
+        Array<string>,
+        Name
+      >;
+    };
   };

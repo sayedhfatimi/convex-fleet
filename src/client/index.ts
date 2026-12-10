@@ -28,6 +28,7 @@ import {
   type ResourceInfo,
   type ResourceKind,
   type ResourceStatus,
+  type SweepReport,
 } from "../shared/types.js";
 import { parseDuration } from "../shared/units.js";
 
@@ -55,6 +56,8 @@ export type {
   ResourceInfo,
   ResourceKind,
   ResourceStatus,
+  SweepFinding,
+  SweepReport,
 } from "../shared/types.js";
 export { FleetError } from "../shared/types.js";
 export {
@@ -63,6 +66,7 @@ export {
   onEventArgs,
   vFleetEvent,
   vResourceInfo,
+  vSweepReport,
 } from "../shared/validators.js";
 
 /** What every `createServer` takes, wherever it goes. */
@@ -505,6 +509,36 @@ export class Fleet {
   async tick(ctx: RunMutationCtx): Promise<void> {
     await asMutation(ctx).runMutation(this.component.reconcile.tick, {
       config: await this.config(),
+    });
+  }
+
+  /**
+   * Starts a sweep, for the app's cron (daily, say): one run per declared
+   * account and resource kind, rows or none, each listing the provider as
+   * scheduled steps; returns the runs' ids, for `sweepReport`.
+   *
+   * A resource is deleted only when it carries this deployment's fleet id,
+   * is not on a protected row, is older than `sweep.grace`, and has no row,
+   * a `deleted` or `failed` row, or a row whose `expiresAt` has passed (that
+   * row's own delete). Everything else of interest is reported:
+   * unlabelled resources, other fleets', kinds the provider can't label,
+   * protected rows' resources and live rows whose resource is missing. With
+   * `sweep.dryRun`, every delete is recorded as `wouldDelete` instead.
+   * Throws `NO_FLEET_ID` without a fleet id.
+   */
+  async sweep(ctx: RunMutationCtx): Promise<string[]> {
+    return await asMutation(ctx).runMutation(this.component.sweep.start, {
+      config: await this.config(),
+    });
+  }
+
+  /** A sweep run and what it found (its first findings); `null` for no such run. */
+  async sweepReport(
+    ctx: RunQueryCtx,
+    runId: string,
+  ): Promise<SweepReport | null> {
+    return await asQuery(ctx).runQuery(this.component.sweep.report, {
+      runId,
     });
   }
 }

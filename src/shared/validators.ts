@@ -196,6 +196,35 @@ export const vResourceInfo = v.object({
   observed: v.optional(vObserved),
 });
 
+export const vSweepFinding = v.object({
+  providerId: v.string(),
+  location: v.optional(v.string()),
+  id: v.optional(v.string()),
+  action: v.union(
+    v.literal("deleted"),
+    v.literal("wouldDelete"),
+    v.literal("reported"),
+  ),
+  reason: v.string(),
+  at: v.number(),
+});
+
+export const vSweepReport = v.object({
+  runId: v.string(),
+  account: v.string(),
+  kind: vResourceKind,
+  dryRun: v.boolean(),
+  startedAt: v.number(),
+  finishedAt: v.optional(v.number()),
+  deleted: v.number(),
+  wouldDelete: v.number(),
+  reported: v.number(),
+  incomplete: v.optional(v.string()),
+  failure: v.optional(v.string()),
+  findings: v.array(vSweepFinding),
+  more: v.boolean(),
+});
+
 /** A `FleetEvent`. The app's `onEvent` hook takes it wrapped: see `onEventArgs`. */
 export const vFleetEvent = v.union(
   v.object({
