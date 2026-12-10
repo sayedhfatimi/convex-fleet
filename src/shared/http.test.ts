@@ -121,6 +121,21 @@ describe("providerFetch", () => {
     ).toBe(script);
   });
 
+  // Found by the self-hosted backend probe: that runtime throws an
+  // uncatchable "Not implemented: get redirect for Request" when a
+  // Request's `redirect` is read, which killed every create action.
+  test("a request's redirect mode is never read", async () => {
+    const { ctx, fetch } = ctxFor(new Response("ok"));
+    const r = req();
+    Object.defineProperty(r, "redirect", {
+      get() {
+        throw new Error("Not implemented: get redirect for Request");
+      },
+    });
+    await providerFetch(ctx, r, {});
+    expect(fetch).toHaveBeenCalledOnce();
+  });
+
   test("a bodiless request goes out with its method and headers", async () => {
     let got: { input: unknown; init?: RequestInit } | undefined;
     const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

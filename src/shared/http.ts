@@ -99,10 +99,12 @@ export function endpointSecrets(endpoint: string | undefined): string[] {
  * this request", found live in Task 19); a buffered body goes out sized.
  */
 async function sized(req: Request, timeoutMs: number): Promise<RequestInit> {
+  // `redirect` is never read: a self-hosted Convex runtime throws an
+  // uncatchable error for it, and the default (`follow`) is what every
+  // adapter's Request carries anyway.
   const init: RequestInit = {
     method: req.method,
     headers: req.headers,
-    redirect: req.redirect,
     signal: AbortSignal.timeout(timeoutMs),
   };
   if (req.body !== null) init.body = await req.arrayBuffer();
