@@ -15,6 +15,7 @@ import type {
   FleetOptions,
   RegionCandidate,
 } from "../shared/types.js";
+import { internal } from "./_generated/api.js";
 
 // Each test drives a whole pool through fake time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -82,7 +83,8 @@ const inRegion = (s: Setup, input: RegionInput = {}) =>
   s.t.run((ctx) =>
     s.fleet.createServer(ctx, {
       region: "eu",
-      image: "base-debian",
+      // A base reference: it may span providers (a provider image id may not).
+      image: { base: "debian" },
       name: "web-1",
       ...input,
     }),
@@ -767,18 +769,36 @@ describe("region creates", () => {
       },
     });
     s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
-    const id = await inRegion(s);
-    // The delete lands while the first attempt is in flight. (A delete of a
-    // `creating` row only sets `desired.present`; the app's mutation can't
-    // run from inside the component's action here, so it is set directly.)
+    // The first attempt's provider call waits at a gate, so the app's
+    // delete lands while that row is `creating`.
+    let reached = false;
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
     s.fake.onCall = async (call) => {
       if (call.method !== "servers.create") return;
-      s.fake.onCall = undefined;
-      expect(await s.row(id)).toMatchObject({ status: "creating" });
-      await s.inComponent((ctx) =>
-        ctx.db.patch(id, { desired: { present: false, power: "on" } }),
-      );
+      reached = true;
+      await gate;
     };
+    const id = await inRegion(s);
+    try {
+      for (let i = 0; i < 40 && !reached; i++) {
+        await vi.advanceTimersByTimeAsync(500);
+      }
+      expect(reached).toBe(true);
+      expect(await s.row(id)).toMatchObject({ status: "creating" });
+      // Through `rowOf`: the first id is the latest attempt so far.
+      await s.t.run((ctx) => s.fleet.delete(ctx, id));
+      expect(await s.row(id)).toMatchObject({
+        status: "creating",
+        desired: { present: false },
+      });
+    } finally {
+      // Never leave the action blocked, even when an assertion failed.
+      open();
+    }
+    s.fake.onCall = undefined;
     await s.settle();
     const rows = await servers(s);
     expect(rows).toHaveLength(1);
@@ -822,5 +842,238 @@ describe("region creates", () => {
         } as never),
       ),
     ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
+  });
+});
+
+/** A region `eu` on the setup's fake over `locations`, each `small`. */
+const oneProvider = (
+  locations: string[],
+  o: Parameters<typeof setup>[0] = {},
+) =>
+  setup({
+    ...o,
+    options: {
+      regions: [
+        {
+          name: "eu",
+          candidates: locations.map((location) => ({
+            account: "main",
+            location,
+            serverType: "small",
+          })),
+        },
+      ],
+      ...o.options,
+    },
+  });
+
+describe("review round 1", () => {
+  test("list shows each failover attempt with attempt and attemptOf", async () => {
+    const s = oneProvider(["loc-a", "loc-b", "loc-c"]);
+    s.fake.setStock("loc-a", "small", false);
+    s.fake.setStock("loc-b", "small", false);
+    const id = await inRegion(s);
+    await s.settle();
+    const listed = await s.t.run((ctx) =>
+      s.fleet.list(ctx, {
+        kind: "server",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    // Newest first; the first attempt is reachable by id only here.
+    expect(
+      listed.page.map((r) => ({
+        status: r.status,
+        location: r.location,
+        region: r.region,
+        attempt: r.attempt,
+        attemptOf: r.attemptOf,
+      })),
+    ).toEqual([
+      {
+        status: "created",
+        location: "loc-c",
+        region: "eu",
+        attempt: { index: 2, of: 3 },
+        attemptOf: id,
+      },
+      {
+        status: "failed",
+        location: "loc-b",
+        region: "eu",
+        attempt: { index: 1, of: 3 },
+        attemptOf: id,
+      },
+      {
+        status: "failed",
+        location: "loc-a",
+        region: "eu",
+        attempt: { index: 0, of: 3 },
+        attemptOf: undefined,
+      },
+    ]);
+    expect(listed.page[2]?.id).toBe(id);
+    expect(listed.page[2]?.failure).toMatch(/^capacity: /);
+  });
+
+  test("a region mixing candidates with and without an image is refused up front when the create names none", async () => {
+    const s = setup({
+      options: {
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              {
+                account: "main",
+                location: "loc-a",
+                serverType: "small",
+                image: "debian-12",
+              },
+              { account: "main", location: "loc-b", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    const before = await s.rows("resources");
+    await expect(
+      s.t.run((ctx) =>
+        s.fleet.createServer(ctx, { region: "eu", name: "web-1" }),
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "VALIDATION",
+        message: expect.stringMatching(/candidate 2 .*names no image/),
+      },
+    });
+    expect(await s.rows("resources")).toEqual(before);
+    // Naming an image makes it whole.
+    await inRegion(s);
+    await s.settle();
+    expect(await servers(s)).toHaveLength(1);
+  });
+
+  test("the up-front name check covers only candidates that could take the create", async () => {
+    const web: FirewallDecl = {
+      name: "web",
+      inbound: [],
+      outbound: [{ protocol: "tcp", sources: ["0.0.0.0/0"] }],
+    };
+    const long = "web-server-with-a-long-name-xyz";
+    const s = twoProviders(
+      [
+        { account: "main", location: "loc-a", serverType: "small" },
+        { account: "alt", location: "loc-a", serverType: "small" },
+      ],
+      {
+        // `main` carries the fleet id in names and can't take outbound
+        // rules: it is skipped, so its name limit doesn't apply.
+        main: {
+          carriers: { server: "name" },
+          firewalls: { attach: "atCreate", outbound: false },
+        },
+        options: { firewalls: [web] },
+      },
+    );
+    const id = await inRegion(s, { name: long, firewalls: ["web"] });
+    await s.settle();
+    expect(await s.row(id)).toMatchObject({
+      status: "created",
+      account: "alt",
+      name: long,
+    });
+
+    // Where that candidate could take it, the name is refused before any write.
+    const before = await s.rows("resources");
+    await expect(inRegion(s, { name: long })).rejects.toMatchObject({
+      data: { code: "VALIDATION" },
+    });
+    expect(await s.rows("resources")).toEqual(before);
+  });
+
+  test("a provider image id is refused for a region spanning providers", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "alt", location: "loc-a", serverType: "small" },
+    ]);
+    const before = await s.rows("resources");
+    await expect(inRegion(s, { image: "img-123" })).rejects.toMatchObject({
+      data: {
+        code: "VALIDATION",
+        message: expect.stringMatching(/provider image id/),
+      },
+    });
+    expect(await s.rows("resources")).toEqual(before);
+    // A base reference, or the candidates' own images, may span providers.
+    await inRegion(s, { image: { base: "debian-12" } });
+    await s.settle();
+    expect(await servers(s)).toHaveLength(1);
+  });
+
+  test("power and snapshot on the first id act on the latest attempt", async () => {
+    const s = oneProvider(["loc-a", "loc-b"]);
+    s.fake.setStock("loc-a", "small", false);
+    const id = await inRegion(s);
+    await s.settle();
+    const [, second] = await servers(s);
+    expect(second).toMatchObject({ status: "created" });
+
+    await s.t.run((ctx) => s.fleet.power(ctx, id, "off"));
+    await s.settle();
+    const power = callsOf(s.fake, "servers.power");
+    expect(power).toHaveLength(1);
+    expect(power[0]?.args[0]).toBe(second?.providerId);
+    expect(await s.row(second?._id as string)).toMatchObject({
+      desired: { power: "off" },
+    });
+
+    const imageId = await s.t.run((ctx) =>
+      s.fleet.snapshot(ctx, { server: id, name: "golden" }),
+    );
+    expect(await s.row(imageId)).toMatchObject({
+      kind: "image",
+      source: second?._id,
+    });
+  });
+
+  test("get and delete on an intermediate attempt's id act on that row", async () => {
+    const s = oneProvider(["loc-a", "loc-b", "loc-c"]);
+    s.fake.setStock("loc-a", "small", false);
+    s.fake.setStock("loc-b", "small", false);
+    await inRegion(s);
+    await s.settle();
+    const [, middle, last] = await servers(s);
+    expect(await get(s, middle?._id as string)).toMatchObject({
+      id: middle?._id,
+      status: "failed",
+      attempt: { index: 1, of: 3 },
+    });
+    await s.t.run((ctx) => s.fleet.delete(ctx, middle?._id as string));
+    await s.settle();
+    expect(await s.row(middle?._id as string)).toMatchObject({
+      status: "deleted",
+    });
+    expect(await s.row(last?._id as string)).toMatchObject({
+      status: "created",
+    });
+    expect(callsOf(s.fake, "servers.delete")).toEqual([]);
+  });
+
+  test("failOver on an unknown row fails it without failing over", async () => {
+    const s = oneProvider(["loc-a", "loc-b"]);
+    const id = await inRegion(s);
+    const configHash = (await s.row(id))?.configHash as string;
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "unknown" }));
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.failOver, {
+        rowId: id,
+        configHash,
+        reason: "capacity: no capacity",
+      }),
+    );
+    const rows = await servers(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({ status: "failed" });
+    expect(rows[0]?.failure).toMatch(/^capacity: no capacity; .*unknown/);
   });
 });

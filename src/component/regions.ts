@@ -13,7 +13,7 @@ import {
   type RegionDecl,
 } from "../shared/types.js";
 import type { QueryCtx } from "./_generated/server.js";
-import { fleetErrorData } from "./credentials.js";
+import { accountOf } from "./config.js";
 import { keyName } from "./materialise.js";
 import { candidateFit, type Pins, unsupported } from "./pinning.js";
 
@@ -31,14 +31,11 @@ export type ImageArg = string | { base: string };
 
 /** What a create asks of a candidate, beyond a server. */
 export type Ask = {
-  name: string;
   /** The create's own image; absent, each candidate's `image` (a base reference). */
   image?: ImageArg;
   reservedIp: boolean;
   firewalls: FirewallDecl[];
   keySets: KeySetDecl[];
-  /** The row token the attempt will carry (its names must leave room for it). */
-  token: string;
 };
 
 /** The candidate an attempt goes to, and the image it takes there. */
@@ -135,35 +132,29 @@ async function takesNoBootScript(
 }
 
 /**
- * The first candidate from `from` on that can take this create, with the
- * ones passed over. A candidate the pins rule out is filtered (`pinned`
- * counts them); one that can't take the create is skipped: a pinned image
- * not available there yet, no image to use, a capability its provider
- * lacks (outbound firewall rules, say), a location that takes no boot
- * script, or a name too long for its provider's carrier.
+ * The candidates from `from` on that can take this create, in order, with
+ * the ones passed over. A candidate the pins rule out is filtered
+ * (`pinned` counts them); one that can't take the create is skipped: a
+ * pinned image not available there yet, a capability its provider lacks
+ * (outbound firewall rules, say), or a location that takes no boot script.
+ * A candidate left by the pins with no image to use (the create names
+ * none, nor does it) is a config error, not a skip: `VALIDATION`.
  */
-export async function choose(
+export async function candidates(
   ctx: Pick<QueryCtx, "db">,
   config: FleetConfig,
   region: RegionDecl,
   from: number,
   ask: Ask,
   pins: Pins,
-): Promise<{ choice: Choice | null; skipped: Skip[]; pinned: number }> {
+): Promise<{ usable: Choice[]; skipped: Skip[]; pinned: number }> {
+  const usable: Choice[] = [];
   const skipped: Skip[] = [];
   let pinned = 0;
   for (let index = from; index < region.candidates.length; index++) {
     const candidate = region.candidates[index] as RegionCandidate;
     const at = candidateName(candidate, index);
-    const account = config.accounts.find((a) => a.id === candidate.account);
-    if (!account) {
-      skipped.push({
-        index,
-        code: "VALIDATION",
-        reason: `${at}: no such account`,
-      });
-      continue;
-    }
+    const account = accountOf(config, candidate.account);
     const fit = candidateFit(pins, {
       account: account.id,
       location: candidate.location,
@@ -172,22 +163,20 @@ export async function choose(
       pinned++;
       continue;
     }
+    const image =
+      ask.image ??
+      (candidate.image === undefined ? undefined : { base: candidate.image });
+    if (image === undefined) {
+      throw new FleetError(
+        "VALIDATION",
+        `region ${region.name}: ${at} names no image, and neither does the create`,
+      );
+    }
     if (fit === "unusable") {
       skipped.push({
         index,
         code: "PINNED",
         reason: `${at}: the pinned image is not available there yet`,
-      });
-      continue;
-    }
-    const image =
-      ask.image ??
-      (candidate.image === undefined ? undefined : { base: candidate.image });
-    if (image === undefined) {
-      skipped.push({
-        index,
-        code: "VALIDATION",
-        reason: `${at} names no image, and neither does the create`,
       });
       continue;
     }
@@ -217,19 +206,40 @@ export async function choose(
       });
       continue;
     }
-    try {
-      checkNames(caps, config.fleetId, ask.token, ask);
-    } catch (e) {
-      skipped.push({
-        index,
-        code: "VALIDATION",
-        reason: `${at}: ${fleetErrorData(e)?.message ?? String(e)}`,
-      });
-      continue;
-    }
-    return { choice: { index, candidate, account, image }, skipped, pinned };
+    usable.push({ index, candidate, account, image });
   }
-  return { choice: null, skipped, pinned };
+  return { usable, skipped, pinned };
+}
+
+/**
+ * A provider image id names an image at one provider: a region create
+ * naming one is refused (`VALIDATION`) when the candidates its pins leave
+ * span providers. A registered image's row id pins the create to its own
+ * account; a base reference is resolved at each candidate.
+ */
+export function checkImage(
+  config: FleetConfig,
+  region: RegionDecl,
+  image: ImageArg | undefined,
+  pins: Pins,
+): void {
+  if (typeof image !== "string" || pins.imageRow !== undefined) return;
+  const providers = new Set<string>();
+  for (const c of region.candidates) {
+    const account = accountOf(config, c.account);
+    if (
+      candidateFit(pins, { account: account.id, location: c.location }) !==
+      "pinned"
+    ) {
+      providers.add(account.provider);
+    }
+  }
+  if (providers.size > 1) {
+    throw new FleetError(
+      "VALIDATION",
+      `region ${region.name} spans providers, so a provider image id ("${image}") can't serve its candidates: name a base reference ({ base }), or give each candidate its own image`,
+    );
+  }
 }
 
 /**

@@ -114,7 +114,9 @@ export type CreateServerInput = ServerFields &
         region: string;
         /**
          * Used by every attempt; absent, each candidate's own `image` (a
-         * base reference resolved in its location).
+         * base reference resolved in its location), and every candidate
+         * then needs one (`VALIDATION`). A provider image id is refused
+         * when the candidates span providers: use `{ base }` there.
          */
         image?: ImageInput;
         account?: never;

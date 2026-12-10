@@ -18,6 +18,7 @@ import {
   FleetError,
   type KeySetDecl,
   MAX_BATCH,
+  type RegionDecl,
   type ResourceInfo,
 } from "../shared/types.js";
 import {
@@ -55,16 +56,18 @@ import { emit } from "./events.js";
 import { enqueueUpdate, record } from "./materialise.js";
 import {
   assertAllowed,
-  candidateFit,
   imageAt,
   type Pins,
   pinsFor,
   unsupported,
 } from "./pinning.js";
 import {
+  type Ask,
+  type Choice,
   candidateName,
+  candidates,
+  checkImage,
   checkNames,
-  choose,
   type ImageArg,
   noCandidate,
   regionNamed,
@@ -236,13 +239,11 @@ function invalid(message: string): never {
   throw new FleetError("VALIDATION", message);
 }
 
-/** What a server row is written with, beyond what every row has. */
-type ServerSpec = {
-  location: string;
-  serverType: string;
-  image: ImageArg;
-  pins: Pins;
-  token: string;
+/**
+ * What a create asks for, whichever candidate serves it: every attempt of
+ * a region create carries the same request.
+ */
+type ServerRequest = {
   name: string;
   tenant?: string;
   bootParams?: Row["bootParams"];
@@ -252,11 +253,77 @@ type ServerSpec = {
   protected?: boolean;
   /** The app's own figure, until the catalog gives one at `created`. */
   costAtCreation?: Cost;
+  /** A region create's own image, if it named one (re-derives later attempts). */
+  requestedImage?: ImageArg;
+};
+
+/** What a server row is written with, beyond what every row has. */
+type ServerSpec = ServerRequest & {
+  location: string;
+  serverType: string;
+  image: ImageArg;
+  pins: Pins;
+  token: string;
   region?: string;
   attempt?: { index: number; of: number };
   attemptOf?: Id<"resources">;
-  requestedImage?: ImageArg;
 };
+
+/** A failed attempt's request, for the next attempt. */
+function requestOf(
+  row: Row,
+  firewalls: FirewallDecl[],
+  keySets: KeySetDecl[],
+): ServerRequest {
+  return {
+    name: row.name,
+    tenant: row.tenant,
+    bootParams: row.bootParams,
+    firewalls,
+    keySets,
+    expiresAt: row.expiresAt,
+    protected: row.protected,
+    costAtCreation:
+      row.costAtCreation?.source === "app" ? row.costAtCreation : undefined,
+    requestedImage: row.requestedImage,
+  };
+}
+
+/** What a region create asks of its candidates. */
+function askOf(request: ServerRequest, reservedIp: boolean): Ask {
+  return {
+    ...(request.requestedImage === undefined
+      ? {}
+      : { image: request.requestedImage }),
+    reservedIp,
+    firewalls: request.firewalls,
+    keySets: request.keySets,
+  };
+}
+
+/**
+ * Where an attempt at `choice` goes. `attempt.index` is the candidate's
+ * place in the region's *declared* list (from 0) and `of` that list's
+ * length, not a count of attempts: a skipped candidate leaves a gap
+ * (attempts `{0,3}` then `{2,3}`), and a first attempt may be `{2,3}`.
+ * That keeps the next attempt's re-derivation (from `index + 1`) right
+ * when which candidates are usable changes between attempts.
+ */
+function atCandidate(
+  region: RegionDecl,
+  choice: Choice,
+): Pick<
+  ServerSpec,
+  "location" | "serverType" | "image" | "region" | "attempt"
+> {
+  return {
+    location: choice.candidate.location,
+    serverType: choice.candidate.serverType,
+    image: choice.image,
+    region: region.name,
+    attempt: { index: choice.index, of: region.candidates.length },
+  };
+}
 
 /** Writes a server's row (`requested`) and queues its create; returns its id. */
 async function insertServer(
@@ -337,8 +404,11 @@ async function assertIpFree(
  * location takes no boot script, the pinned image isn't there yet) is
  * skipped. Each attempt writes its own row; the next candidate is tried only
  * when an attempt is refused on `capacity` or `quota` (`failOver`). The id
- * returned is the first attempt's; `get`, `delete` and `power` follow it to
- * the latest. A create pinned to a reserved IP never fails over.
+ * returned is the first attempt's; `get`, `delete`, `power` and `snapshot`
+ * follow it to the latest. A create pinned to a reserved IP never fails
+ * over. Refused before any write (`VALIDATION`): a candidate left by the
+ * pins with no image to use; a name too long for a candidate that could
+ * take the create; a provider image id for candidates on several providers.
  *
  * A reserved IP (its row id) pins the create to the IP's account and
  * location; a registered image (its row id) to the image's account, and
@@ -380,21 +450,12 @@ export const createServer = mutation({
     ) {
       throw new FleetError("VALIDATION", "a cost is a decimal string");
     }
-    const firewalls = declared("firewall", config.firewalls, a.firewalls);
-    const keySets = declared("key set", config.keySets, a.keySets);
-    const pins = await pinsFor(ctx, {
-      ...(a.reservedIp === undefined ? {} : { reservedIp: a.reservedIp }),
-      ...(typeof a.image === "string" ? { image: a.image } : {}),
-    });
-    const token = newRowToken();
-    const common = {
-      pins,
-      token,
+    const request: ServerRequest = {
       name: a.name,
       tenant: a.tenant,
       bootParams: a.bootParams,
-      firewalls,
-      keySets,
+      firewalls: declared("firewall", config.firewalls, a.firewalls),
+      keySets: declared("key set", config.keySets, a.keySets),
       expiresAt: a.expiresAt,
       protected: a.protected,
       costAtCreation:
@@ -402,6 +463,11 @@ export const createServer = mutation({
           ? undefined
           : { ...a.cost, source: "app" as const },
     };
+    const pins = await pinsFor(ctx, {
+      ...(a.reservedIp === undefined ? {} : { reservedIp: a.reservedIp }),
+      ...(typeof a.image === "string" ? { image: a.image } : {}),
+    });
+    const token = newRowToken();
 
     if (a.region !== undefined) {
       if (
@@ -414,50 +480,37 @@ export const createServer = mutation({
         );
       }
       const region = regionNamed(config, a.region);
-      // Names are checked against every candidate the pins leave, before
-      // any write, as a direct create's are.
-      for (const c of region.candidates) {
-        const account = config.accounts.find((x) => x.id === c.account);
-        if (!account) continue;
-        if (
-          candidateFit(pins, { account: account.id, location: c.location }) ===
-          "pinned"
-        ) {
-          continue;
-        }
-        checkNames(
-          adapterFor(account.provider).capabilities,
-          config.fleetId,
-          token,
-          { name: a.name, firewalls, keySets },
-        );
-      }
-      const { choice, skipped, pinned } = await choose(
+      const asked = { ...request, requestedImage: a.image };
+      checkImage(config, region, a.image, pins);
+      const { usable, skipped, pinned } = await candidates(
         ctx,
         config,
         region,
         0,
-        {
-          name: a.name,
-          ...(a.image === undefined ? {} : { image: a.image }),
-          reservedIp: a.reservedIp !== undefined,
-          firewalls,
-          keySets,
-          token,
-        },
+        askOf(asked, a.reservedIp !== undefined),
         pins,
       );
-      if (choice === null) throw noCandidate(region, skipped, pinned, pins);
+      // Names are checked, before any write as on a direct create, against
+      // every candidate that could take the create.
+      for (const c of usable) {
+        checkNames(
+          adapterFor(c.account.provider).capabilities,
+          config.fleetId,
+          token,
+          request,
+        );
+      }
+      const choice = usable[0];
+      if (choice === undefined) {
+        throw noCandidate(region, skipped, pinned, pins);
+      }
       await assertIpFree(ctx, pins);
       await record(ctx, config);
       return await insertServer(ctx, config, choice.account, {
-        ...common,
-        location: choice.candidate.location,
-        serverType: choice.candidate.serverType,
-        image: choice.image,
-        region: region.name,
-        attempt: { index: choice.index, of: region.candidates.length },
-        requestedImage: a.image,
+        ...asked,
+        ...atCandidate(region, choice),
+        pins,
+        token,
       });
     }
 
@@ -474,8 +527,8 @@ export const createServer = mutation({
     const account = accountOf(config, a.account);
     const adapter = adapterFor(account.provider);
     const missing = unsupported(adapter.capabilities, {
-      firewalls,
-      keySets,
+      firewalls: request.firewalls,
+      keySets: request.keySets,
       reservedIp: a.reservedIp !== undefined,
       baseImage: typeof a.image !== "string",
     });
@@ -488,17 +541,15 @@ export const createServer = mutation({
     }
     assertAllowed(pins, { account: account.id, location: a.location });
     await assertIpFree(ctx, pins);
-    checkNames(adapter.capabilities, config.fleetId, token, {
-      name: a.name,
-      firewalls,
-      keySets,
-    });
+    checkNames(adapter.capabilities, config.fleetId, token, request);
     await record(ctx, config);
     return await insertServer(ctx, config, account, {
-      ...common,
+      ...request,
       location: a.location,
       serverType: a.serverType,
       image: a.image,
+      pins,
+      token,
     });
   },
 });
@@ -516,6 +567,14 @@ async function nextAttempt(
   if (row.region === undefined || row.attempt === undefined) {
     return { note: "not a region create" };
   }
+  if (row.status === "unknown") {
+    // Unreachable today (a `creating` row turns `unknown` only long after
+    // its action's time limit), but an ambiguous row is reconciliation's:
+    // the chain stops, as it does for every ambiguous outcome.
+    return {
+      note: "its outcome was already unknown, so no other candidate is tried",
+    };
+  }
   if (!row.desired.present) {
     return { note: "a delete was asked for, so no other candidate is tried" };
   }
@@ -526,57 +585,45 @@ async function nextAttempt(
   }
   try {
     const region = regionNamed(config, row.region);
-    const firewalls = declared("firewall", config.firewalls, row.firewallNames);
-    const keySets = declared("key set", config.keySets, row.keySetNames);
-    const image = row.requestedImage;
+    const request = requestOf(
+      row,
+      declared("firewall", config.firewalls, row.firewallNames),
+      declared("key set", config.keySets, row.keySetNames),
+    );
+    const image = request.requestedImage;
     const pins = await pinsFor(ctx, typeof image === "string" ? { image } : {});
-    const token = newRowToken();
-    const { choice, skipped } = await choose(
+    const { usable, skipped } = await candidates(
       ctx,
       config,
       region,
       row.attempt.index + 1,
-      {
-        name: row.name,
-        ...(image === undefined ? {} : { image }),
-        reservedIp: false,
-        firewalls,
-        keySets,
-        token,
-      },
+      askOf(request, false),
       pins,
     );
     const passed =
       skipped.length > 0
         ? ` (skipped: ${skipped.map((s) => s.reason).join("; ")})`
         : "";
-    if (choice === null) {
+    const choice = usable[0];
+    if (choice === undefined) {
       return { note: `no candidate is left in region ${region.name}${passed}` };
     }
+    const token = newRowToken();
+    checkNames(
+      adapterFor(choice.account.provider).capabilities,
+      config.fleetId,
+      token,
+      request,
+    );
     return {
       note: `failing over to ${candidateName(choice.candidate, choice.index)}${passed}`,
       next: () =>
         insertServer(ctx, config, choice.account, {
-          location: choice.candidate.location,
-          serverType: choice.candidate.serverType,
-          image: choice.image,
+          ...request,
+          ...atCandidate(region, choice),
           pins,
           token,
-          name: row.name,
-          tenant: row.tenant,
-          bootParams: row.bootParams,
-          firewalls,
-          keySets,
-          expiresAt: row.expiresAt,
-          protected: row.protected,
-          costAtCreation:
-            row.costAtCreation?.source === "app"
-              ? row.costAtCreation
-              : undefined,
-          region: region.name,
-          attempt: { index: choice.index, of: region.candidates.length },
           attemptOf: row.attemptOf ?? row._id,
-          requestedImage: image,
         }),
     };
   } catch (e) {
@@ -590,15 +637,20 @@ async function nextAttempt(
  * A region attempt refused on a class it fails over on: the row is
  * `failed` (it stays so), and in the same mutation the next candidate's
  * row is written and its create queued, carrying only its row id and
- * config hash. With no candidate left, or a delete asked for meanwhile,
- * the chain ends here; the row's `failure` says which.
+ * config hash. With no candidate left, a delete asked for meanwhile, or a
+ * row already `unknown`, the chain ends here; the row's `failure` says
+ * which.
  */
 export const failOver = internalMutation({
   args: { ...vJob, reason: v.string() },
   returns: v.null(),
   handler: async (ctx, { rowId, configHash, reason }) => {
     const row = await ctx.db.get(rowId);
-    if (row?.status !== "requested" && row?.status !== "creating") {
+    if (
+      row?.status !== "requested" &&
+      row?.status !== "creating" &&
+      row?.status !== "unknown"
+    ) {
       return null;
     }
     const config = await configByHash(ctx, configHash);
@@ -606,6 +658,10 @@ export const failOver = internalMutation({
       config === null
         ? { note: "its config is gone" }
         : await nextAttempt(ctx, config, row);
+    // PENDING (event contract, orchestrator ruling): this emits a plain
+    // `status: failed` event under this attempt's id, which for a first
+    // attempt is the id `createServer` returned, although the create goes
+    // on under the next attempt's id. Don't change the event shape here.
     await transition(
       ctx,
       row,
