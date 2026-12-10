@@ -35,6 +35,8 @@ export default defineSchema({
     group: v.optional(v.string()),
     /** The hash of the declaration a firewall row was materialised from. */
     declHash: v.optional(v.string()),
+    /** A firewall's rules updates refused in a row (their backoff). */
+    updateFailures: v.optional(v.number()),
     region: v.optional(v.string()),
     providerId: v.optional(v.string()),
     ip: v.optional(v.string()),
@@ -73,6 +75,8 @@ export default defineSchema({
     imageLocations: v.optional(v.array(v.string())),
     /** Locations a `sameObject` copy is still transferring to. */
     pendingLocations: v.optional(v.array(v.string())),
+    /** Reads of those transfers so far; past a cap they are given up. */
+    polls: v.optional(v.number()),
     costAtCreation: v.optional(vCost),
     bootParams: v.optional(vBootParams),
     /**

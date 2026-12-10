@@ -383,8 +383,8 @@ export class Fleet {
   /**
    * Copies a registered image to another location, where the provider can
    * (`CAPABILITY "images.copy"` otherwise); returns the id of the row that
-   * holds it there: a new row joined to the original (AWS), or the same
-   * row (DigitalOcean, whose copy keeps the image's id). Either way, the
+   * holds it there: a new row joined to the original (where a copy is a
+   * new image), or the same row (where a copy keeps the image's id). Either way, the
    * original's id then reaches that location in `createServer({ image })`.
    */
   async copy(

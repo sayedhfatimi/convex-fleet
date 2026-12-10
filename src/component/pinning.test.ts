@@ -6,7 +6,13 @@ import { FAKE_CAPABILITIES, type FakeCall } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import type { FleetAdapter } from "../providers/types.js";
 import type { FleetOptions } from "../shared/types.js";
-import { candidateSupports, unsupported } from "./pinning.js";
+import type { QueryCtx } from "./_generated/server.js";
+import {
+  candidateFit,
+  candidateSupports,
+  pinsFor,
+  unsupported,
+} from "./pinning.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -168,6 +174,61 @@ describe("image pinning", () => {
     expect(callsOf(s.fake, "images.snapshot")).toHaveLength(1);
   });
 
+  test("a pending image is not usable where it is pending, and pinned elsewhere", async () => {
+    const s = setup({
+      provider: "aws",
+      capabilities: {
+        images: { regional: true, copy: "newObject", snapshotReboots: true },
+      },
+    });
+    const imageId = await snapshotted(s);
+    // As AWS: CopyImage answers `pending`; the AMI is available later.
+    const images = s.fake.images as NonNullable<FleetAdapter["images"]>;
+    const realCopy = images.copy as NonNullable<typeof images.copy>;
+    images.copy = async (ctx, i) => ({
+      ...(await realCopy(ctx, i)),
+      state: "pending",
+    });
+    const copyId = await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.settle();
+    expect(await s.row(copyId)).toMatchObject({
+      status: "created",
+      observed: { state: "pending" },
+    });
+    const fitAt = (location: string) =>
+      s.inComponent(async (ctx) =>
+        candidateFit(
+          await pinsFor(ctx as unknown as Pick<QueryCtx, "db">, {
+            image: imageId,
+          }),
+          { account: "main", location },
+        ),
+      );
+    expect(await fitAt("loc-a")).toBe("ok");
+    expect(await fitAt("loc-b")).toBe("unusable");
+    expect(await fitAt("loc-c")).toBe("pinned");
+    await expect(
+      s.create({ image: imageId, location: "loc-b" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+
+    // The poll reads it available: now it pins there.
+    await s.advance(2 * 60_000);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect(await s.row(copyId)).toMatchObject({
+      observed: { state: "available" },
+    });
+    expect(await fitAt("loc-b")).toBe("ok");
+    const id = await s.created({
+      image: imageId,
+      location: "loc-b",
+      name: "web-2",
+    });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+  });
+
   test("a base image reference is resolved in the create's location", async () => {
     const s = setup({
       provider: "aws",
@@ -185,6 +246,7 @@ describe("image pinning", () => {
       "loc-b",
     ]);
     expect(imageArg(s, 0)).toBe("base-debian-12-loc-b");
+    expect(await s.row(id)).toMatchObject({ image: "base-debian-12-loc-b" });
   });
 });
 
@@ -306,6 +368,39 @@ describe("sameObject images", () => {
     });
     expect(await s.row(id)).toMatchObject({ status: "created" });
   });
+
+  test("a transfer that never lands stops being polled, recording why", async () => {
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    const images = s.fake.images as NonNullable<FleetAdapter["images"]>;
+    const realGet = images.get;
+    const realCopy = images.copy as NonNullable<typeof images.copy>;
+    images.copy = async (ctx, i) => ({
+      ...(await realCopy(ctx, i)),
+      state: "pending",
+    });
+    images.get = async (ctx, id, location) =>
+      location === "loc-b" ? null : realGet(ctx, id, location);
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.settle();
+    for (let i = 0; i < 65; i++) {
+      await s.advance(61_000);
+      await s.t.run((ctx) => s.fleet.tick(ctx));
+      await s.settle();
+    }
+    const gets = callsOf(s.fake, "images.get").length;
+    const r = await s.row(imageId);
+    expect(r?.pendingLocations ?? []).toEqual([]);
+    expect(r?.imageLocations).toEqual(["loc-a"]);
+    expect(r?.failure).toMatch(/^copy to loc-b: /);
+    expect(r?.nextCheckAt).toBeUndefined();
+    await s.advance(10 * 60_000);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "images.get")).toHaveLength(gets);
+  }, 180_000);
 
   test("copy on a provider without it throws CAPABILITY", async () => {
     const s = setup({

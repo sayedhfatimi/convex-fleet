@@ -6,14 +6,14 @@ import type {
   FirewallRules,
   FleetAdapter,
 } from "../providers/types.js";
-import { isProviderCallError, RETRY_BEHAVIOR } from "../shared/classify.js";
+import { RETRY_BEHAVIOR } from "../shared/classify.js";
 import { canonical, sha256Hex } from "../shared/hash.js";
 import { newRowToken } from "../shared/tokens.js";
 import {
   type FirewallDecl,
   type FleetConfig,
+  FleetError,
   MAX_BATCH,
-  type ProviderCredentials,
 } from "../shared/types.js";
 import { vResourceStatus } from "../shared/validators.js";
 import { internal } from "./_generated/api.js";
@@ -24,22 +24,10 @@ import {
   internalMutation,
   type MutationCtx,
 } from "./_generated/server.js";
-import {
-  adapterContext,
-  createOutcome,
-  poolFor,
-  providerFailure,
-  requeueDelay,
-  rethrowScrubbed,
-  withLease,
-} from "./calls.js";
+import { createOutcome, fresh, poolFor, runOwned } from "./calls.js";
 import { accountOf, configByHash, recordConfig } from "./config.js";
-import {
-  credentialSecrets,
-  describeError,
-  fleetErrorData,
-  forAccount,
-} from "./credentials.js";
+import { describeError } from "./credentials.js";
+import { CREATING_STUCK_MS } from "./resources.js";
 
 /**
  * Declared firewalls and key sets, materialised where a server needs them:
@@ -50,10 +38,13 @@ import {
  * makes no object and no row.
  */
 
-/** A `creating` row this old is dead: `reconcile.tick` makes it `unknown` (as `resources.CREATING_STUCK_MS`). */
-const CREATING_STUCK_MS = 15 * 60_000;
-/** A firewall update in flight is not queued again for this long; `tick` retries one that failed. */
+/**
+ * A firewall update in flight is not queued again for this long. One the
+ * provider refused waits this long, doubling with each refusal up to
+ * `UPDATE_BACKOFF_MAX_MS`, before `tick` tries again.
+ */
 export const UPDATE_GUARD_MS = 5 * 60_000;
+export const UPDATE_BACKOFF_MAX_MS = 60 * 60_000;
 /** Rows read per declared object (newest first); history past this is not looked at. */
 const GROUP_SCAN = 50;
 
@@ -73,6 +64,11 @@ export function rulesOf(decl: FirewallDecl): FirewallRules {
 /** What a firewall row's `declHash` holds: the hash of its declared rules. */
 export function firewallHash(decl: FirewallDecl): Promise<string> {
   return sha256Hex(canonical(rulesOf(decl)));
+}
+
+/** A key object's provider name: its set's name and its key's hash. */
+export function keyName(set: string, hash: string): string {
+  return `${set}-${hash.slice(0, 8)}`;
 }
 
 /** A key row's `declHash`: the hash of its public key, which names the row within its set. */
@@ -278,7 +274,7 @@ export async function ensure(
   const out: Ensured = { kind: "ready", providerIds: [], inline: [], rows: [] };
   for (const publicKey of decl.publicKeys) {
     const hash = await keyHash(publicKey);
-    const name = `${declName}-${hash.slice(0, 8)}`;
+    const name = keyName(declName, hash);
     const one = await materialiseOne(
       env,
       {
@@ -394,20 +390,32 @@ async function syncFirewalls(
   ctx: MutationCtx,
   config: FleetConfig,
 ): Promise<void> {
-  const declared = new Set(config.accounts.map((a) => a.id));
+  const hashes = new Map<string, string>();
   for (const decl of config.firewalls ?? []) {
-    const hash = await firewallHash(decl);
+    hashes.set(decl.name, await firewallHash(decl));
+  }
+  if (hashes.size === 0) return;
+  for (const account of config.accounts) {
+    // Live rows only: a group's failed and deleted history is never read.
     const rows = await ctx.db
       .query("resources")
-      .withIndex("by_group", (q) =>
-        q.eq("kind", "firewall").eq("group", decl.name),
+      .withIndex("by_account_kind_status", (q) =>
+        q
+          .eq("account", account.id)
+          .eq("kind", "firewall")
+          .eq("status", "created"),
       )
       .take(MAX_BATCH);
+    if (rows.length === MAX_BATCH) {
+      console.warn(
+        `[convex-fleet] account ${account.id} has ${MAX_BATCH} or more firewalls; only the first ${MAX_BATCH} were checked against their declarations`,
+      );
+    }
     for (const row of rows) {
+      const hash = row.group === undefined ? undefined : hashes.get(row.group);
       if (
-        row.status === "created" &&
+        hash !== undefined &&
         row.fleetId === config.fleetId &&
-        declared.has(row.account) &&
         row.declHash !== hash
       ) {
         await enqueueUpdate(ctx, row, config.hash);
@@ -471,7 +479,37 @@ export const setDeclHash = internalMutation({
       declHash,
       nextCheckAt: undefined,
       failure: undefined,
+      updateFailures: undefined,
     });
+    return null;
+  },
+});
+
+/**
+ * A rules update the provider (or the credentials, or the ownership check)
+ * refused: the reason on the row's `failure`, and `tick` tries again after
+ * `UPDATE_GUARD_MS`, doubled with each refusal in a row, at most
+ * `UPDATE_BACKOFF_MAX_MS`.
+ */
+export const updateRefused = internalMutation({
+  args: { ...vJob, reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { rowId, reason }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "created") return null;
+    const failures = (row.updateFailures ?? 0) + 1;
+    const wait = Math.min(
+      UPDATE_BACKOFF_MAX_MS,
+      UPDATE_GUARD_MS * 2 ** (failures - 1),
+    );
+    await ctx.db.patch(rowId, {
+      failure: reason,
+      updateFailures: failures,
+      nextCheckAt: Date.now() + wait,
+    });
+    console.warn(
+      `[convex-fleet] the rules update of firewall ${rowId} was refused (${failures} in a row): ${reason}`,
+    );
     return null;
   },
 });
@@ -504,61 +542,47 @@ export const update = internalAction({
     const adapter = adapterFor(row.provider);
     const group = adapter.firewalls;
     if (!group) return null;
-    const note = (reason: string) =>
-      ctx.runMutation(internal.resources.noteFailure, { ...job, reason });
-    const requeue = async (runAfter: number) => {
-      await poolFor(row.provider).enqueueAction(
+    const requeue = (runAfter: number) =>
+      poolFor(row.provider).enqueueAction(
         ctx,
         internal.materialise.update,
         job,
         { retry: RETRY_BEHAVIOR.delete, runAfter },
       );
-    };
-    await withLease(
+    await runOwned(
       ctx,
       config,
       row,
-      () => requeue(requeueDelay()),
-      async () => {
-        let credentials: ProviderCredentials;
-        try {
-          credentials = await forAccount(ctx, config, row.account, "create");
-        } catch (e) {
-          await note(describeError(e, []));
-          return;
-        }
-        const secrets = credentialSecrets(credentials);
-        const actx = adapterContext(credentials, secrets);
-        try {
-          const found = await group.get(actx, providerId, row.location);
-          if (found === null) {
-            await note("notFound: the firewall is gone at the provider");
-            return;
-          }
-          assertOwned(
-            adapter,
-            "firewall",
-            found,
-            { fleetId: config.fleetId, rowFleetId: row.fleetId },
-            "updated",
+      {
+        purpose: "create",
+        op: "delete",
+        requeue,
+        onFailure: (reason) =>
+          ctx.runMutation(internal.materialise.updateRefused, {
+            ...job,
+            reason,
+          }),
+      },
+      async (actx) => {
+        const found = await group.get(actx, providerId, row.location);
+        if (found === null) {
+          // Within the consistency window this is only early; either way
+          // `tick` tries again.
+          throw new FleetError(
+            "NOT_FOUND",
+            fresh(row)
+              ? "the provider does not list the firewall yet, just after making it"
+              : "the firewall is gone at the provider",
           );
-          await group.update(actx, providerId, rulesOf(decl), row.location);
-        } catch (e) {
-          if (fleetErrorData(e)) {
-            await note(describeError(e, secrets));
-            return;
-          }
-          if (!isProviderCallError(e)) rethrowScrubbed(e, secrets);
-          const failure = await providerFailure(
-            e,
-            adapter,
-            "delete",
-            secrets,
-            requeue,
-          );
-          if (failure !== "requeued") await note(failure);
-          return;
         }
+        assertOwned(
+          adapter,
+          "firewall",
+          found,
+          { fleetId: config.fleetId, rowFleetId: row.fleetId },
+          "updated",
+        );
+        await group.update(actx, providerId, rulesOf(decl), row.location);
         await ctx.runMutation(internal.materialise.setDeclHash, {
           ...job,
           declHash,

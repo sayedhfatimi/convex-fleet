@@ -1,10 +1,11 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
-import { MINUTE, NOW, setup } from "../../test/harness.js";
+import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
 import { FAKE_ERRORS, type FakeCall } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
 import type { FirewallDecl, FleetOptions } from "../shared/types.js";
+import { internal } from "./_generated/api.js";
 
 // Each test drives whole pools through fake time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -192,6 +193,71 @@ describe("reserved IPs", () => {
       expect.objectContaining({ type: "attachFailed", id, reservedIp: ipId }),
     );
   });
+  test("an IP a live server holds is not deleted", async () => {
+    const s = setup();
+    const ipId = await reservedIp(s);
+    const id = await s.created({ reservedIp: ipId });
+    await expect(
+      s.t.run((ctx) => s.fleet.delete(ctx, ipId)),
+    ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
+    expect(await s.row(ipId)).toMatchObject({ status: "created" });
+    await s.t.run((ctx) => s.fleet.delete(ctx, id));
+    await s.settle();
+    await s.t.run((ctx) => s.fleet.delete(ctx, ipId));
+    await s.settle();
+    expect(await s.row(ipId)).toMatchObject({ status: "deleted" });
+  });
+
+  test("an attach that lands after its server was deleted leaves the IP unattached", async () => {
+    const s = setup();
+    const ipId = await reservedIp(s);
+    const id = await s.created({ reservedIp: ipId });
+    await s.t.run((ctx) => s.fleet.delete(ctx, id));
+    await s.settle();
+    const configHash = (await s.row(id))?.configHash;
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.markAttached, {
+        rowId: id,
+        configHash,
+        reservedIp: ipId,
+      }),
+    );
+    expect(await s.row(ipId)).toMatchObject({
+      observed: { state: "unattached" },
+    });
+  });
+
+  test("an IP attach whose retries run out raises attachFailed; a firewall's does not", async () => {
+    // Workpool logs each retried error.
+    for (const level of ["log", "info", "warn", "error"] as const) {
+      vi.spyOn(console, level).mockImplementation(() => {});
+    }
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: { firewalls: [WEB] },
+    });
+    const ipId = await reservedIp(s);
+    s.fake.fail("firewalls.attach", 50, FAKE_ERRORS.busy);
+    const id = await s.created({ firewalls: ["web"], reservedIp: ipId });
+    await s.advance(10 * MINUTE);
+    expect((await s.row(id))?.failure).toMatch(/^attach: /);
+    expect(script.events.filter((e) => e.type === "attachFailed")).toEqual([]);
+    // The IP step never ran: it follows the firewall step.
+    expect(callsOf(s.fake, "reservedIps.attach")).toEqual([]);
+
+    const t = setup({ options: { firewalls: [WEB] } });
+    const ip2 = await reservedIp(t);
+    t.fake.fail("reservedIps.attach", 50, FAKE_ERRORS.busy);
+    const id2 = await t.created({ reservedIp: ip2 });
+    await t.advance(10 * MINUTE);
+    expect(script.events).toContainEqual(
+      expect.objectContaining({
+        type: "attachFailed",
+        id: id2,
+        reservedIp: ip2,
+      }),
+    );
+  });
 });
 
 describe("declared firewalls and key sets", () => {
@@ -331,6 +397,84 @@ describe("declared firewalls and key sets", () => {
     expect(await s.row(id)).toMatchObject({ status: "created" });
   });
 
+  test("an ambiguous firewall create the provider never made is retried within minutes", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    // The request failed with no reply; the provider made nothing.
+    s.fake.fail("firewalls.create", 1, FAKE_ERRORS.transient);
+    const id = await s.create({ firewalls: ["web"] });
+    await s.settle();
+    const first = (await s.rows("resources")).find(
+      (r) => r.kind === "firewall",
+    );
+    expect(first).toMatchObject({ status: "unknown" });
+    // The app's cron: a tick a minute.
+    for (let i = 0; i < 4; i++) {
+      await s.advance(MINUTE);
+      await s.t.run((ctx) => s.fleet.tick(ctx));
+      await s.settle();
+    }
+    expect(Date.now() - NOW).toBeLessThan(10 * MINUTE);
+    expect(await s.row(first?._id as string)).toMatchObject({
+      status: "failed",
+    });
+    expect(callsOf(s.fake, "firewalls.create")).toHaveLength(2);
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(s.fake.resources("firewall")).toHaveLength(1);
+  }, 120_000);
+
+  test("a firewall update the provider refuses backs off, recording why", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const changed: FirewallDecl = {
+      name: "web",
+      inbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+    };
+    const next = s.makeFleet({ firewalls: [changed] });
+    s.fake.fail("firewalls.update", 100, FAKE_ERRORS.invalid);
+    const gaps: number[] = [];
+    let last = 0;
+    for (let i = 0; i < 3 * 60; i++) {
+      await s.t.run((ctx) => next.tick(ctx));
+      await s.settle();
+      const n = callsOf(s.fake, "firewalls.update").length;
+      if (n > last) {
+        gaps.push(Date.now());
+        last = n;
+      }
+      await s.advance(MINUTE);
+    }
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    expect(fw?.failure).toMatch(/^validation: /);
+    const deltas = gaps.slice(1).map((t, i) => t - (gaps[i] as number));
+    // Each wait at least doubles, up to an hour.
+    for (let i = 1; i < deltas.length; i++) {
+      expect(deltas[i]).toBeGreaterThanOrEqual(
+        Math.min(HOUR, (deltas[i - 1] as number) * 2) - 2 * MINUTE,
+      );
+    }
+    expect(Math.max(...deltas)).toBeLessThanOrEqual(HOUR + 2 * MINUTE);
+    expect(Math.max(...deltas)).toBeGreaterThanOrEqual(HOUR - 2 * MINUTE);
+  }, 180_000);
+
+  test("a declared name too long for a name carrier is refused before any write", async () => {
+    const s = setup({
+      capabilities: { carriers: { firewall: "name", sshKey: "name" } },
+      options: {
+        firewalls: [{ ...WEB, name: "a-very-long-firewall-name-x" }],
+        keySets: [{ name: "a-long-key-set-name-xyzw", publicKeys: [KEY_A] }],
+      },
+    });
+    await expect(
+      s.create({ firewalls: ["a-very-long-firewall-name-x"] }),
+    ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
+    // The key's provider name adds `-<hash8>`.
+    await expect(
+      s.create({ keySets: ["a-long-key-set-name-xyzw"] }),
+    ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
+    expect(await s.rows("resources")).toEqual([]);
+    expect(s.fake.calls).toEqual([]);
+  });
+
   test("a firewall with outbound rules on a provider without them throws CAPABILITY", async () => {
     const s = setup({
       provider: "vultr",
@@ -440,5 +584,23 @@ describe("declared firewalls and key sets", () => {
       fw?.providerId,
       s.fake.resources("server")[0]?.providerId,
     ]);
+  });
+});
+
+describe("tick on created rows", () => {
+  test("a created row of a kind with nothing due is warned about, then cleared", async () => {
+    const s = setup();
+    const warns: string[] = [];
+    vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warns.push(args.join(" "));
+    });
+    const id = await s.created();
+    await s.inComponent((ctx) => ctx.db.patch(id, { nextCheckAt: NOW }));
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.nextCheckAt).toBeUndefined();
+    expect(warns.some((w) => w.includes(id) && w.includes("server"))).toBe(
+      true,
+    );
   });
 });

@@ -160,15 +160,29 @@ async function take(
       await enqueueDelete(ctx, row.provider, job);
       return;
     case "created":
-      if (row.kind === "image") {
-        await ctx.db.patch(row._id, { nextCheckAt: now + IMAGE_POLL_MS });
-        await enqueueRefresh(ctx, row.provider, job);
-      } else if (row.kind === "firewall") {
-        await recheckFirewall(ctx, row, config);
-      } else {
-        await ctx.db.patch(row._id, { nextCheckAt: undefined });
+      switch (row.kind) {
+        case "image":
+          await ctx.db.patch(row._id, { nextCheckAt: now + IMAGE_POLL_MS });
+          await enqueueRefresh(ctx, row.provider, job);
+          return;
+        case "firewall":
+          await recheckFirewall(ctx, row, config);
+          return;
+        case "server":
+        case "reservedIp":
+        case "sshKey":
+          // Nothing sets `nextCheckAt` on these once created: a kind that
+          // starts to (a boot deadline, say) must add its case here.
+          console.warn(
+            `[convex-fleet] a created ${row.kind} ${row._id} was due with nothing to do; its nextCheckAt is cleared`,
+          );
+          await ctx.db.patch(row._id, { nextCheckAt: undefined });
+          return;
+        default: {
+          const kind: never = row.kind;
+          throw new Error(`unknown kind ${String(kind)}`);
+        }
       }
-      return;
   }
 }
 
@@ -339,13 +353,16 @@ export const missed = internalMutation({
     const config = await configByHash(ctx, configHash);
     if (config === null) return null;
     // Never within the consistency window of the call, whatever the grace.
+    // A declared firewall or key is shared by every create in its account
+    // (and location) that names it, which wait on it: it gets only that
+    // window, not the grace. A copy the provider makes later carries this
+    // fleet's id and has only a failed row, so the sweep removes it.
     const now = Date.now();
-    if (
-      now <
-      row.createdAt + Math.max(graceMs(config), CONSISTENCY_WINDOW_MS)
-    ) {
-      return null;
-    }
+    const declared = row.kind === "firewall" || row.kind === "sshKey";
+    const wait = declared
+      ? CONSISTENCY_WINDOW_MS
+      : Math.max(graceMs(config), CONSISTENCY_WINDOW_MS);
+    if (now < row.createdAt + wait) return null;
     if (row.madeAt !== undefined && now < row.madeAt + CONSISTENCY_WINDOW_MS) {
       return null;
     }
@@ -354,7 +371,9 @@ export const missed = internalMutation({
       row,
       {
         status: "failed",
-        failure: `not found at the provider by its token within ${config.sweep?.grace ?? DEFAULT_SWEEP_GRACE} of the create`,
+        failure: declared
+          ? "not found at the provider by its token within a minute of the create"
+          : `not found at the provider by its token within ${config.sweep?.grace ?? DEFAULT_SWEEP_GRACE} of the create`,
         nextCheckAt: undefined,
       },
       config,

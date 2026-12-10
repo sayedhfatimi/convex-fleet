@@ -40,12 +40,15 @@ import {
   enqueueCreateResource,
   enqueueDelete,
   enqueuePower,
+  firewallsAfterCreate,
+  ipAfterReady,
+  vAttachJob,
   vJob,
   vPowerAction,
 } from "./calls.js";
 import { accountOf, configByHash } from "./config.js";
 import { emit } from "./events.js";
-import { enqueueUpdate, record } from "./materialise.js";
+import { enqueueUpdate, keyName, record } from "./materialise.js";
 import { assertAllowed, imageAt, pinsFor, unsupported } from "./pinning.js";
 
 // ---------------------------------------------------------------------------
@@ -62,6 +65,8 @@ export const DELETE_GUARD_MS = 30 * 60_000;
 export const STUCK_RECHECK_MS = 15 * 60_000;
 /** A pending image (or a `sameObject` copy still transferring) is read again this often. */
 export const IMAGE_POLL_MS = 60_000;
+/** A `sameObject` transfer still not held after this many reads is given up. */
+export const MAX_TRANSFER_POLLS = 60;
 
 type Row = Doc<"resources">;
 type Patch = Partial<WithoutSystemFields<Row>>;
@@ -158,6 +163,23 @@ const LIVE = [
   "deleting",
 ] as const;
 
+/** The live server holding a reserved IP, if any. */
+async function holderOf(
+  ctx: Pick<QueryCtx, "db">,
+  ipRow: Id<"resources">,
+): Promise<Row | null> {
+  for (const status of LIVE) {
+    const holder = await ctx.db
+      .query("resources")
+      .withIndex("by_reserved_ip", (q) =>
+        q.eq("reservedIp", ipRow).eq("status", status),
+      )
+      .first();
+    if (holder !== null) return holder;
+  }
+  return null;
+}
+
 /** Declarations by name, in order, once each; `VALIDATION` for an undeclared one. */
 function declared<T extends { name: string }>(
   what: string,
@@ -243,23 +265,27 @@ export const createServer = mutation({
     });
     assertAllowed(pins, { account: account.id, location: a.location });
     if (pins.ipRow !== undefined) {
-      const ipRow = pins.ipRow._id;
-      for (const status of LIVE) {
-        const holder = await ctx.db
-          .query("resources")
-          .withIndex("by_reserved_ip", (q) =>
-            q.eq("reservedIp", ipRow).eq("status", status),
-          )
-          .first();
-        if (holder !== null) {
-          invalid(`reserved IP ${ipRow} is held by server ${holder._id}`);
-        }
+      const holder = await holderOf(ctx, pins.ipRow._id);
+      if (holder !== null) {
+        invalid(
+          `reserved IP ${pins.ipRow._id} is held by server ${holder._id}`,
+        );
       }
     }
     const token = newRowToken();
-    // Where names carry the fleet id, the name must leave room for it.
-    if (adapter.capabilities.carriers.server === "name") {
+    // Where names carry the fleet id, each name must leave room for it:
+    // the server's, and its declared firewalls' and keys' provider names.
+    const caps = adapter.capabilities;
+    if (caps.carriers.server === "name") {
       nameWithCarrier(a.name, config.fleetId, token);
+    }
+    if (caps.carriers.firewall === "name") {
+      for (const f of firewalls) nameWithCarrier(f.name, config.fleetId, token);
+    }
+    if (caps.sshKeys === "object" && caps.carriers.sshKey === "name") {
+      for (const k of keySets) {
+        nameWithCarrier(keyName(k.name, "0".repeat(8)), config.fleetId, token);
+      }
     }
     await record(ctx, config);
     const rowId = await ctx.db.insert(
@@ -337,11 +363,13 @@ export const markCreating = internalMutation({
     tokenHash: v.optional(v.string()),
     firewalls: v.optional(v.array(v.id("resources"))),
     keyRows: v.optional(v.array(v.id("resources"))),
+    /** A base image's resolved provider id. */
+    image: v.optional(v.string()),
   },
   returns: v.boolean(),
   handler: async (
     ctx,
-    { rowId, configHash, tokenHash, firewalls, keyRows },
+    { rowId, configHash, tokenHash, firewalls, keyRows, image },
   ) => {
     const row = await ctx.db.get(rowId);
     if (row?.status !== "requested") return false;
@@ -356,6 +384,7 @@ export const markCreating = internalMutation({
         madeAt: now,
         firewalls: firewalls?.length ? firewalls : undefined,
         keyRows: keyRows?.length ? keyRows : undefined,
+        image,
       }),
       await configByHash(ctx, configHash),
     );
@@ -453,18 +482,23 @@ export const markCreated = internalMutation({
       await enqueueUpdate(ctx, after, configHash, true);
     }
     if (row.kind === "server") {
-      const caps = adapterFor(row.provider).capabilities;
-      const ipAttach = caps.reservedIps ? caps.reservedIps.attach : null;
-      if (row.reservedIp !== undefined && ipAttach === "atCreate") {
+      const ips = adapterFor(row.provider).capabilities.reservedIps;
+      if (row.reservedIp !== undefined && ips && ips.attach === "atCreate") {
         await observeIp(ctx, row.reservedIp, "attached");
       }
-      if (
-        (row.reservedIp !== undefined && ipAttach === "afterReady") ||
-        ((row.firewalls?.length ?? 0) > 0 &&
-          caps.firewalls &&
-          caps.firewalls.attach === "afterCreate")
-      ) {
-        await enqueueAttach(ctx, row.provider, { rowId, configHash });
+      // Firewalls first; their step queues the IP's.
+      if (firewallsAfterCreate(row)) {
+        await enqueueAttach(ctx, row.provider, {
+          rowId,
+          configHash,
+          step: "firewalls",
+        });
+      } else if (ipAfterReady(row)) {
+        await enqueueAttach(ctx, row.provider, {
+          rowId,
+          configHash,
+          step: "reservedIp",
+        });
       }
     }
     return null;
@@ -477,7 +511,11 @@ export const markAttached = internalMutation({
   returns: v.null(),
   handler: async (ctx, { rowId, reservedIp }) => {
     const row = await ctx.db.get(rowId);
-    if (row === null) return null;
+    // A server deleted meanwhile no longer holds it.
+    if (row?.status !== "created" && row?.status !== "booted") {
+      await observeIp(ctx, reservedIp, "unattached");
+      return null;
+    }
     await observeIp(ctx, reservedIp, "attached");
     if (row.failure?.startsWith("attach: ")) {
       await ctx.db.patch(rowId, { failure: undefined });
@@ -515,9 +553,13 @@ export const attachFailed = internalMutation({
   },
 });
 
-/** The pool's verdict on an attach: retries that ran out are an `attachFailed`, never lost. */
+/**
+ * The pool's verdict on an attach: retries that ran out are recorded on
+ * the server, never lost, and raise `attachFailed` for the reserved IP's
+ * step only.
+ */
 export const attachDone = internalMutation({
-  args: vOnCompleteArgs(v.object(vJob)),
+  args: vOnCompleteArgs(v.object(vAttachJob)),
   returns: v.null(),
   handler: async (ctx, { context, result }) => {
     if (result.kind === "success") return null;
@@ -527,13 +569,9 @@ export const attachDone = internalMutation({
       result.kind === "failed"
         ? `the attach ran out of retries: ${result.error}`.slice(0, 1000)
         : "the attach was canceled";
-    const caps = adapterFor(row.provider).capabilities;
-    const ipAfter =
-      row.reservedIp !== undefined &&
-      caps.reservedIps &&
-      caps.reservedIps.attach === "afterReady";
     await ctx.db.patch(row._id, { failure: `attach: ${reason}` });
-    if (ipAfter && row.reservedIp !== undefined) {
+    console.warn(`[convex-fleet] attaching to ${row._id} failed: ${reason}`);
+    if (context.step === "reservedIp" && row.reservedIp !== undefined) {
       await emit(ctx, await configByHash(ctx, context.configHash), {
         type: "attachFailed",
         id: row._id,
@@ -722,6 +760,16 @@ const deleteResource = mutation({
         "PROTECTED",
         `resource ${id} is protected; unprotect it first`,
       );
+    }
+    if (row.kind === "reservedIp") {
+      // Releasing it would take the address from the server (AWS
+      // disassociates on release): delete the server first.
+      const holder = await holderOf(ctx, row._id);
+      if (holder !== null) {
+        invalid(
+          `reserved IP ${id} is held by server ${holder._id}; delete the server first`,
+        );
+      }
     }
     await record(ctx, config);
     await startDelete(ctx, row, config);
@@ -1027,7 +1075,10 @@ export const copy = mutation({
       if (held.includes(location) || pending.includes(location)) {
         return row._id;
       }
-      await ctx.db.patch(row._id, { pendingLocations: [...pending, location] });
+      await ctx.db.patch(row._id, {
+        pendingLocations: [...pending, location],
+        polls: undefined,
+      });
       await enqueueCopy(ctx, row.provider, {
         rowId: row._id,
         configHash: config.hash,
@@ -1114,7 +1165,8 @@ export const imageCopied = internalMutation({
 /**
  * What a read of an image row found: its state (`null`: gone), and the
  * pending locations that now hold it. Read again while it is pending or
- * still transferring.
+ * still transferring; transfers still not held after `MAX_TRANSFER_POLLS`
+ * reads are given up (dropped, the reason on `failure`).
  */
 export const imageRefreshed = internalMutation({
   args: {
@@ -1127,9 +1179,15 @@ export const imageRefreshed = internalMutation({
     const row = await ctx.db.get(rowId);
     if (row?.status !== "created") return null;
     const now = Date.now();
-    const pending = (row.pendingLocations ?? []).filter(
-      (l) => !held.includes(l),
-    );
+    let pending = (row.pendingLocations ?? []).filter((l) => !held.includes(l));
+    let polls = pending.length > 0 ? (row.polls ?? 0) + 1 : undefined;
+    let failure = row.failure;
+    if (polls !== undefined && polls >= MAX_TRANSFER_POLLS) {
+      failure = `copy to ${pending.join(", ")}: not held after ${polls} reads; given up`;
+      console.warn(`[convex-fleet] image ${rowId}: ${failure}`);
+      pending = [];
+      polls = undefined;
+    }
     const locations = row.imageLocations ?? [];
     await ctx.db.patch(rowId, {
       observed:
@@ -1145,6 +1203,8 @@ export const imageRefreshed = internalMutation({
           }
         : {}),
       pendingLocations: pending.length > 0 ? pending : undefined,
+      polls,
+      failure,
       nextCheckAt:
         state === "pending" || pending.length > 0
           ? now + IMAGE_POLL_MS

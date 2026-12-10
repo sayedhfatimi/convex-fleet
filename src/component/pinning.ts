@@ -57,14 +57,18 @@ export function candidateSupports(caps: Capabilities, need: Needs): boolean {
 // ---------------------------------------------------------------------------
 
 /**
- * One limit on a create: its `account`, and its locations (`null`: any of
- * the account's). An image's pin also says which provider image id serves
- * each location (`"*"`: any).
+ * One limit on a create: its `account`, and the locations it can go to now
+ * (`locations`; `null`: any of the account's). An image's pin also lists
+ * where the image is held but not yet usable (`pending`: still being made,
+ * copied or transferred; `"any"`: everywhere, an image not yet available
+ * at all), and which provider image id serves each usable location
+ * (`images`; `"*"`: any).
  */
 export type Pin = {
   what: string;
   account: string;
   locations: string[] | null;
+  pending?: string[] | "any";
   images?: Record<string, string>;
 };
 
@@ -75,6 +79,14 @@ export type Pins = {
   /** The registered image's row, when the create names one. */
   imageRow?: Doc<"resources">;
 };
+
+/**
+ * How a candidate (an account and a location) meets a create's pins:
+ * `ok`; `unusable`, where a pinned image is held there but not yet
+ * available (a region skips it now; it may be usable later); or `pinned`,
+ * where the pins rule it out.
+ */
+export type Fit = "ok" | "unusable" | "pinned";
 
 const ANY = "*";
 
@@ -90,14 +102,20 @@ async function rowNamed(
   return rowId === null ? null : await ctx.db.get(rowId);
 }
 
+/** Statuses of an image row being made: held nowhere usable yet. */
+const MAKING = new Set(["requested", "creating", "unknown"]);
+
 /**
  * The pins of a create naming a reserved IP (its row id) and an image (a
  * registered image's row id; anything else is a provider image id and pins
- * nothing). A reserved IP pins its account and location. An image pins its
+ * nothing). A reserved IP pins its account, and its location where the
+ * provider's IPs pin one (`reservedIps.pinsLocation`). An image pins its
  * account, and where the provider makes images regional, the locations it
  * is held in: its own (`imageLocations` for a `sameObject` image), and its
- * `newObject` copies' (the rows of its `group`). Throws `VALIDATION` for a
- * row of the wrong kind or one not `created`.
+ * `newObject` copies' (the rows of its `group`). A location counts only
+ * once the image there is `available`; until then it is `pending`, as is
+ * an image row still being made. Throws `VALIDATION` for a row of the
+ * wrong kind, an IP not `created`, or an image deleted or failed.
  */
 export async function pinsFor(
   ctx: Pick<QueryCtx, "db">,
@@ -113,25 +131,38 @@ export async function pinsFor(
       invalid(`reserved IP ${a.reservedIp} is ${ip.status}, not created`);
     }
     out.ipRow = ip;
+    const ips = adapterFor(ip.provider).capabilities.reservedIps;
     out.pins.push({
       what: `reserved IP ${a.reservedIp}`,
       account: ip.account,
-      locations: [ip.location],
+      locations: ips !== false && ips.pinsLocation ? [ip.location] : null,
     });
   }
   if (a.image !== undefined) {
     const image = await rowNamed(ctx, a.image);
     if (image !== null) {
       if (image.kind !== "image") invalid(`${a.image} is not an image`);
-      if (image.status !== "created" || image.providerId === undefined) {
-        invalid(`image ${a.image} is ${image.status}, not created`);
+      const what = `image ${image._id}`;
+      if (MAKING.has(image.status)) {
+        out.pins.push({
+          what,
+          account: image.account,
+          locations: [],
+          pending: "any",
+        });
+      } else if (image.status !== "created" || image.providerId === undefined) {
+        invalid(`image ${a.image} is ${image.status}`);
+      } else {
+        out.pins.push(await imagePin(ctx, image, image.providerId));
       }
       out.imageRow = image;
-      out.pins.push(await imagePin(ctx, image, image.providerId));
     }
   }
   return out;
 }
+
+const available = (row: Doc<"resources">) =>
+  row.observed?.state === "available";
 
 async function imagePin(
   ctx: Pick<QueryCtx, "db">,
@@ -141,17 +172,23 @@ async function imagePin(
   const what = `image ${image._id}`;
   const caps = adapterFor(image.provider).capabilities.images;
   if (caps === false || !caps.regional) {
-    return {
-      what,
-      account: image.account,
-      locations: null,
-      images: { [ANY]: providerId },
-    };
+    return available(image)
+      ? {
+          what,
+          account: image.account,
+          locations: null,
+          images: { [ANY]: providerId },
+        }
+      : { what, account: image.account, locations: [], pending: "any" };
   }
   const images: Record<string, string> = {};
-  for (const at of image.imageLocations ??
-    (image.location === undefined ? [] : [image.location])) {
-    images[at] = providerId;
+  const pending: string[] = [...(image.pendingLocations ?? [])];
+  const own =
+    image.imageLocations ??
+    (image.location === undefined ? [] : [image.location]);
+  for (const at of own) {
+    if (available(image)) images[at] = providerId;
+    else pending.push(at);
   }
   if (caps.copy === "newObject") {
     const group = image.group ?? image._id;
@@ -162,13 +199,15 @@ async function imagePin(
       )
       .take(MAX_BATCH);
     for (const copy of copies) {
+      if (copy.location === undefined || copy._id === image._id) continue;
       if (
         copy.status === "created" &&
-        copy.location !== undefined &&
         copy.providerId !== undefined &&
-        images[copy.location] === undefined
+        available(copy)
       ) {
-        images[copy.location] = copy.providerId;
+        images[copy.location] ??= copy.providerId;
+      } else if (copy.status === "created" || MAKING.has(copy.status)) {
+        pending.push(copy.location);
       }
     }
   }
@@ -176,39 +215,69 @@ async function imagePin(
     what,
     account: image.account,
     locations: Object.keys(images),
+    pending: pending.filter((l) => images[l] === undefined),
     images,
   };
 }
 
-/** Whether a candidate (an account and a location) meets every pin. */
+function fitOne(p: Pin, c: { account: string; location: string }): Fit {
+  if (p.account !== c.account) return "pinned";
+  if (p.locations === null || p.locations.includes(c.location)) return "ok";
+  if (p.pending === "any" || p.pending?.includes(c.location)) {
+    return "unusable";
+  }
+  return "pinned";
+}
+
+/**
+ * How a candidate meets every pin: `pinned` if any pin rules it out, else
+ * `unusable` if a pinned image isn't available there yet, else `ok`.
+ * Task 11's regions skip an `unusable` candidate and fail over past it.
+ */
+export function candidateFit(
+  pins: Pins | Pin[],
+  c: { account: string; location: string },
+): Fit {
+  const list = Array.isArray(pins) ? pins : pins.pins;
+  const fits = list.map((p) => fitOne(p, c));
+  if (fits.includes("pinned")) return "pinned";
+  if (fits.includes("unusable")) return "unusable";
+  return "ok";
+}
+
+/** Whether a candidate meets every pin now (`candidateFit` is `ok`). */
 export function allows(
   pins: Pins | Pin[],
   c: { account: string; location: string },
 ): boolean {
-  const list = Array.isArray(pins) ? pins : pins.pins;
-  return list.every(
-    (p) =>
-      p.account === c.account &&
-      (p.locations === null || p.locations.includes(c.location)),
-  );
+  return candidateFit(pins, c) === "ok";
 }
 
-/** Throws `PINNED`, naming the first pin a candidate misses. */
+/**
+ * Throws `PINNED` for a direct create a pin rules out, or whose pinned
+ * image isn't available there yet, naming the pin.
+ */
 export function assertAllowed(
   pins: Pins,
   c: { account: string; location: string },
 ): void {
   for (const p of pins.pins) {
-    if (!allows([p], c)) {
-      const where =
-        p.locations === null
-          ? `account ${p.account}`
-          : `account ${p.account} in ${p.locations.join(", ") || "no location"}`;
+    const fit = fitOne(p, c);
+    if (fit === "ok") continue;
+    if (fit === "unusable") {
       throw new FleetError(
         "PINNED",
-        `the ${p.what} pins this create to ${where}; ${c.account}/${c.location} is not one`,
+        `the ${p.what} is not available in ${c.account}/${c.location} yet`,
       );
     }
+    const where =
+      p.locations === null
+        ? `account ${p.account}`
+        : `account ${p.account} in ${p.locations.join(", ") || "no usable location"}`;
+    throw new FleetError(
+      "PINNED",
+      `the ${p.what} pins this create to ${where}; ${c.account}/${c.location} is not one`,
+    );
   }
 }
 
