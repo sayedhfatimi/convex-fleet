@@ -1,3 +1,4 @@
+import { pathSegment } from "../../shared/http.js";
 import {
   carrierToken,
   nameWithCarrier,
@@ -45,7 +46,7 @@ function toImage(s: VultrSnapshot): ProviderImage {
 }
 
 export function images(): NonNullable<FleetAdapter["images"]> {
-  const path = (id: string) => `/snapshots/${encodeURIComponent(id)}`;
+  const path = (id: string) => `/snapshots/${pathSegment(id)}`;
   return {
     /** Vultr has no no-reboot option; `snapshotReboots` is declared false (unverified, Task 19). */
     async snapshot(ctx, i) {

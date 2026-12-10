@@ -1,4 +1,5 @@
 import { encodeBootScript } from "../../shared/bootScript.js";
+import { pathSegment } from "../../shared/http.js";
 import {
   carrierFromTags,
   carrierToken,
@@ -143,7 +144,7 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
     async get(ctx, id, location) {
       const reply = await getOrNull<{ instance: VultrInstance }>(
         ctx,
-        `/instances/${encodeURIComponent(id)}`,
+        `/instances/${pathSegment(id)}`,
       );
       if (reply === null || !inLocation(reply.instance.region, location)) {
         return null;
@@ -187,17 +188,17 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
     },
 
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `/instances/${encodeURIComponent(id)}`);
+      await call(ctx, "DELETE", `/instances/${pathSegment(id)}`);
     },
 
     async power(ctx, id, action) {
       const verb = { on: "start", off: "halt", reboot: "reboot" }[action];
-      await call(ctx, "POST", `/instances/${encodeURIComponent(id)}/${verb}`);
+      await call(ctx, "POST", `/instances/${pathSegment(id)}/${verb}`);
     },
 
     async setCarrier(ctx, id, fleetId, token) {
       carrierToken(fleetId, token);
-      const path = `/instances/${encodeURIComponent(id)}`;
+      const path = `/instances/${pathSegment(id)}`;
       const { instance } = await call<{ instance: VultrInstance }>(
         ctx,
         "GET",

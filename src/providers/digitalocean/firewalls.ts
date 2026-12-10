@@ -13,6 +13,7 @@ import {
   allPages,
   api,
   listPage,
+  numericId,
   orNull,
   seg,
   tagResources,
@@ -146,6 +147,7 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   },
 
   async attach(ctx: AdapterContext, id: string, serverId: string) {
+    numericId(serverId, "droplet");
     const { firewall } = await getRawFirewall(ctx, id);
     await api(ctx, "POST", `/tags/${seg(selectorOf(firewall))}/resources`, {
       body: tagResources(serverId, "droplet"),
@@ -153,6 +155,7 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   },
 
   async detach(ctx: AdapterContext, id: string, serverId: string) {
+    numericId(serverId, "droplet");
     const { firewall } = await getRawFirewall(ctx, id);
     await api(ctx, "DELETE", `/tags/${seg(selectorOf(firewall))}/resources`, {
       body: tagResources(serverId, "droplet"),

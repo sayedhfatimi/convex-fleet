@@ -142,7 +142,7 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
         await call(
           ctx,
           "DELETE",
-          `${PATH}/${numericId(id, "firewall")}/devices/${d.id}`,
+          `${PATH}/${numericId(id, "firewall")}/devices/${numericId(String(d.id), "device")}`,
         );
       }
     },

@@ -1,4 +1,5 @@
 import { ProviderCallError } from "../../shared/classify.js";
+import { pathSegment } from "../../shared/http.js";
 import {
   carrierToken,
   nameWithCarrier,
@@ -46,7 +47,7 @@ const sleep = (ms: number) =>
 export function reservedIps(
   poll: PollOptions,
 ): NonNullable<FleetAdapter["reservedIps"]> {
-  const path = (id: string) => `/reserved-ips/${encodeURIComponent(id)}`;
+  const path = (id: string) => `/reserved-ips/${pathSegment(id)}`;
   return {
     async create(ctx, i) {
       const label = nameWithCarrier(i.name, i.fleetId, i.token);
@@ -113,7 +114,9 @@ export function reservedIps(
      * attaches.
      */
     async attach(ctx, id, serverId) {
-      const instancePath = `/instances/${encodeURIComponent(serverId)}`;
+      // Both paths are built (and checked) before the first read.
+      const attachPath = `${path(id)}/attach`;
+      const instancePath = `/instances/${pathSegment(serverId)}`;
       for (let n = 1; ; n++) {
         const { instance } = await call<{ instance: VultrInstance }>(
           ctx,
@@ -132,7 +135,7 @@ export function reservedIps(
         }
         await sleep(poll.intervalMs);
       }
-      await call(ctx, "POST", `${path(id)}/attach`, {
+      await call(ctx, "POST", attachPath, {
         body: { instance_id: serverId },
       });
     },

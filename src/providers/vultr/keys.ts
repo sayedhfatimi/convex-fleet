@@ -1,3 +1,4 @@
+import { pathSegment } from "../../shared/http.js";
 import {
   carrierToken,
   nameWithCarrier,
@@ -27,7 +28,7 @@ function toKey(k: VultrSshKey): ProviderSshKey {
 }
 
 export function sshKeys(): NonNullable<FleetAdapter["sshKeys"]> {
-  const path = (id: string) => `/ssh-keys/${encodeURIComponent(id)}`;
+  const path = (id: string) => `/ssh-keys/${pathSegment(id)}`;
   return {
     async create(ctx, i) {
       const name = nameWithCarrier(i.name, i.fleetId, i.token);

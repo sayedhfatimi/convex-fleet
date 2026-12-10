@@ -1,4 +1,5 @@
 import { isProviderCallError } from "../../shared/classify.js";
+import { pathSegment } from "../../shared/http.js";
 import type {
   AdapterContext,
   CatalogLocation,
@@ -51,7 +52,7 @@ async function stockIn(
     const reply = await call<{ available_plans?: string[] }>(
       ctx,
       "GET",
-      `/regions/${encodeURIComponent(code)}/availability`,
+      `/regions/${pathSegment(code)}/availability`,
       { query: { type: "all" } },
     );
     return new Set(reply?.available_plans ?? []);

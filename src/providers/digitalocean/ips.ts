@@ -134,6 +134,8 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
    */
   async attach(ctx: AdapterContext, id: string, serverId: string) {
     const n = numericId(serverId, "droplet");
+    seg(id); // checked before the first read; `action` builds the path
+
     for (let attempt = 1; ; attempt++) {
       if (!(await isNew(ctx, n))) break;
       if (attempt >= ATTACH_POLL.attempts) throw stillNew(attempt);

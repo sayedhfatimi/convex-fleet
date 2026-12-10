@@ -1,5 +1,5 @@
 import { isProviderCallError } from "../../shared/classify.js";
-import { providerFetch } from "../../shared/http.js";
+import { pathSegment, providerFetch } from "../../shared/http.js";
 import { boundedPages, completeItems, itemsAt } from "../../shared/paging.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext, Page } from "../types.js";
@@ -29,11 +29,11 @@ function tokenOf(ctx: AdapterContext): string {
 }
 
 /**
- * One path segment, percent-encoded except `:`, which a path may hold as
- * it is (RFC 3986 `pchar`): SSH key fingerprints and tag names carry it.
+ * One path segment (`pathSegment`): an address, a firewall's UUID, a key's
+ * id or fingerprint (`:` stays as it is, RFC 3986 `pchar`), a tag name.
  */
 export function seg(s: string): string {
-  return encodeURIComponent(s).replace(/%3A/gi, ":");
+  return pathSegment(s);
 }
 
 /** A numeric API id (droplet, image) from a provider id string. */

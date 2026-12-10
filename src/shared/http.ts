@@ -1,7 +1,24 @@
 import { ProviderCallError, type ProviderHttpError } from "./classify.js";
 import { scrub } from "./scrub.js";
-import type { ProviderCredentials } from "./types.js";
+import { FleetError, type ProviderCredentials } from "./types.js";
 import { xmlText } from "./xml.js";
+
+/**
+ * One path segment from an id or a location, or `VALIDATION` before any
+ * request: letters, digits, `.`, `_`, `:` and `-` only, never `.` or `..`
+ * alone. A `/`, `?`, `#` or `%` (or a dot segment, which a URL resolves)
+ * would move an authenticated request to another path on the same host.
+ * The characters allowed need no escaping in a path.
+ */
+export function pathSegment(id: string, what = "id"): string {
+  if (!/^[A-Za-z0-9._:-]+$/.test(id) || id === "." || id === "..") {
+    throw new FleetError(
+      "VALIDATION",
+      `${JSON.stringify(id.slice(0, 64))} is not a ${what} this API takes in a path`,
+    );
+  }
+  return id;
+}
 
 /** The longest error message kept, after scrubbing. */
 export const MAX_ERROR_MESSAGE = 1000;

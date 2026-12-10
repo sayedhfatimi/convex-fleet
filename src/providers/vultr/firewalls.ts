@@ -1,3 +1,4 @@
+import { pathSegment } from "../../shared/http.js";
 import {
   carrierToken,
   nameWithCarrier,
@@ -134,7 +135,7 @@ function refuseOutbound(outbound: readonly FirewallRule[] | undefined): void {
 }
 
 export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
-  const path = (id: string) => `/firewalls/${encodeURIComponent(id)}`;
+  const path = (id: string) => `/firewalls/${pathSegment(id)}`;
   const addRule = (ctx: AdapterContext, id: string, body: RuleBody) =>
     call(ctx, "POST", `${path(id)}/rules`, { body });
 
@@ -187,13 +188,19 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
       }
       for (const rule of existing) {
         if (!want.has(keyOf(rule))) {
-          await call(ctx, "DELETE", `${path(id)}/rules/${rule.id}`);
+          await call(
+            ctx,
+            "DELETE",
+            `${path(id)}/rules/${pathSegment(String(rule.id))}`,
+          );
         }
       }
     },
 
     async attach(ctx, id, serverId) {
-      await call(ctx, "PATCH", `/instances/${encodeURIComponent(serverId)}`, {
+      // The group's id travels in the body; it is checked as an id all the same.
+      pathSegment(id);
+      await call(ctx, "PATCH", `/instances/${pathSegment(serverId)}`, {
         body: { firewall_group_id: id },
       });
     },
@@ -203,7 +210,8 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
      * `firewall_group_id` detaching is unverified (Task 19).
      */
     async detach(ctx, id, serverId) {
-      const instancePath = `/instances/${encodeURIComponent(serverId)}`;
+      pathSegment(id);
+      const instancePath = `/instances/${pathSegment(serverId)}`;
       const { instance } = await call<{ instance: VultrInstance }>(
         ctx,
         "GET",
