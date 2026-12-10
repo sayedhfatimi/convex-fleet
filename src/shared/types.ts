@@ -240,13 +240,17 @@ export type CredentialsArgs = {
 
 /**
  * What the app's `bootScript` handle receives, inside the create action just
- * before the provider call: the row's id and tenant, the single-use URL the
- * server calls once booted, and the row's `bootParams` (plain, non-secret).
+ * before the provider call: the row's id and tenant, the URL the server
+ * POSTs to once booted (`bootUrlBase`, no query), the single-use token it
+ * sends there (in a JSON body `{"token": …}` or as `Authorization: Bearer`;
+ * never in the URL, which logs record), and the row's `bootParams` (plain,
+ * non-secret).
  */
 export type BootScriptArgs = {
   id: string;
   tenant: string | null;
   bootedUrl: string;
+  bootToken: string;
   params: Record<string, Value>;
 };
 
@@ -292,7 +296,7 @@ export type FleetOptions = {
   sweep?: { dryRun?: boolean; grace?: string };
   /** Defaults to `DEFAULT_BOOT_DEADLINE`. */
   bootDeadline?: string;
-  /** The URL the app mounts the booted handler at; the token is appended. */
+  /** The URL the app mounts the booted handler at; servers POST their boot token to it. */
   bootUrlBase: string;
   /**
    * Per real account (by id), a stand-in for the provider's API, for tests

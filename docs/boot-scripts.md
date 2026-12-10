@@ -1,6 +1,6 @@
 # Boot scripts
 
-This page covers the boot script your app renders for each server, how each provider takes it, the single-use booted URL a server calls once it is up, and the deadline after which a silent server raises `bootMissed`.
+This page covers the boot script your app renders for each server, how each provider takes it, the booted URL a server calls once it is up with its single-use token, and the deadline after which a silent server raises `bootMissed`.
 
 ## The handle
 
@@ -11,13 +11,17 @@ Declare a `bootScript` handle, a query or an action, and the component calls it 
  * Renders a server's cloud-init, inside the create action, just before the
  * provider call. `params` is the create's `bootParams`: plain, non-secret
  * data. The script is readable through the provider's metadata service, so
- * it holds no long-lived secret; the server's last step calls its
- * single-use `bootedUrl`, which moves its row to `booted`.
+ * it holds no long-lived secret; the server's last step POSTs its
+ * single-use `bootToken` to `bootedUrl`, which moves its row to `booted`.
+ * The token goes in the body: URLs end up in access logs.
  */
 export const render = internalQuery({
   args: bootScriptArgs,
   returns: v.string(),
-  handler: async (_ctx, { id, bootedUrl, params }): Promise<string> => {
+  handler: async (
+    _ctx,
+    { id, bootedUrl, bootToken, params },
+  ): Promise<string> => {
     const role = typeof params.role === "string" ? params.role : "worker";
     // JSON strings are valid YAML double-quoted scalars, so nothing the
     // app passes can break out of its line.
@@ -29,7 +33,7 @@ export const render = internalQuery({
       "  - path: /etc/fleet/server",
       `    content: ${JSON.stringify(`id=${id}\nrole=${role}\n`)}`,
       "runcmd:",
-      `  - [curl, -fsS, -X, POST, --retry, "10", ${JSON.stringify(bootedUrl)}]`,
+      `  - [curl, -fsS, -X, POST, --retry, "10", -H, "content-type: application/json", -d, ${JSON.stringify(JSON.stringify({ token: bootToken }))}, ${JSON.stringify(bootedUrl)}]`,
       "",
     ].join("\n");
   },
@@ -40,10 +44,11 @@ It receives [`BootScriptArgs`](reference/types.md#bootscriptargs):
 
 - `id`: the server's row id (on a region create, this attempt's);
 - `tenant`: the row's tenant, or `null`;
-- `bootedUrl`: the URL the server calls once booted, single use;
+- `bootedUrl`: the URL the server `POST`s to once booted (`bootUrlBase`, with no query);
+- `bootToken`: the server's single-use token, which it sends there in the request's body or `Authorization` header, never in the URL;
 - `params`: the create's `bootParams`, plain data stored on the row.
 
-It returns the script as a string: cloud-init, or anything else the provider's image runs from its user data. The adapter encodes it for the provider and checks its size. The script is never stored, logged or put in an event, and it is scrubbed from any provider error text kept on the row. Each attempt of a region create renders its own, with its own booted URL.
+It returns the script as a string: cloud-init, or anything else the provider's image runs from its user data. The adapter encodes it for the provider and checks its size. The script is never stored, logged or put in an event, and it is scrubbed from any provider error text kept on the row. Each attempt of a region create renders its own, with its own token.
 
 `bootParams` are stored on the row, so they are for plain data (a role, a version, a region label), never a secret: see [Security](security.md#boot-scripts).
 
@@ -64,7 +69,7 @@ It returns the script as a string: cloud-init, or anything else the provider's i
 
 ## The booted URL
 
-Each server's `bootedUrl` is `bootUrlBase` with a fresh random token appended as `?t=`. Mount the component's handler at the path of `bootUrlBase`, for `POST`:
+Each server's `bootedUrl` is `bootUrlBase` itself, and its `bootToken` is a fresh random token (32 bytes, base64url). Mount the component's handler at the path of `bootUrlBase`, for `POST`:
 
 ```ts
 import { httpRouter } from "convex/server";
@@ -85,14 +90,15 @@ http.route({
 export default http;
 ```
 
-- The server calls it once its boot script has done its work, for example as the script's last step: `curl -fsS -X POST --retry 10 "$URL"`.
-- The handler reads the token from the query string only, and keeps only its SHA-256. A `POST` with a live token answers `204` once, moves the row to `booted`, sets `bootedAt` and raises `booted` (and a `status` event). Anything else, a spent, wrong or expired token, another method, gets the same bodiless `404`.
-- The URL is single use: once it has been called, or once the deadline has passed, it is dead.
+- The server calls it once its boot script has done its work, for example as the script's last step, with the token in a JSON body: `curl -fsS -X POST --retry 10 -H 'content-type: application/json' -d '{"token":"…"}' "$URL"`. `Authorization: Bearer <token>` works too.
+- The token never goes in the URL: access logs record URLs, the query string included (a self-hosted backend's does). The handler refuses any request with a query string, so a token in a logged URL can't be replayed.
+- The handler keeps only the token's SHA-256. A `POST` with a live token answers `204` once, moves the row to `booted`, sets `bootedAt` and raises `booted` (and a `status` event). Anything else, a spent, wrong or expired token, a token in the query string, another method, gets the same bodiless `404`.
+- The token is single use: once it has been sent, or once the deadline has passed, it is dead.
 - A server can call before its create's reply has reached the component (the row is still `creating` or `unknown`); the call is accepted, and the row is `booted`.
 - The events go to the `onEvent` handle of the fleet's options as they are when the server calls.
 
 ## The deadline
 
-The deadline counts from when the row became `created`, not from the create call, so time spent waiting for an account slot or a lost reply doesn't use it up. It is `bootDeadline`, `"15m"` unless you set another duration (`"30m"`, `"1h"`). A server that hasn't called its URL by then raises `bootMissed`, once, and its URL is dead. The row stays `created`: what to do with a server that never booted (delete it, look at it) is your app's call.
+The deadline counts from when the row became `created`, not from the create call, so time spent waiting for an account slot or a lost reply doesn't use it up. It is `bootDeadline`, `"15m"` unless you set another duration (`"30m"`, `"1h"`). A server that hasn't called by then raises `bootMissed`, once, and its token is dead. The row stays `created`: what to do with a server that never booted (delete it, look at it) is your app's call.
 
 Without a `bootScript` handle, no URL reaches a server, so there is no deadline and no `bootMissed`.

@@ -290,6 +290,66 @@ function unique(what: string, names: string[]): void {
 /** What the booted handler answers for anything it doesn't accept. */
 const notFound = () => new Response(null, { status: 404 });
 
+/** The most a booted request's body is read to: `{"token": "<43>"}` with room to spare. */
+const MAX_BOOTED_BODY = 1024;
+
+/**
+ * A booted request's token, unchecked: from `Authorization: Bearer <token>`,
+ * or else a JSON body `{ "token": … }` (whatever its content type: `curl
+ * -d` sends a form type). `null` for anything else: not a `POST`, any query
+ * string (so a token in a logged URL never counts), a body past
+ * `MAX_BOOTED_BODY`, or one without a string `token`.
+ */
+async function bootTokenOf(request: Request): Promise<string | null> {
+  if (request.method !== "POST") return null;
+  if (new URL(request.url).search !== "") return null;
+  const authorization = request.headers.get("authorization");
+  if (authorization !== null) {
+    return /^Bearer\s+(\S+)$/i.exec(authorization.trim())?.[1] ?? null;
+  }
+  const text = await cappedText(request, MAX_BOOTED_BODY);
+  if (text === null || text === "") return null;
+  try {
+    const body: unknown = JSON.parse(text);
+    return typeof body === "object" &&
+      body !== null &&
+      "token" in body &&
+      typeof body.token === "string"
+      ? body.token
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+/** A request's body as text, or `null` past `max` bytes (read no further). */
+async function cappedText(
+  request: Request,
+  max: number,
+): Promise<string | null> {
+  if (request.body === null) return "";
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > max) {
+      await reader.cancel();
+      return null;
+    }
+    chunks.push(value);
+  }
+  const all = new Uint8Array(size);
+  let at = 0;
+  for (const c of chunks) {
+    all.set(c, at);
+    at += c.byteLength;
+  }
+  return new TextDecoder().decode(all);
+}
+
 /**
  * A key a Convex record holds (`testEndpoints` is stored as one): printable
  * ASCII, 1 to 1024 characters, not starting with `$` (reserved) or `_`
@@ -635,26 +695,27 @@ export class Fleet {
   }
 
   /**
-   * The HTTP action a server calls once it has booted, at the booted URL
-   * its boot script was given (`bootedUrl`: `${bootUrlBase}?t=<token>`).
-   * Mount it at `bootUrlBase`'s path, for `POST`:
+   * The HTTP action a server calls once it has booted: a `POST` to
+   * `bootUrlBase` (its boot script's `bootedUrl`) carrying the `bootToken`
+   * its boot script was given, as a JSON body `{"token": "…"}` or as
+   * `Authorization: Bearer <token>`. Mount it at `bootUrlBase`'s path, for
+   * `POST`:
    *
    * ```ts
    * http.route({ path: "/fleet/booted", method: "POST", handler: fleet.bootedHandler() });
    * ```
    *
-   * The token is read from the query string only. It answers `204` once,
-   * moving the server to `booted` and raising `booted`; a spent, wrong or
-   * expired token, or anything else, gets the same bodiless `404`. Only the
-   * token's SHA-256 leaves this handler. The events go to the `onEvent` of
-   * this fleet's options as they are when the server calls.
+   * The token is never read from the URL: access logs record URLs, so a
+   * request with any query string is refused. It answers `204` once, moving
+   * the server to `booted` and raising `booted`; a spent, wrong or expired
+   * token, a token in the query string, or anything else gets the same
+   * bodiless `404`. Only the token's SHA-256 leaves this handler. The
+   * events go to the `onEvent` of this fleet's options as they are when the
+   * server calls.
    */
   bootedHandler(): PublicHttpAction {
     return httpActionGeneric(async (ctx, request) => {
-      const token =
-        request.method === "POST"
-          ? new URL(request.url).searchParams.get("t")
-          : null;
+      const token = await bootTokenOf(request);
       if (token === null || !BOOT_TOKEN.test(token)) return notFound();
       const accepted = await ctx.runMutation(this.component.boot.booted, {
         config: await this.config(),

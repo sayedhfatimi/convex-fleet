@@ -263,7 +263,7 @@ export type FleetOptions = {
   sweep?: { dryRun?: boolean; grace?: string };
   /** Defaults to `DEFAULT_BOOT_DEADLINE`. */
   bootDeadline?: string;
-  /** The URL the app mounts the booted handler at; the token is appended. */
+  /** The URL the app mounts the booted handler at; servers POST their boot token to it. */
   bootUrlBase: string;
   /**
    * Per real account (by id), a stand-in for the provider's API, for tests
@@ -429,6 +429,7 @@ export type BootScriptArgs = {
   id: string;
   tenant: string | null;
   bootedUrl: string;
+  bootToken: string;
   params: Record<string, Value>;
 };
 ```

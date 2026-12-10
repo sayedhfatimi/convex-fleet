@@ -1,12 +1,12 @@
 # Security
 
-This page says how credentials reach the component and what it keeps, what a boot script must never hold, why the booted URL is single use, why dev and prod need different fleet ids, what a data import can and can't do, and which provider settings break the fleet.
+This page says how credentials reach the component and what it keeps, what a boot script must never hold, why the boot token is single use, why dev and prod need different fleet ids, what a data import can and can't do, and which provider settings break the fleet.
 
 ## Credentials stay in your app
 
 The component never stores a credential. Your `credentials` handle hands one over for each provider call, and the component uses it in memory for that call only. No key, token or secret is written to a table, a job, a log line, an event or an error message:
 
-- a provider's error text is scrubbed of the call's credentials before it is kept on a row or logged, along with the boot script, the booted URL and its token;
+- a provider's error text is scrubbed of the call's credentials before it is kept on a row or logged, along with the boot script and the boot token;
 - whatever your handle throws is dropped, since its message may carry a secret: the row says `CREDENTIALS` and nothing more;
 - events carry ids and reasons only.
 
@@ -16,13 +16,13 @@ Keys can come from environment variables ([`envCredentials`](reference/hooks.md#
 
 **A boot script is readable through the provider's metadata service**: any process on the server can fetch its user data, and providers keep it, often visible in their console and API for as long as the server lives. So no long-lived secret belongs in a boot script: no API key, no registry password, no database URL with a password, no signing key.
 
-- Put plain configuration in it, and the booted URL.
+- Put plain configuration in it, and the booted URL and the server's single-use boot token.
 - Let real secrets reach the server afterwards through your app's own channel, once the server has proved itself, for example by its booted call, or by a short-lived token your app issues to that server and revokes once used.
 - `bootParams` are stored on the row, readable by anything that reads the register, so they are for plain data too.
 
-## The booted URL is single use
+## The boot token is single use
 
-Each server's booted URL carries a fresh random token (32 bytes, base64url). The component keeps only its SHA-256, and the handler reads the token from the query string only. The URL works once: the first `POST` moves the server to `booted`, and every later call, any other method, a wrong token, and any call after the boot deadline get the same bodiless `404`. A URL that leaked, from the metadata service or a log, can at most mark that one server booted, once, before the server does.
+Each server gets a fresh random boot token (32 bytes, base64url), which it `POST`s to the booted URL in the request's body or `Authorization` header. The component keeps only its SHA-256. The token never travels in the URL, because access logs record URLs with their query strings (a self-hosted backend's does), and the handler refuses any request with a query string, so a token in a logged URL can't be replayed. The token works once: the first `POST` moves the server to `booted`, and every later call, any other method, a wrong token, a token in the query string, and any call after the boot deadline get the same bodiless `404`. A token that leaked, from the metadata service, can at most mark that one server booted, once, before the server does.
 
 ## A fleet id per deployment
 

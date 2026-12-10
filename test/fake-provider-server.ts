@@ -18,9 +18,12 @@
  * - `GET /_fake/servers`: every server as the API shows it, with
  *   `hasUserData`.
  * - `POST /_fake/servers/<id>/boot`: does what the server's boot script's
- *   last step does, from inside the network: finds the booted URL in the
- *   `user_data` the create sent and POSTs it. Returns `{ status, token }`
- *   (the token only so the probes can look for it in the backend's logs).
+ *   last step does, from inside the network: finds the booted URL and the
+ *   `"token"` in the `user_data` the create sent, and POSTs the token to
+ *   the URL in a JSON body. `?via=bearer` sends it as `Authorization:
+ *   Bearer`, `?via=query` as `?t=` (which the handler must refuse).
+ *   Returns `{ status, token }` (the token only so the probes can look for
+ *   it in the backend's logs).
  * - `GET /_fake/requests`: every API request's method, path and whether
  *   its token was right.
  */
@@ -52,7 +55,10 @@ const LABEL_FLEET = "convex-fleet/fleet";
 const LABEL_TOKEN = "convex-fleet/token";
 const PLANTED_AT = "2020-01-01T00:00:00Z";
 const PER_PAGE_MAX = 50;
-const BOOTED_URL = /https?:\/\/[^\s"'\]]+\?t=([A-Za-z0-9_-]{43})/;
+/** The booted URL in a boot script: the first http(s) URL in it. */
+const BOOTED_URL = /https?:\/\/[^\s"'\],]+/;
+/** The boot token in a boot script: a `"token"` JSON field, its quotes possibly escaped. */
+const BOOT_TOKEN = /\\?"token\\?"\s*:\s*\\?"([A-Za-z0-9_-]{43})\\?"/;
 
 const LOCATIONS: Json[] = [
   {
@@ -326,11 +332,27 @@ export function fakeHetzner(options: FakeOptions) {
     }
     const boot = /^\/_fake\/servers\/(\d+)\/boot$/.exec(path);
     if (req.method === "POST" && boot) {
-      const script = userData.get(Number(boot[1]));
-      const found = script === undefined ? null : BOOTED_URL.exec(script);
-      if (!found) return json({ error: "no booted URL in its user_data" }, 404);
-      const res = await send(found[0], { method: "POST" });
-      return json({ status: res.status, token: found[1] });
+      const script = userData.get(Number(boot[1])) ?? "";
+      const target = BOOTED_URL.exec(script)?.[0];
+      const token = BOOT_TOKEN.exec(script)?.[1];
+      if (target === undefined || token === undefined) {
+        return json({ error: "no booted URL and token in its user_data" }, 404);
+      }
+      const via = url.searchParams.get("via") ?? "body";
+      const res =
+        via === "query"
+          ? await send(`${target}?t=${token}`, { method: "POST" })
+          : via === "bearer"
+            ? await send(target, {
+                method: "POST",
+                headers: { authorization: `Bearer ${token}` },
+              })
+            : await send(target, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ token }),
+              });
+      return json({ status: res.status, token });
     }
     return json({ error: `no fake route ${req.method} ${path}` }, 404);
   }

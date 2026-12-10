@@ -149,17 +149,14 @@ export function carrierFromTags(tags: readonly string[]): Carrier | null {
 export const BOOT_TOKEN = /^[A-Za-z0-9_-]{43}$/;
 
 /**
- * A new booted token, its SHA-256 (the only part stored, on the server's
- * row) and the URL the server calls once booted: `${bootUrlBase}?t=<token>`.
- * The token and URL stay in the create action's memory.
+ * A new booted token and its SHA-256 (the only part stored, on the server's
+ * row). The token stays in the create action's memory; the server sends it
+ * in the booted request's body or `Authorization` header, never its URL.
  */
-export async function newBootToken(
-  bootUrlBase: string,
-): Promise<{ token: string; tokenHash: string; url: string }> {
+export async function newBootToken(): Promise<{
+  token: string;
+  tokenHash: string;
+}> {
   const token = base64url(crypto.getRandomValues(new Uint8Array(32)));
-  return {
-    token,
-    tokenHash: await sha256Hex(token),
-    url: `${bootUrlBase}?t=${token}`,
-  };
+  return { token, tokenHash: await sha256Hex(token) };
 }

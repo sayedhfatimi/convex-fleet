@@ -15,7 +15,7 @@ These are the pages of the convex-fleet documentation, in reading order. They ar
 - [Firewalls and SSH keys](firewalls-and-keys.md): declared once, made in each account or location on first need, and kept to the declared rules.
 - [Images](images.md): snapshots, copies, base images, and how an image pins a create.
 - [Regions and failover](regions-and-failover.md): declared candidates, what fails over and what doesn't, attempts and the ids they carry.
-- [Boot scripts](boot-scripts.md): the `bootScript` handle, each provider's limits, the single-use booted URL and the deadline.
+- [Boot scripts](boot-scripts.md): the `bootScript` handle, each provider's limits, the booted URL, its single-use token and the deadline.
 - [The register](the-register.md): a row before every call, statuses, reconciliation, and listing rows.
 - [The sweep](the-sweep.md): what it deletes, what it only reports, the grace, the dry run and its reports.
 - [Adoption](adoption.md): bringing existing provider resources in without replacing them.
@@ -25,7 +25,7 @@ These are the pages of the convex-fleet documentation, in reading order. They ar
 
 ## Trust
 
-- [Security](security.md): credentials, boot scripts, the booted URL, fleet ids, data imports and provider allowlists.
+- [Security](security.md): credentials, boot scripts, the boot token, fleet ids, data imports and provider allowlists.
 - [Verified live, and what is not yet](verified-live.md): what has been checked against real providers (nothing yet), and what each adapter's live test will prove.
 
 ## Providers

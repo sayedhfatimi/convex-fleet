@@ -28,8 +28,8 @@
  * Env: `CONVEX_SELF_HOSTED_URL` and `CONVEX_SELF_HOSTED_ADMIN_KEY` (the
  * deployment), `FAKE_PROVIDER_URL` (the fake as this script reaches it;
  * default `http://127.0.0.1:3330`) and `BACKEND_CONTAINER` (the backend's
- * container, whose log is searched for the booted token; default
- * `fl-convex`). The deployment's `FLEET_ID` is read from it.
+ * container, whose log must not hold the boot token; default `fl-convex`;
+ * `docker logs` must be able to read it). The deployment's `FLEET_ID` is read from it.
  */
 import { spawn, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -149,7 +149,7 @@ async function until<T>(
 type Result = { probe: string; ok: boolean; detail: string };
 const results: Result[] = [];
 
-/** Booted tokens the probes have seen: never printed, even spent. */
+/** Boot tokens the probes have seen: never printed, even spent. */
 const secrets: string[] = [];
 
 /** `detail` as one line, with every booted token in it redacted. */
@@ -288,28 +288,38 @@ await probe("create", async () => {
 
 await probe("booted", async () => {
   if (providerId === "") throw new Error("no server was created");
-  const since = Date.now();
-  const first = await fake<{ status: number; token: string }>(
-    "POST",
-    `/_fake/servers/${providerId}/boot`,
+  const boot = (via: "body" | "query") =>
+    fake<{ status: number; token: string }>(
+      "POST",
+      `/_fake/servers/${providerId}/boot?via=${via}`,
+    );
+  // The live token in the query string first: refused, and the row waits.
+  const inQuery = await boot("query");
+  secrets.push(inQuery.token);
+  const waiting = await server(id);
+  check(
+    "booted: the live token in the query string gets 404, and the row stays created",
+    inQuery.status === 404 && waiting?.status === "created",
+    { status: inQuery.status, row: waiting?.status },
   );
-  secrets.push(first.token);
+  // The log checks below start after that deliberate `?t=` request, which
+  // the access log records as it records every URL.
+  await sleep(1100);
+  const since = Date.now();
+  const first = await boot("body");
   const row = await until(
     () => server(id),
     (r) => r?.status === "booted",
     30,
   );
   check(
-    "booted: the boot script's POST to the mounted route is accepted once",
+    "booted: the boot script's POST of the token in its body is accepted once",
     first.status === 204 &&
       row?.status === "booted" &&
       row.bootedAt !== undefined,
     { status: first.status, row: row?.status },
   );
-  const replay = await fake<{ status: number }>(
-    "POST",
-    `/_fake/servers/${providerId}/boot`,
-  );
+  const replay = await boot("body");
   const events = await until(
     () => call<FleetEvent[]>("probes:events", { server: id }),
     (es) => es.some((e) => e.type === "booted"),
@@ -321,39 +331,38 @@ await probe("booted", async () => {
       events.some((e) => e.type === "booted" && e.id === id),
     { replay: replay.status, events: events.map((e) => e.type) },
   );
-  // The token is spent; where do the backend's own logs put it? The
-  // function log stream names the route without its query string.
+  // Neither the backend's function log stream nor its own (access) log may
+  // hold the token: it never travels in a URL.
   const streamed = await until(
     () => functionLogs(since),
     (t) => t.includes('"identifier":"POST /fleet/booted"'),
     15,
   );
   check(
-    "booted: the function log stream names the route, never the booted token",
+    "booted: the function log stream names the route, never the boot token",
     streamed.includes('"identifier":"POST /fleet/booted"') &&
       !streamed.includes(first.token),
     { bytes: streamed.length },
   );
-  // The self-hosted backend's access log records every request's URI,
-  // query string and all. Known: the token rides in `?t=`, so it is there.
-  // TODO: once the token moves to the request body, make this a check
-  // expecting `holdingTheToken: 0`.
   const logs = spawnSync(
     "docker",
-    ["logs", "--since", new Date(since - 1000).toISOString(), container],
+    ["logs", "--since", new Date(since).toISOString(), container],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
-  if (logs.status !== 0) {
-    info("booted: the backend container's log", `not read (${container})`);
-    return;
-  }
-  const lines = `${logs.stdout}${logs.stderr}`
+  const log = `${logs.stdout ?? ""}${logs.stderr ?? ""}`;
+  const routeLines = log
     .split("\n")
-    .filter((l) => l.includes("/fleet/booted"));
-  info("booted: the backend container's log (known: ?t= token logged)", {
-    bootedRouteLines: lines.length,
-    holdingTheToken: lines.filter((l) => l.includes(first.token)).length,
-  });
+    .filter((l) => l.includes("/fleet/booted")).length;
+  check(
+    "booted: the backend container's log never holds the boot token",
+    logs.status === 0 && routeLines > 0 && !log.includes(first.token),
+    logs.status === 0
+      ? {
+          bootedRouteLines: routeLines,
+          holdingTheToken: log.includes(first.token),
+        }
+      : `docker logs ${container} failed`,
+  );
 });
 
 await probe("delete", async () => {

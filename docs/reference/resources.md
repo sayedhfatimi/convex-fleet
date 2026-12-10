@@ -42,7 +42,7 @@ Registers a server and queues its create; returns the row's id at once, with the
 
 - The row is written with a fresh token before any provider call, and the resource is made carrying the fleet id and the token, so a lost reply is reconciled, never retried blindly.
 - Declared firewalls and key sets are made in the account (or location) first, if they aren't there yet. A reserved IP is bound at create or once the server is ready, as the provider does it.
-- The `bootScript` handle renders the script inside the create action, with a fresh single-use booted URL.
+- The `bootScript` handle renders the script inside the create action, with a fresh single-use boot token.
 - The row records the synced catalog's net price at creation, or `cost`, or an unknown cost.
 - A region create tries the candidates in order, the next only on a proven capacity or quota refusal; each attempt is its own row.
 - What the provider refuses lands on the row (`failed`, with `failure`) and in a `status` event.

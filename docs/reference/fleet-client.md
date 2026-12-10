@@ -228,7 +228,7 @@ How long after a server becomes `created` it has to call its booted URL before `
 bootUrlBase: string;
 ```
 
-The URL your app mounts [`bootedHandler`](background.md#bootedhandler) at, such as `` `${process.env.CONVEX_SITE_URL}/fleet/booted` ``. Required: an `http` or `https` URL without a query or fragment. Each server's booted URL is this with `?t=<token>` appended.
+The URL your app mounts [`bootedHandler`](background.md#bootedhandler) at, such as `` `${process.env.CONVEX_SITE_URL}/fleet/booted` ``. Required: an `http` or `https` URL without a query or fragment. Each server's boot script gets this URL as `bootedUrl`, and POSTs its single-use token to it in the body or the `Authorization` header, never the URL.
 
 **See also:** [Boot scripts](../boot-scripts.md#the-booted-url).
 

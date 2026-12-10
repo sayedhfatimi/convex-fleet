@@ -200,20 +200,24 @@ export default defineSchema({
 
 ## The boot script
 
-`convex/bootScript.ts` renders each server's cloud-init from the create's `bootParams` and the server's single-use booted URL. The component calls it inside the create action, just before the provider call, and never stores what it returns:
+`convex/bootScript.ts` renders each server's cloud-init from the create's `bootParams`, the booted URL and the server's single-use token. The component calls it inside the create action, just before the provider call, and never stores what it returns:
 
 ```ts
 /**
  * Renders a server's cloud-init, inside the create action, just before the
  * provider call. `params` is the create's `bootParams`: plain, non-secret
  * data. The script is readable through the provider's metadata service, so
- * it holds no long-lived secret; the server's last step calls its
- * single-use `bootedUrl`, which moves its row to `booted`.
+ * it holds no long-lived secret; the server's last step POSTs its
+ * single-use `bootToken` to `bootedUrl`, which moves its row to `booted`.
+ * The token goes in the body: URLs end up in access logs.
  */
 export const render = internalQuery({
   args: bootScriptArgs,
   returns: v.string(),
-  handler: async (_ctx, { id, bootedUrl, params }): Promise<string> => {
+  handler: async (
+    _ctx,
+    { id, bootedUrl, bootToken, params },
+  ): Promise<string> => {
     const role = typeof params.role === "string" ? params.role : "worker";
     // JSON strings are valid YAML double-quoted scalars, so nothing the
     // app passes can break out of its line.
@@ -225,7 +229,7 @@ export const render = internalQuery({
       "  - path: /etc/fleet/server",
       `    content: ${JSON.stringify(`id=${id}\nrole=${role}\n`)}`,
       "runcmd:",
-      `  - [curl, -fsS, -X, POST, --retry, "10", ${JSON.stringify(bootedUrl)}]`,
+      `  - [curl, -fsS, -X, POST, --retry, "10", -H, "content-type: application/json", -d, ${JSON.stringify(JSON.stringify({ token: bootToken }))}, ${JSON.stringify(bootedUrl)}]`,
       "",
     ].join("\n");
   },

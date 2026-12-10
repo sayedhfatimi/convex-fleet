@@ -8,15 +8,16 @@ The booted route and the methods meant for your crons: `tick` every minute, `swe
 bootedHandler(): PublicHttpAction;
 ```
 
-The HTTP action a server calls once it has booted, at the booted URL its boot script was given. It takes no `ctx`: call it once, in `convex/http.ts`, and mount what it returns at the path of [`bootUrlBase`](fleet-client.md#optionsbooturlbase), for `POST`.
+The HTTP action a server calls once it has booted: a `POST` to the booted URL its boot script was given (`bootUrlBase`), carrying its single-use boot token. It takes no `ctx`: call it once, in `convex/http.ts`, and mount what it returns at the path of [`bootUrlBase`](fleet-client.md#optionsbooturlbase), for `POST`.
 
 **Returns:** a `PublicHttpAction` to pass to `http.route`.
 
 **Behaviour:**
 
-- The token is read from the query string (`?t=`) only, and only on `POST`. Only its SHA-256 leaves the handler.
+- The token is read from a JSON body `{"token": "…"}` (any content type) or from `Authorization: Bearer <token>`, and only on `POST`. Only its SHA-256 leaves the handler.
+- It is never read from the URL: a request with any query string, `?t=` included, is refused, because access logs record URLs.
 - A live token answers `204` once: the server's row moves to `booted`, `bootedAt` is set, and `status` and `booted` events are raised. A boot that arrives while the row is still `creating` or `unknown` is accepted.
-- Anything else, a spent, wrong or expired token, or another method, gets the same `404` with no body.
+- Anything else, a spent, wrong or expired token, a token in the query string, or another method, gets the same `404` with no body.
 - The events go to the `onEvent` of the fleet's options as they are when the server calls.
 
 **Example:**

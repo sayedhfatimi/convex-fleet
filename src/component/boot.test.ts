@@ -56,16 +56,50 @@ type Fetcher = {
   fetch(path: string, init?: RequestInit): Promise<Response>;
 };
 
-/** A server calling its booted URL, through the test app's mounted handler. */
-function post(t: Fetcher, url: string): Promise<Response> {
-  const u = new URL(url);
-  return t.fetch(`${u.pathname}${u.search}`, { method: "POST" });
+/** Where the test app mounts the booted handler. */
+const BOOTED_PATH = new URL(BOOT_URL_BASE).pathname;
+
+/**
+ * A server calling the booted route with `token` (none: an empty POST),
+ * through the test app's mounted handler: in a JSON body, as a Bearer
+ * header, or (refused) in the query string.
+ */
+function post(
+  t: Fetcher,
+  token: string | undefined,
+  via: "body" | "bearer" | "query" = "body",
+): Promise<Response> {
+  if (token === undefined) return t.fetch(BOOTED_PATH, { method: "POST" });
+  switch (via) {
+    case "body":
+      return t.fetch(BOOTED_PATH, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token }),
+      });
+    case "bearer":
+      return t.fetch(BOOTED_PATH, {
+        method: "POST",
+        headers: { authorization: `Bearer ${token}` },
+      });
+    case "query":
+      return t.fetch(`${BOOTED_PATH}?t=${token}`, { method: "POST" });
+  }
 }
 
-/** The booted URL the `bootScript` handle got for the `n`th create. */
-function urlOf(n = 0): string {
-  return (script.bootCalls[n] as BootCall).bootedUrl;
+/** The boot token the `bootScript` handle got for the `n`th create. */
+function tokenOf(n = 0): string {
+  return (script.bootCalls[n] as BootCall).bootToken;
 }
+
+const randomToken = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
+
+/** A response as a client sees it, to compare refusals. */
+const answer = async (r: Response) => ({
+  status: r.status,
+  body: await r.text(),
+  headers: [...r.headers.entries()],
+});
 
 const eventsOf = (type: string) => script.events.filter((e) => e.type === type);
 
@@ -117,7 +151,7 @@ describe("boot", () => {
     });
 
     const at = Date.now();
-    const first = await post(t, urlOf());
+    const first = await post(t, tokenOf());
     expect(first.status).toBe(204);
     expect(await first.text()).toBe("");
     await settle();
@@ -141,7 +175,7 @@ describe("boot", () => {
     });
 
     // Single use: the same URL again changes nothing.
-    const again = await post(t, urlOf());
+    const again = await post(t, tokenOf());
     expect(again.status).toBe(404);
     await advance(30 * MINUTE);
     expect(eventsOf("booted")).toHaveLength(1);
@@ -155,21 +189,13 @@ describe("boot", () => {
   test("replay is rejected (same 404 as an unknown token)", async () => {
     const { t, created, row, settle } = setup();
     const id = await created();
-    expect((await post(t, urlOf())).status).toBe(204);
+    expect((await post(t, tokenOf())).status).toBe(204);
     await settle();
 
-    const replay = await post(t, urlOf());
-    const unknown = await post(
-      t,
-      `${BOOT_URL_BASE}?t=${base64url(crypto.getRandomValues(new Uint8Array(32)))}`,
-    );
-    const malformed = await post(t, `${BOOT_URL_BASE}?t=not-a-token`);
-    const none = await post(t, BOOT_URL_BASE);
-    const answer = async (r: Response) => ({
-      status: r.status,
-      body: await r.text(),
-      headers: [...r.headers.entries()],
-    });
+    const replay = await post(t, tokenOf());
+    const unknown = await post(t, randomToken());
+    const malformed = await post(t, "not-a-token");
+    const none = await post(t, undefined);
     const expected = await answer(replay);
     expect(expected).toMatchObject({ status: 404, body: "" });
     expect(await answer(unknown)).toEqual(expected);
@@ -178,6 +204,96 @@ describe("boot", () => {
     await settle();
     expect(eventsOf("booted")).toHaveLength(1);
     expect(await row(id)).toMatchObject({ status: "booted" });
+  });
+
+  test("booted rejects a token in the query string", async () => {
+    const { t, created, row, settle } = setup();
+    const id = await created();
+    const token = tokenOf();
+    const refused = await answer(await post(t, randomToken()));
+    expect(refused).toMatchObject({ status: 404, body: "" });
+    // A good token in the query string: the same 404, so a logged URL
+    // can never be replayed.
+    expect(await answer(await post(t, token, "query"))).toEqual(refused);
+    // Any query string refuses the request, even with the token in the
+    // body or the header.
+    expect(
+      await answer(
+        await t.fetch(`${BOOTED_PATH}?t=${token}`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ token }),
+        }),
+      ),
+    ).toEqual(refused);
+    expect(
+      await answer(
+        await t.fetch(`${BOOTED_PATH}?x=1`, {
+          method: "POST",
+          headers: { authorization: `Bearer ${token}` },
+        }),
+      ),
+    ).toEqual(refused);
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "created",
+      boot: { tokenHash: expect.any(String) },
+    });
+    expect(eventsOf("booted")).toEqual([]);
+    // The token itself is still good where it belongs.
+    expect((await post(t, token)).status).toBe(204);
+  });
+
+  test("booted accepts the token in the body", async () => {
+    const { t, created, row, settle } = setup();
+    const id = await created();
+    const token = tokenOf();
+    const refused = await answer(await post(t, randomToken()));
+    // Not JSON, the wrong field or type, or too large: the same 404.
+    for (const body of [
+      token,
+      JSON.stringify({ t: token }),
+      JSON.stringify({ token: [token] }),
+      JSON.stringify({ token, pad: "x".repeat(4096) }),
+    ]) {
+      expect(
+        await answer(await t.fetch(BOOTED_PATH, { method: "POST", body })),
+      ).toEqual(refused);
+    }
+    // No JSON content type needed: curl -d sends a form type.
+    const first = await t.fetch(BOOTED_PATH, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: JSON.stringify({ token }),
+    });
+    expect(first.status).toBe(204);
+    expect(await first.text()).toBe("");
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "booted" });
+    expect(eventsOf("booted")).toEqual([{ type: "booted", id }]);
+    expect((await post(t, token)).status).toBe(404);
+  });
+
+  test("booted accepts the token as a Bearer header", async () => {
+    const { t, created, row, settle } = setup();
+    const id = await created();
+    const token = tokenOf();
+    const refused = await answer(await post(t, randomToken()));
+    for (const authorization of [`Basic ${token}`, "Bearer", token]) {
+      expect(
+        await answer(
+          await t.fetch(BOOTED_PATH, {
+            method: "POST",
+            headers: { authorization },
+          }),
+        ),
+      ).toEqual(refused);
+    }
+    expect((await post(t, token, "bearer")).status).toBe(204);
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "booted" });
+    expect(eventsOf("booted")).toEqual([{ type: "booted", id }]);
+    expect((await post(t, token, "bearer")).status).toBe(404);
   });
 
   test("expired token is rejected", async () => {
@@ -191,7 +307,7 @@ describe("boot", () => {
     // Past the deadline with its check not run: refused by the deadline itself.
     expect(await cancelDeadlineChecks(inComponent)).toBe(1);
     await until(deadline);
-    const late = await post(t, urlOf());
+    const late = await post(t, tokenOf());
     expect(late.status).toBe(404);
     expect(await late.text()).toBe("");
     expect(await row(id)).toMatchObject({
@@ -204,7 +320,7 @@ describe("boot", () => {
     await settle();
     expect(eventsOf("bootMissed")).toEqual([{ type: "bootMissed", id }]);
     expect(tokenHashOf(await row(id))).toBeUndefined();
-    expect((await post(t, urlOf())).status).toBe(404);
+    expect((await post(t, tokenOf())).status).toBe(404);
     expect(eventsOf("booted")).toEqual([]);
   });
 
@@ -275,7 +391,7 @@ describe("boot", () => {
     expect(callsOf(fake, "servers.findByToken")).toEqual([]);
 
     const at = Date.now();
-    expect((await post(t, urlOf())).status).toBe(204);
+    expect((await post(t, tokenOf())).status).toBe(204);
     const booted = await row(id);
     expect(booted).toMatchObject({
       status: "booted",
@@ -326,7 +442,7 @@ describe("boot", () => {
       }
       expect(reached).toBe(true);
       expect(await row(id)).toMatchObject({ status: "creating" });
-      expect((await post(t, urlOf())).status).toBe(204);
+      expect((await post(t, tokenOf())).status).toBe(204);
       const booted = await row(id);
       expect(booted).toMatchObject({ status: "booted" });
       expect(booted?.providerId).toBeUndefined();
@@ -352,7 +468,7 @@ describe("boot", () => {
     const { t, fake, fleet, created, row, settle } = setup();
     fake.loseResponse("servers.create");
     const id = await created();
-    expect((await post(t, urlOf())).status).toBe(204);
+    expect((await post(t, tokenOf())).status).toBe(204);
     // Its provider id isn't known yet: the delete waits for it.
     await t.run((ctx) => fleet.delete(ctx, id));
     expect(await row(id)).toMatchObject({
@@ -372,7 +488,7 @@ describe("boot", () => {
     expect(await row(id)).toMatchObject({ status: "failed" });
     // The script was rendered (and its URL made) before the refused call.
     expect(script.bootCalls).toHaveLength(1);
-    expect((await post(t, urlOf())).status).toBe(404);
+    expect((await post(t, tokenOf())).status).toBe(404);
     expect(eventsOf("booted")).toEqual([]);
   });
 
@@ -385,16 +501,16 @@ describe("boot", () => {
     expect(calls[0]).toMatchObject({ id, params: { role: "web" } });
     expect(calls[1]).toMatchObject({ id: other, params: {} });
     const tokens = calls.map((c) => {
-      expect(c.bootedUrl.startsWith(`${BOOT_URL_BASE}?t=`)).toBe(true);
-      const token = new URL(c.bootedUrl).searchParams.get("t") as string;
-      expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
-      return token;
+      // The URL carries no token: it goes in the request's body or header.
+      expect(c.bootedUrl).toBe(BOOT_URL_BASE);
+      expect(c.bootToken).toMatch(/^[A-Za-z0-9_-]{43}$/);
+      return c.bootToken;
     });
     expect(tokens[0]).not.toBe(tokens[1]);
     const rendered = calls.map((c) => script.render(c) as string);
 
     // One boots; the other misses its deadline.
-    expect((await post(t, urlOf(0))).status).toBe(204);
+    expect((await post(t, tokenOf(0))).status).toBe(204);
     await until(deadlineOf(await row(other)) as number);
     await settle();
     expect(await row(id)).toMatchObject({ status: "booted" });
@@ -429,7 +545,6 @@ describe("boot", () => {
       ...rendered,
       ...rendered.map((r) => btoa(r)),
       ...tokens,
-      ...calls.map((c) => c.bootedUrl),
       TEST_TOKEN,
     ]) {
       expect(all).not.toContain(secret);
@@ -457,7 +572,7 @@ describe("boot", () => {
     // 34 minutes after the call, inside the deadline: accepted.
     await until(createdAt + 14 * MINUTE);
     expect(eventsOf("bootMissed")).toEqual([]);
-    expect((await post(t, urlOf())).status).toBe(204);
+    expect((await post(t, tokenOf())).status).toBe(204);
     await advance(10 * MINUTE + 5 * SECOND);
     expect(eventsOf("bootMissed")).toEqual([]);
     expect(await row(id)).toMatchObject({ status: "booted" });
@@ -471,7 +586,7 @@ describe("boot", () => {
       ...MOUNTED_OPTIONS,
       onEvent: makeFunctionReference<"mutation">("hooks:onEventOther") as never,
     };
-    expect((await post(t, urlOf())).status).toBe(204);
+    expect((await post(t, tokenOf())).status).toBe(204);
     await settle();
     expect(await row(id)).toMatchObject({ status: "booted" });
     expect(script.otherEvents).toEqual([
@@ -551,7 +666,7 @@ describe("boot events from a failover chain", () => {
   test("booted from a later attempt carries attemptOf", async () => {
     const { t, id, laterId, settle } = await failedOver();
     const call = script.bootCalls.find((c) => c.id === laterId) as BootCall;
-    expect((await post(t, call.bootedUrl)).status).toBe(204);
+    expect((await post(t, call.bootToken)).status).toBe(204);
     await settle();
     // The event's id stays the row it is about.
     expect(eventsOf("booted")).toEqual([

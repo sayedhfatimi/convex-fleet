@@ -101,11 +101,15 @@ function scriptOf(fake: FakeAdapter): string {
   return input.bootScript;
 }
 
-/** The booted URL in a rendered script (its `runcmd` line). */
-function bootedUrlIn(script: string): URL {
-  const m = script.match(/"(https:\/\/[^"]+\/fleet\/booted\?t=[^"]+)"/);
-  if (m === null) throw new Error("no booted URL in the script");
-  return new URL(m[1] as string);
+/** The booted URL and the token's JSON body in a rendered script (its `runcmd` line). */
+function bootedCallIn(script: string): { url: URL; body: string } {
+  const line = script.split("\n").find((l) => l.includes("/fleet/booted"));
+  const m = line?.match(/-d, ("(?:[^"\\]|\\.)*"), ("https:\/\/[^"]+")\]$/);
+  if (!m) throw new Error("no booted call in the script");
+  return {
+    body: JSON.parse(m[1] as string) as string,
+    url: new URL(JSON.parse(m[2] as string) as string),
+  };
 }
 
 beforeEach(() => {
@@ -156,7 +160,11 @@ describe("the example app against the fake", () => {
     const script = scriptOf(hetzner);
     expect(script.startsWith("#cloud-config\n")).toBe(true);
     expect(script).toContain(JSON.stringify(`id=${id}\nrole=web\n`));
-    expect(bootedUrlIn(script).origin).toBe("https://example.convex.site");
+    const booted = bootedCallIn(script);
+    expect(booted.url.href).toBe("https://example.convex.site/fleet/booted");
+    expect(JSON.parse(booted.body)).toEqual({
+      token: expect.stringMatching(/^[A-Za-z0-9_-]{43}$/),
+    });
   });
 
   test("the booted route moves the server to booted once", async () => {
@@ -166,15 +174,17 @@ describe("the example app against the fake", () => {
       role: "web",
     });
     await settle();
-    const url = bootedUrlIn(scriptOf(hetzner));
+    const { url, body } = bootedCallIn(scriptOf(hetzner));
+    const call = () =>
+      t.fetch(url.pathname, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body,
+      });
 
-    const first = await t.fetch(`${url.pathname}${url.search}`, {
-      method: "POST",
-    });
+    const first = await call();
     expect(first.status).toBe(204);
-    const again = await t.fetch(`${url.pathname}${url.search}`, {
-      method: "POST",
-    });
+    const again = await call();
     expect(again.status).toBe(404);
     await settle();
 

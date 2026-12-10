@@ -87,7 +87,7 @@ A reserved IP or a registered image pins a create ([Reserved IPs](reserved-ips.m
 
 ## Attempts and ids
 
-Each attempt has its own row, written before its provider call, with its own token and its own booted URL:
+Each attempt has its own row, written before its provider call, with its own token and its own boot token:
 
 - `region`: the region's name, on every attempt;
 - `attempt`: `{ index, of }`, the candidate's place in the declared list (from 0) and the list's length. It is not a count: a passed-over candidate leaves a gap, so a first attempt may be `{ index: 2, of: 3 }`;

@@ -13,7 +13,12 @@ const ORIGIN = "http://fl-fake:4010";
 const FLEET = "ci";
 const ROW = "abcdefghijklmnop";
 
-type Sent = { url: string; method: string };
+type Sent = {
+  url: string;
+  method: string;
+  headers: Record<string, string>;
+  body?: string;
+};
 
 function setup() {
   const sent: Sent[] = [];
@@ -21,7 +26,12 @@ function setup() {
     token: TOKEN,
     firstId: 100,
     fetch: async (url, init) => {
-      sent.push({ url, method: String(init.method) });
+      sent.push({
+        url,
+        method: String(init.method),
+        headers: { ...(init.headers as Record<string, string> | undefined) },
+        ...(typeof init.body === "string" ? { body: init.body } : {}),
+      });
       return new Response(null, { status: 204 });
     },
   });
@@ -129,17 +139,33 @@ describe("fake Hetzner", () => {
     expect((await local("POST", "/_fake/reset", {})).status).toBe(400);
   });
 
-  test("the boot route POSTs the booted URL from the user_data the create sent", async () => {
+  test("the boot route POSTs the token from the user_data the create sent to its booted URL", async () => {
     const { ctx, local, sent } = setup();
-    const url = `http://fl-convex:3211/fleet/booted?t=${"a".repeat(43)}`;
-    const script = `#cloud-config\nruncmd:\n  - [curl, -fsS, -X, POST, ${JSON.stringify(url)}]\n`;
+    const url = "http://fl-convex:3211/fleet/booted";
+    const token = "a".repeat(43);
+    // The example's cloud-init: the JSON body is a YAML-quoted string.
+    const script = `#cloud-config\nruncmd:\n  - [curl, -fsS, -X, POST, -H, "content-type: application/json", -d, ${JSON.stringify(JSON.stringify({ token }))}, ${JSON.stringify(url)}]\n`;
     const made = await hetznerAdapter.servers.create(
       ctx(),
       createInput(script),
     );
-    const res = await local("POST", `/_fake/servers/${made.providerId}/boot`);
-    expect(await res.json()).toEqual({ status: 204, token: "a".repeat(43) });
-    expect(sent).toEqual([{ url, method: "POST" }]);
+    const boot = async (via = "") =>
+      (
+        await local("POST", `/_fake/servers/${made.providerId}/boot${via}`)
+      ).json();
+    expect(await boot()).toEqual({ status: 204, token });
+    expect(await boot("?via=bearer")).toEqual({ status: 204, token });
+    expect(await boot("?via=query")).toEqual({ status: 204, token });
+    expect(sent).toEqual([
+      {
+        url,
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ token }),
+      },
+      { url, method: "POST", headers: { authorization: `Bearer ${token}` } },
+      { url: `${url}?t=${token}`, method: "POST", headers: {} },
+    ]);
 
     const listed = (await (await local("GET", "/_fake/servers")).json()) as {
       servers: { hasUserData: boolean }[];

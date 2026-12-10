@@ -301,8 +301,8 @@ describe("create", () => {
     expect(script.bootCalls).toHaveLength(1);
     const call = script.bootCalls[0] as BootCall;
     expect(call).toMatchObject({ id, tenant: null, params: { role: "web" } });
-    expect(call.bootedUrl.startsWith(`${BOOT_URL_BASE}?t=`)).toBe(true);
-    const token = new URL(call.bootedUrl).searchParams.get("t") as string;
+    expect(call.bootedUrl).toBe(BOOT_URL_BASE);
+    const token = call.bootToken;
     expect(token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     const rendered = script.render(call) as string;
     // The provider got the script, encoded.
@@ -335,7 +335,6 @@ describe("create", () => {
       rendered,
       btoa(rendered),
       token,
-      call.bootedUrl,
       TEST_TOKEN,
     ]) {
       expect(all).not.toContain(secret);
@@ -377,7 +376,7 @@ describe("create", () => {
       reason: expect.stringMatching(/\[redacted\]/),
     });
 
-    const bootUrls = script.bootCalls.map((c) => c.bootedUrl);
+    const bootTokens = script.bootCalls.map((c) => c.bootToken);
     const everything = JSON.stringify([
       failure,
       stuck?.failure,
@@ -386,7 +385,7 @@ describe("create", () => {
     ]);
     // The workpool logged the thrown, retried errors.
     expect(logs.join("\n")).toMatch(/locked; token \[redacted\]/);
-    for (const secret of [TEST_TOKEN, SCRIPT_MARKER, ...bootUrls]) {
+    for (const secret of [TEST_TOKEN, SCRIPT_MARKER, ...bootTokens]) {
       expect(everything).not.toContain(secret);
     }
   });

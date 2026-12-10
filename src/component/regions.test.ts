@@ -146,10 +146,10 @@ describe("failover", () => {
       attemptOf: id,
     });
 
-    // Each attempt rendered its own script, with its own token and URL.
+    // Each attempt rendered its own script, with its own token.
     expect(script.bootCalls.map((c) => c.id)).toEqual([id, second?._id]);
-    const [url1, url2] = script.bootCalls.map((c) => c.bootedUrl);
-    expect(url1).not.toBe(url2);
+    const [token1, token2] = script.bootCalls.map((c) => c.bootToken);
+    expect(token1).not.toBe(token2);
     const hashes = [first, second].map(
       (r) => (r?.boot as { tokenHash?: string } | undefined)?.tokenHash,
     );

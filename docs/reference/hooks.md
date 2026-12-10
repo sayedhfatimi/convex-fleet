@@ -57,13 +57,14 @@ export const credentials = internalQuery({
 bootScript?: QueryOrAction<BootScriptArgs, string>;
 ```
 
-Your handle that renders a server's boot script, inside the create action just before the provider call. Optional; without it, servers get no boot script, no booted URL and no deadline.
+Your handle that renders a server's boot script, inside the create action just before the provider call. Optional; without it, servers get no boot script, no boot token and no deadline.
 
 **Parameters:** the handle is called with [`BootScriptArgs`](types.md#bootscriptargs); declare its `args` as [`bootScriptArgs`](#bootscriptargs):
 
 - `id` (`string`), required. The server's row id (a region create's attempt's).
 - `tenant` (`string | null`), required. The row's tenant, or `null`.
-- `bootedUrl` (`string`), required. The single-use URL the server calls once booted.
+- `bootedUrl` (`string`), required. The URL the server `POST`s to once booted (`bootUrlBase`, no query).
+- `bootToken` (`string`), required. The server's single-use token, sent in the request's JSON body (`{"token": "…"}`) or as `Authorization: Bearer`, never in the URL.
 - `params` (`Record<string, Value>`), required. The create's `bootParams`, or `{}`.
 
 **Returns:** the handle returns the script, a `string`. The adapter encodes it and checks its size; it is never stored.
@@ -80,13 +81,17 @@ Your handle that renders a server's boot script, inside the create action just b
  * Renders a server's cloud-init, inside the create action, just before the
  * provider call. `params` is the create's `bootParams`: plain, non-secret
  * data. The script is readable through the provider's metadata service, so
- * it holds no long-lived secret; the server's last step calls its
- * single-use `bootedUrl`, which moves its row to `booted`.
+ * it holds no long-lived secret; the server's last step POSTs its
+ * single-use `bootToken` to `bootedUrl`, which moves its row to `booted`.
+ * The token goes in the body: URLs end up in access logs.
  */
 export const render = internalQuery({
   args: bootScriptArgs,
   returns: v.string(),
-  handler: async (_ctx, { id, bootedUrl, params }): Promise<string> => {
+  handler: async (
+    _ctx,
+    { id, bootedUrl, bootToken, params },
+  ): Promise<string> => {
     const role = typeof params.role === "string" ? params.role : "worker";
     // JSON strings are valid YAML double-quoted scalars, so nothing the
     // app passes can break out of its line.
@@ -98,7 +103,7 @@ export const render = internalQuery({
       "  - path: /etc/fleet/server",
       `    content: ${JSON.stringify(`id=${id}\nrole=${role}\n`)}`,
       "runcmd:",
-      `  - [curl, -fsS, -X, POST, --retry, "10", ${JSON.stringify(bootedUrl)}]`,
+      `  - [curl, -fsS, -X, POST, --retry, "10", -H, "content-type: application/json", -d, ${JSON.stringify(JSON.stringify({ token: bootToken }))}, ${JSON.stringify(bootedUrl)}]`,
       "",
     ].join("\n");
   },
@@ -224,6 +229,7 @@ export const bootScriptArgs = {
   id: v.string(),
   tenant: v.union(v.string(), v.null()),
   bootedUrl: v.string(),
+  bootToken: v.string(),
   params: vBootParams,
 };
 ```

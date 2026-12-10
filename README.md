@@ -23,7 +23,7 @@ A [Convex](https://convex.dev) component that creates, tracks and deletes cloud 
 - **Declared regions with failover.** A region is an ordered list of candidates, and a create moves to the next only on a capacity or quota refusal. Each attempt is its own row, and every event says which id your app holds.
 - **Firewalls and SSH keys declared once**, in code, made in each account the first time a server there needs them, and kept to their declared rules.
 - **A live catalog** of locations, server types, net prices, stock and limits, read reactively, with events when a price, a deprecation or an offer changes.
-- **A booted signal**: a single-use URL each server calls once its boot script has run, and an event when one never does.
+- **A booted signal**: a single-use token each server POSTs once its boot script has run (in the body, never the URL), and an event when one never does.
 - **Adoption, usage and protection**: bring existing servers in without replacing them, count resource-hours and cost by tenant, and keep any row out of every delete.
 
 Status: experimental. Nothing has been verified against a real provider yet: every adapter follows its provider's published API reference, and is marked experimental until it passes its live test against a real account. [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) lists what each test must prove.
@@ -157,7 +157,7 @@ export const credentials = internalQuery({
 });
 ```
 
-A server reports in at its single-use booted URL, so mount the handler in `convex/http.ts`:
+A server reports in at its booted URL with its single-use token, so mount the handler in `convex/http.ts`:
 
 ```ts
 import { httpRouter } from "convex/server";

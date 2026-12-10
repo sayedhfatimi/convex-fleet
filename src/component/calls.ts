@@ -613,9 +613,8 @@ async function create(
   const caps = adapter.capabilities;
 
   // The booted token: only its hash leaves this action.
-  const boot = await newBootToken(config.bootUrlBase);
-  const bootedUrl = boot.url;
-  secrets.push(boot.token, bootedUrl);
+  const boot = await newBootToken();
+  secrets.push(boot.token);
   const started = await ctx.runMutation(internal.resources.markCreating, {
     ...job,
     tokenHash: boot.tokenHash,
@@ -633,7 +632,8 @@ async function create(
       rendered = await renderBootScript(ctx, config, {
         id: row._id,
         tenant: row.tenant ?? null,
-        bootedUrl,
+        bootedUrl: config.bootUrlBase,
+        bootToken: boot.token,
         params: row.bootParams ?? {},
       });
     } catch {

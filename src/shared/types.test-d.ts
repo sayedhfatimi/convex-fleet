@@ -192,7 +192,8 @@ describe("FleetOptions", () => {
     args: bootScriptArgs,
     handler: async (_ctx, args): Promise<string> => {
       expectTypeOf(args.tenant).toEqualTypeOf<string | null>();
-      return `#!/bin/sh\ncurl -X POST ${args.bootedUrl}\n`;
+      expectTypeOf(args.bootToken).toEqualTypeOf<string>();
+      return `#!/bin/sh\ncurl -X POST -d '{"token":"${args.bootToken}"}' ${args.bootedUrl}\n`;
     },
   });
   const onEvent = internalMutationGeneric({

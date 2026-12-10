@@ -23,10 +23,11 @@ import { chainOf, transition, UNKNOWN_RECHECK_MS } from "./resources.js";
 
 // The booted signal. Each server create makes a single-use token
 // (`newBootToken`, in `shared/tokens.ts`), stores only its SHA-256 on the
-// row (as it becomes `creating`), and hands
-// `${bootUrlBase}?t=<token>` to the app's `bootScript` handle, in the create
-// action only. The server calls that URL once it has booted; the app mounts
-// the client's `bootedHandler`, which hashes the token and calls `booted`.
+// row (as it becomes `creating`), and hands `bootUrlBase` and the token to
+// the app's `bootScript` handle, in the create action only. Once booted,
+// the server POSTs the token to that URL, in the body or the Authorization
+// header (never the URL, which access logs record); the app mounts the
+// client's `bootedHandler`, which hashes the token and calls `booted`.
 // From `created`, a server has `bootDeadline` to call; one that doesn't
 // raises `bootMissed`, once.
 

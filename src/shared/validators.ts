@@ -147,6 +147,7 @@ export const bootScriptArgs = {
   id: v.string(),
   tenant: v.union(v.string(), v.null()),
   bootedUrl: v.string(),
+  bootToken: v.string(),
   params: vBootParams,
 };
 

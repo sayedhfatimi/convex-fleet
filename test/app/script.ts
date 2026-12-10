@@ -21,6 +21,7 @@ export type BootCall = {
   id: string;
   tenant: string | null;
   bootedUrl: string;
+  bootToken: string;
   params: Record<string, Value>;
 };
 
@@ -42,7 +43,7 @@ export const script: {
   respond: () => ({ token: TEST_TOKEN }),
   bootCalls: [],
   render: (call) =>
-    `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST '${call.bootedUrl}'\n`,
+    `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST -d '{"token":"${call.bootToken}"}' '${call.bootedUrl}'\n`,
   events: [],
   otherEvents: [],
   act: async () => null,
@@ -53,7 +54,7 @@ export function resetScript(): void {
   script.respond = () => ({ token: TEST_TOKEN });
   script.bootCalls = [];
   script.render = (call) =>
-    `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST '${call.bootedUrl}'\n`;
+    `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST -d '{"token":"${call.bootToken}"}' '${call.bootedUrl}'\n`;
   script.events = [];
   script.otherEvents = [];
   script.act = async () => null;
