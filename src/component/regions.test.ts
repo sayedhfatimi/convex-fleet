@@ -190,6 +190,48 @@ describe("failover", () => {
     expect(await get(s, id)).toMatchObject({ id: second?._id });
   });
 
+  test("rate-limited create never fails over", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "alt", location: "loc-b", serverType: "large" },
+    ]);
+    // Throttled until its attempts run out: requeued on its own candidate,
+    // then failed there, never moved to the next.
+    s.fake.fail("servers.create", 10, FAKE_ERRORS.rateLimited);
+    const id = await inRegion(s);
+    await s.advance(10 * 60_000);
+    const rows = await servers(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      _id: id,
+      status: "failed",
+      account: "main",
+      attempt: { index: 0, of: 2 },
+    });
+    expect(rows[0]?.failure).toMatch(/^rateLimited: /);
+    expect(createdAt(s.fake)).toEqual(Array(5).fill("loc-a/small"));
+    expect(callsOf(s.alt, "servers.create")).toEqual([]);
+  });
+
+  test("a rate-limited region create is requeued on its candidate, then created there", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "alt", location: "loc-b", serverType: "large" },
+    ]);
+    s.fake.fail("servers.create", 2, FAKE_ERRORS.rateLimited);
+    const id = await inRegion(s);
+    await s.advance(60_000);
+    const rows = await servers(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      _id: id,
+      status: "created",
+      account: "main",
+      location: "loc-a",
+    });
+    expect(callsOf(s.alt, "servers.create")).toEqual([]);
+  });
+
   test("credentials error does not fail over", async () => {
     const s = twoProviders([
       { account: "main", location: "loc-a", serverType: "small" },

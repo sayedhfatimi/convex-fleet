@@ -196,6 +196,93 @@ describe("create", () => {
     expect((await row(id))?.location).toBe("loc-z");
   });
 
+  /** When each `servers.create` call went out. */
+  function callTimes(fake: ReturnType<typeof setup>["fake"]): number[] {
+    const at: number[] = [];
+    fake.onCall = async (call) => {
+      if (call.method === "servers.create") at.push(Date.now());
+    };
+    return at;
+  }
+
+  test("a 429 create is requeued and then created", async () => {
+    const { fake, create, settle, advance, row, rows } = setup();
+    const at = callTimes(fake);
+    let seen: Record<string, unknown> | null = null;
+    fake.fail("servers.create", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 120,
+    });
+    const id = await create();
+    const token = (await row(id))?.token;
+    // The first attempt, refused; the requeue is not due within the window.
+    await settle();
+    const waiting = await row(id);
+    // The same row, back to `requested`: no new row, the same token, no
+    // booted token hash, nothing marked as made.
+    expect(waiting).toMatchObject({ status: "requested", token });
+    expect(
+      (waiting?.boot as { tokenHash?: string } | undefined)?.tokenHash,
+    ).toBeUndefined();
+    expect(waiting?.madeAt).toBeUndefined();
+    expect(waiting?.startedAt).toBeUndefined();
+    expect(waiting?.failure).toBeUndefined();
+    expect(at).toHaveLength(1);
+    fake.onCall = async (call) => {
+      if (call.method !== "servers.create") return;
+      at.push(Date.now());
+      seen = await row(id);
+    };
+    await advance(2 * MINUTE);
+    expect(at).toHaveLength(2);
+    // Not before the Retry-After.
+    expect((at[1] as number) - (at[0] as number)).toBeGreaterThanOrEqual(
+      120 * SECOND,
+    );
+    // The second attempt drew a new booted token: its hash was stored
+    // before the call, as the first one's was.
+    expect(seen).toMatchObject({ status: "creating", token });
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "created", token });
+    expect(await rows("resources")).toHaveLength(1);
+    // Both attempts carried the row's own token.
+    expect(
+      fake.calls
+        .filter((c) => c.method === "servers.create")
+        .map((c) => (c.args[0] as { token: string }).token),
+    ).toEqual([token, token]);
+  });
+
+  test("5 rate-limited attempts then fail", async () => {
+    const { fake, create, advance, row } = setup();
+    fake.fail("servers.create", 10, FAKE_ERRORS.rateLimited);
+    const id = await create();
+    await advance(10 * MINUTE);
+    expect(callsOf(fake, "servers.create")).toHaveLength(5);
+    const r = await row(id);
+    expect(r).toMatchObject({ status: "failed", failedBy: "refused" });
+    expect(r?.failure).toMatch(/^rateLimited: /);
+  });
+
+  test("a rate-limited create waits at least the backoff when Retry-After is short", async () => {
+    const { fake, create, advance, row } = setup();
+    const at = callTimes(fake);
+    fake.fail("servers.create", 4, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 0,
+    });
+    const id = await create();
+    await advance(MINUTE);
+    expect(at).toHaveLength(5);
+    const gaps = at.slice(1).map((t, i) => t - (at[i] as number));
+    // 2 s, then 4, 8 and 16.
+    expect(gaps.map((g) => g >= 2 * SECOND)).toEqual([true, true, true, true]);
+    expect(gaps[1]).toBeGreaterThanOrEqual(4 * SECOND);
+    expect(gaps[2]).toBeGreaterThanOrEqual(8 * SECOND);
+    expect(gaps[3]).toBeGreaterThanOrEqual(16 * SECOND);
+    expect(await row(id)).toMatchObject({ status: "created" });
+  });
+
   test("a row inserted under another fleet id shows that id", async () => {
     const { t, fleet, makeFleet, created } = setup();
     // A prod row in dev's register, as a data import leaves it.

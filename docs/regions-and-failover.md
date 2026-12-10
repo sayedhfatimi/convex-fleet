@@ -69,7 +69,7 @@ Each candidate is tried in order. The create moves to the next candidate only wh
 - **Hetzner and AWS**: their adapters classify capacity and quota refusals from each provider's reference and field evidence, so their refusals fail over; the live tests confirm the codes ([Verified live](verified-live.md)).
 - **Vultr, Linode and DigitalOcean** don't document them. Their adapters learn the codes in their live tests ([Verified live](verified-live.md)); until then, a refusal there is final and never fails over (`failover.capacity` and `failover.quota` are `false` in [Providers](providers/README.md#the-capability-matrix)).
 
-Nothing else fails over: a credentials, validation or unknown error ends the create with the row `failed`, and a lost reply leaves the row `unknown` for reconciliation, never trying a second candidate meanwhile, so failover never leaves a second server untracked. The chain also stops when a delete is asked for during an attempt.
+Nothing else fails over. A rate limit (a 429, or AWS's `RequestLimitExceeded`) queues the same attempt again on the same candidate, after the provider's `Retry-After`, up to five attempts, then fails its row ([Servers](servers.md#what-a-row-goes-through)). A credentials, validation or unknown error ends the create with the row `failed`, and a lost reply leaves the row `unknown` for reconciliation, never trying a second candidate meanwhile, so failover never leaves a second server untracked. The chain also stops when a delete is asked for during an attempt.
 
 ## What is passed over
 

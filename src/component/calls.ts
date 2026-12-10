@@ -8,6 +8,7 @@ import type {
   ProviderReservedIp,
 } from "../providers/types.js";
 import {
+  backoffMs,
   type ErrorClass,
   isProviderCallError,
   ProviderCallError,
@@ -86,9 +87,27 @@ export type Job = { rowId: Id<"resources">; configHash: string };
 export const vCreateJob = {
   ...vJob,
   waits: v.optional(v.number()),
+  /** A server create's attempts the provider refused as rate-limited so far. */
+  throttled: v.optional(v.number()),
   noReboot: v.optional(v.boolean()),
 };
-export type CreateJob = Job & { waits?: number; noReboot?: boolean };
+export type CreateJob = Job & {
+  waits?: number;
+  throttled?: number;
+  noReboot?: boolean;
+};
+
+/**
+ * A server create the provider refused as rate-limited (a 429, AWS's
+ * `RequestLimitExceeded`: a definite refusal, so nothing was made) is
+ * queued again for its `Retry-After`, or this backoff if longer, at most
+ * this many attempts in all; then its row fails as `rateLimited`.
+ */
+export const CREATE_RATE_LIMIT = {
+  maxAttempts: 5,
+  initialBackoffMs: 2000,
+  base: 2,
+};
 
 /** A create waits this long (plus jitter) for what it needs, at most `MAX_WAITS` times. */
 const WAIT_MS = 5000;
@@ -390,14 +409,22 @@ export function createOutcome(
   e: unknown,
   adapter: FleetAdapter,
   secrets: string[],
-): { failed: string; cls?: ErrorClass } | { ambiguous: string } {
+):
+  | { failed: string; cls?: ErrorClass; retryAfter?: number }
+  | { ambiguous: string } {
   if (fleetErrorData(e)) return { failed: describeError(e, secrets) };
   if (isProviderCallError(e)) {
     const err = scrubbed(e, secrets);
     const cls = adapter.classify(err);
     return cls === "transient" || cls === "unknown"
       ? { ambiguous: `${cls}: ${err.message}` }
-      : { failed: `${cls}: ${err.message}`, cls };
+      : {
+          failed: `${cls}: ${err.message}`,
+          cls,
+          ...(err.retryAfter === undefined
+            ? {}
+            : { retryAfter: err.retryAfter }),
+        };
   }
   return { ambiguous: describeError(e, secrets) };
 }
@@ -581,7 +608,7 @@ async function prepare(
 
 async function create(
   ctx: ActionCtx,
-  { waits = 0, noReboot: _, ...job }: CreateJob,
+  { waits = 0, throttled = 0, noReboot: _, ...job }: CreateJob,
   row: Doc<"resources">,
   config: FleetConfig,
   adapter: FleetAdapter,
@@ -613,7 +640,7 @@ async function create(
       await enqueueCreate(
         ctx,
         row.provider,
-        { ...job, waits: waits + 1 },
+        { ...job, waits: waits + 1, ...(throttled > 0 ? { throttled } : {}) },
         waitDelay(),
       );
     }
@@ -681,6 +708,22 @@ async function create(
     const outcome = createOutcome(e, adapter, secrets);
     if ("ambiguous" in outcome) {
       await ambiguous(outcome.ambiguous);
+    } else if (
+      outcome.cls === "rateLimited" &&
+      throttled + 1 < CREATE_RATE_LIMIT.maxAttempts
+    ) {
+      // Refused, so nothing was made: the same row is queued again (back
+      // to `requested`, its booted token's hash dropped), never failed
+      // over. The next attempt draws a new booted token.
+      await ctx.runMutation(internal.resources.requeueThrottled, {
+        ...job,
+        waits,
+        throttled: throttled + 1,
+        runAfter: Math.max(
+          (outcome.retryAfter ?? 0) * 1000,
+          backoffMs(CREATE_RATE_LIMIT, throttled + 1),
+        ),
+      });
     } else if (
       row.region !== undefined &&
       outcome.cls !== undefined &&

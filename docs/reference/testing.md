@@ -326,4 +326,4 @@ export const FAKE_ERRORS = {
 } as const satisfies Record<string, ProviderHttpError>;
 ```
 
-Provider errors to script with `fail`: each is classified as a real adapter would classify it, so `capacity` and `quota` fail a region over, `busy` and `rateLimited` are retried, and `lost` is a reply that never came.
+Provider errors to script with `fail`: each is classified as a real adapter would classify it, so `capacity` and `quota` fail a region over, `busy` and `rateLimited` are retried (a rate-limited create is queued again, up to five attempts), and `lost` is a reply that never came.

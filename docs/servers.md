@@ -47,7 +47,7 @@ The row records the provider's price at creation from the synced catalog (`costA
 
 A server's row moves through these statuses ([`ResourceStatus`](reference/types.md#resourcestatus)):
 
-- `requested`: the row is written and the create is queued. An account whose provider calls are all in flight (its `concurrency`) keeps the create waiting here.
+- `requested`: the row is written and the create is queued. An account whose provider calls are all in flight (its `concurrency`) keeps the create waiting here. A create the provider refuses as rate-limited (a 429, or AWS's `RequestLimitExceeded`) comes back here: nothing was made, so the same row, with the same token, is queued again after the provider's `Retry-After`, or a backoff of 2, 4, 8 and 16 seconds if that is longer. Each attempt draws a new booted token; only its hash is stored. After five rate-limited attempts the row is `failed` with `rateLimited`. A rate limit never fails a region create over.
 - `creating`: the provider has been asked. Billing starts here ([Usage](usage.md#how-time-is-counted)).
 - `created`: the provider made the server; the row has its provider id, its address and its observed state.
 - `booted`: the server called its booted URL ([Boot scripts](boot-scripts.md)).

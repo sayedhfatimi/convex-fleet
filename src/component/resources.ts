@@ -1038,6 +1038,64 @@ export const attachDone = internalMutation({
   },
 });
 
+/**
+ * A server create the provider refused as rate-limited (nothing was made):
+ * the same row goes back to `requested`, keeping its token, its booted
+ * token's hash dropped (the next attempt draws a new booted token), and
+ * what the attempt set as the call went out (`madeAt`, and `startedAt` if
+ * it set it) cleared; its create is queued again after `runAfter`. A row
+ * whose delete was asked for meanwhile fails instead, as it did before.
+ */
+export const requeueThrottled = internalMutation({
+  args: {
+    ...vJob,
+    waits: v.optional(v.number()),
+    throttled: v.number(),
+    runAfter: v.number(),
+  },
+  returns: v.null(),
+  handler: async (ctx, { rowId, configHash, waits, throttled, runAfter }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "creating") return null;
+    const config = await configByHash(ctx, configHash);
+    if (!row.desired.present) {
+      await transition(
+        ctx,
+        row,
+        {
+          status: "failed",
+          failure:
+            "rateLimited: the create was refused as rate-limited, and a delete was asked for meanwhile",
+          failedBy: "refused",
+          nextCheckAt: undefined,
+        },
+        config,
+      );
+      return null;
+    }
+    const { tokenHash: _, ...boot } = row.boot ?? {};
+    await transition(
+      ctx,
+      row,
+      {
+        status: "requested",
+        boot: Object.keys(boot).length > 0 ? boot : undefined,
+        nextCheckAt: undefined,
+        madeAt: undefined,
+        startedAt: row.startedAt === row.madeAt ? undefined : row.startedAt,
+      },
+      config,
+    );
+    await enqueueCreate(
+      ctx,
+      row.provider,
+      defined({ rowId, configHash, waits: waits || undefined, throttled }),
+      runAfter,
+    );
+    return null;
+  },
+});
+
 /** A definite failure: the provider refused, or nothing was called. */
 export const markFailed = internalMutation({
   args: { ...vJob, reason: v.string() },
