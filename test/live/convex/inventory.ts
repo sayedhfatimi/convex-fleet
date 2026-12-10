@@ -378,6 +378,11 @@ export const awsCatalog = internalAction({
     const adapter = adapterFor("aws");
     const out: Record<string, unknown> = {};
     try {
+      out.locations = (await adapter.catalog.locations(actx)).length;
+    } catch (e) {
+      out.locationsError = described(e, credentials);
+    }
+    try {
       out.types = await adapter.catalog.types(actx, filter);
     } catch (e) {
       out.typesError = described(e, credentials);
