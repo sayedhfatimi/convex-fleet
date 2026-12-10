@@ -2,6 +2,7 @@ import { describe, expect, test } from "vitest";
 import { hetznerAdapter } from "../src/providers/hetzner/index.js";
 import type { AdapterContext } from "../src/providers/types.js";
 import { fakeHetzner, labelSelector } from "./fake-provider-server.js";
+import { asRequest } from "./requests.js";
 
 /**
  * The fake the backend probes run against, driven through the real Hetzner
@@ -37,7 +38,8 @@ function setup() {
   });
   const ctx = (token = TOKEN): AdapterContext => ({
     credentials: { token },
-    fetch: ((req: Request) => fake.handle(req)) as typeof fetch,
+    fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
+      fake.handle(asRequest(input, init))) as typeof fetch,
     now: Date.parse("2026-12-10T00:00:00Z"),
     endpoint: `${ORIGIN}/v1`,
     warn: () => {},

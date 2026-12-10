@@ -60,6 +60,7 @@ import putFirewall from "../../../test/fixtures/linode/putFirewall.json";
 import putFirewallRules from "../../../test/fixtures/linode/putFirewallRules.json";
 import putImage from "../../../test/fixtures/linode/putImage.json";
 import putLinodeInstance from "../../../test/fixtures/linode/putLinodeInstance.json";
+import { asRequest } from "../../../test/requests.js";
 import {
   isProviderCallError,
   type ProviderHttpError,
@@ -472,8 +473,8 @@ describe("servers", () => {
     const s = stub([]);
     const ctx = {
       ...s.ctx,
-      fetch: (async (req: Request) => {
-        sent = await req.text();
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        sent = await asRequest(input, init).text();
         return new Response(
           JSON.stringify({ errors: [{ reason: `echo: ${sent}` }] }),
           { status: 400 },

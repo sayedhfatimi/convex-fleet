@@ -47,6 +47,7 @@
  *   GetProducts example, AWS Price List API Reference, with an EC2 instance
  *   product in place of its EBS one; the attribute filter set is UNVERIFIED).
  */
+
 import { AwsV4Signer } from "aws4fetch";
 import {
   afterAll,
@@ -104,6 +105,7 @@ import startInstances from "../../../test/fixtures/aws/startInstances.xml?raw";
 import stopInstances from "../../../test/fixtures/aws/stopInstances.xml?raw";
 import terminateInstancesNotFound from "../../../test/fixtures/aws/terminateInstances.notFound.xml?raw";
 import terminateInstances from "../../../test/fixtures/aws/terminateInstances.xml?raw";
+import { asRequest } from "../../../test/requests.js";
 import {
   type ErrorClass,
   isProviderCallError,
@@ -159,9 +161,9 @@ const problems: string[] = [];
 function stub(expected: Expected[]) {
   const queue = [...expected];
   const seen: Seen[] = [];
-  const fetchStub = (async (input: RequestInfo | URL) => {
+  const fetchStub = (async (input: RequestInfo | URL, init?: RequestInit) => {
     try {
-      return await check(input as Request);
+      return await check(asRequest(input, init));
     } catch (e) {
       problems.push(e instanceof Error ? e.message : String(e));
       throw e;
@@ -515,12 +517,13 @@ describe("classify", () => {
 describe("signing", () => {
   test("the real hosts, by service and region, when no endpoint is set", async () => {
     const urls: string[] = [];
-    const fetchStub = (async (input: RequestInfo | URL) => {
-      const url = (input as Request).url;
+    const fetchStub = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      const req = asRequest(input, init);
+      const url = req.url;
       urls.push(url);
       if (url.includes("servicequotas")) return new Response(getServiceQuota);
       if (url.includes("pricing")) return new Response(getProducts);
-      if ((await (input as Request).text()).includes("Offerings")) {
+      if ((await req.text()).includes("Offerings")) {
         return new Response(describeInstanceTypeOfferings);
       }
       if (url.includes("us-east-1")) return new Response(describeInstanceTypes);
@@ -672,8 +675,8 @@ describe("signing", () => {
     const urls: string[] = [];
     const ctx: AdapterContext = {
       credentials: { ...KEYS, sessionToken: "SESSIONTOKENVALUE" },
-      fetch: (async (input: RequestInfo | URL) => {
-        urls.push((input as Request).url);
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        urls.push(asRequest(input, init).url);
         return new Response(describeInstancesEmpty);
       }) as typeof fetch,
       now: NOW,

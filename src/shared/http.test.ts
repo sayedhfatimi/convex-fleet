@@ -46,6 +46,99 @@ describe("providerFetch", () => {
     globalFetch.mockRestore();
   });
 
+  // Convex's runtime sends a `Request` object's body chunked, with no
+  // Content-Length, and EC2's Query API reads such a body as empty ("No
+  // action was supplied with this request", Task 19). A body goes out
+  // buffered, beside the URL, never as a stream.
+  test("a request's body is sent buffered, never as a stream", async () => {
+    const sent: { url: string; method?: string; type?: string | null }[] = [];
+    let body = "";
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (input instanceof Request) {
+        throw new Error("sent as a Request: its body would stream");
+      }
+      if (init?.body instanceof ReadableStream) {
+        throw new Error("sent a stream body: it would go chunked");
+      }
+      body = new TextDecoder().decode(init?.body as ArrayBuffer);
+      sent.push({
+        url: String(input),
+        method: init?.method,
+        type: new Headers(init?.headers).get("content-type"),
+      });
+      return new Response("ok");
+    }) as typeof globalThis.fetch;
+    const ctx = { fetch, credentials: { token: TOKEN }, now: NOW };
+    await providerFetch(
+      ctx,
+      new Request("https://ec2.example.test/", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        body: "Action=DescribeRegions&Version=2016-11-15",
+      }),
+    );
+    expect(sent).toEqual([
+      {
+        url: "https://ec2.example.test/",
+        method: "POST",
+        type: "application/x-www-form-urlencoded",
+      },
+    ]);
+    expect(body).toBe("Action=DescribeRegions&Version=2016-11-15");
+  });
+
+  test("a body at AWS's UserData limit (16 KB, base64, form-encoded) arrives whole", async () => {
+    const script = `#cloud-config\n${"x".repeat(16384 - 14)}`;
+    const form = new URLSearchParams([
+      ["Action", "RunInstances"],
+      ["UserData", btoa(script)],
+    ]).toString();
+    let got: Uint8Array | undefined;
+    const fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      if (init?.body instanceof ReadableStream) {
+        throw new Error("sent a stream body: it would go chunked");
+      }
+      got = new Uint8Array(init?.body as ArrayBuffer);
+      return new Response("ok");
+    }) as typeof globalThis.fetch;
+    const ctx = { fetch, credentials: { token: TOKEN }, now: NOW };
+    await providerFetch(
+      ctx,
+      new Request("https://ec2.example.test/", { method: "POST", body: form }),
+    );
+    const sent = new TextEncoder().encode(form);
+    expect(sent.byteLength).toBeGreaterThan(21_000);
+    expect(got).toEqual(sent);
+    expect(
+      atob(
+        new URLSearchParams(new TextDecoder().decode(got)).get("UserData") ??
+          "",
+      ),
+    ).toBe(script);
+  });
+
+  test("a bodiless request goes out with its method and headers", async () => {
+    let got: { input: unknown; init?: RequestInit } | undefined;
+    const fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      got = { input, init };
+      return new Response("ok");
+    }) as typeof globalThis.fetch;
+    const ctx = { fetch, credentials: { token: TOKEN }, now: NOW };
+    await providerFetch(
+      ctx,
+      new Request("https://api.example.test/v1/things", {
+        method: "DELETE",
+        headers: { authorization: "Bearer x" },
+      }),
+    );
+    expect(got?.input).toBe("https://api.example.test/v1/things");
+    expect(got?.init?.method).toBe("DELETE");
+    expect(got?.init?.body).toBeUndefined();
+    expect(new Headers(got?.init?.headers).get("authorization")).toBe(
+      "Bearer x",
+    );
+  });
+
   test("a 429 with Retry-After: 3 is rateLimited, retryAfter 3", async () => {
     const { ctx } = ctxFor(
       new Response(

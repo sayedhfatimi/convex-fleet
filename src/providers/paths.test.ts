@@ -7,6 +7,7 @@
  * is always `/`, and the region is checked by its own tests).
  */
 import { describe, expect, test } from "vitest";
+import { asRequest } from "../../test/requests.js";
 import { FleetError } from "../shared/types.js";
 import { awsAdapter } from "./aws/index.js";
 import { digitaloceanAdapter } from "./digitalocean/index.js";
@@ -215,8 +216,8 @@ describe("aws", () => {
     const bodies: string[] = [];
     const ctx: AdapterContext = {
       credentials: { accessKeyId: "AKIDEXAMPLE", secretAccessKey: "secret" },
-      fetch: (async (input: RequestInfo | URL) => {
-        const req = input as Request;
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const req = asRequest(input, init);
         urls.push(req.url);
         bodies.push(await req.text());
         return new Response("<x/>", { status: 500 });

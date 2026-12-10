@@ -75,8 +75,25 @@ export function endpointSecrets(endpoint: string | undefined): string[] {
 }
 
 /**
- * Sends `req` through the context's `fetch` (never the global one) and
- * returns a 2xx response. Anything else throws a `ProviderCallError`, its
+ * `req` as `fetch`'s init, its body read into memory. Convex's runtime
+ * sends a `Request` object's body chunked, with no `Content-Length`, and
+ * EC2's Query API reads such a body as empty ("No action was supplied with
+ * this request", found live in Task 19); a buffered body goes out sized.
+ */
+async function sized(req: Request): Promise<RequestInit> {
+  const init: RequestInit = {
+    method: req.method,
+    headers: req.headers,
+    redirect: req.redirect,
+  };
+  if (req.body !== null) init.body = await req.arrayBuffer();
+  return init;
+}
+
+/**
+ * Sends `req` through the context's `fetch` (never the global one), as its
+ * URL and an init with the body buffered (`sized`), and returns a 2xx
+ * response. Anything else throws a `ProviderCallError`, its
  * message scrubbed of the credentials, the endpoint and `secrets`, then cut to
  * `MAX_ERROR_MESSAGE`: a status with the body's code and message, or
  * status 0 when the request got no reply (classified `transient`).
@@ -95,7 +112,7 @@ export async function providerFetch(
 
   let res: Response;
   try {
-    res = await ctx.fetch(req);
+    res = await ctx.fetch(req.url, await sized(req));
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     throw new ProviderCallError({
