@@ -337,6 +337,17 @@ describe("classify", () => {
     ).toBe("capacity");
   });
 
+  test("the plan matcher is anchored: other text around it stays validation", () => {
+    for (const message of [
+      "Invalid request: plan is not available in the selected region for this OS",
+      "plan is not available in the selected region unless a VPC is attached",
+    ]) {
+      expect(vultrAdapter.classify({ status: 400, message })).toBe(
+        "validation",
+      );
+    }
+  });
+
   // Recorded live (Task 19): a delete sent while the instance is still
   // being made answers 409 for about 35 s; busy, so the delete retries.
   test("a recorded 409 locked delete is busy", () => {

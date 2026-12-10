@@ -28,6 +28,16 @@ const IP_STILL_ATTACHED =
   /^(server add failed: )?(floating ipv4 address is already attached to another server|ip is already attached to a server)\.?$/i;
 
 /**
+ * Recorded live (Task 19, `createInstance.planUnavailable.json`): 400
+ * "Cannot add instance plan is not available in the selected region", a
+ * plan offered elsewhere but not here. `capacity`, so a region create
+ * moves to its next candidate.
+ */
+const PLAN_UNAVAILABLE =
+  /^(cannot add instance )?plan is not available in the selected region\.?$/i;
+
+/**
+ * The recorded messages above first, then:
  * - a 5xx whose message says "locked" (field evidence: `500 "…Server is
  *   currently locked"` on a delete) is `busy`, so a delete retries;
  * - 409 is `busy` and 429 `rateLimited` by status;
@@ -35,17 +45,13 @@ const IP_STILL_ATTACHED =
  *   `401 "Unauthorized IP address"`, whose message is kept as sent so the
  *   README's allowlist note can be matched.
  */
-/**
- * Recorded live (Task 19, `createInstance.planUnavailable.json`): 400
- * "Cannot add instance plan is not available in the selected region", a
- * plan offered elsewhere but not here. `capacity`, so a region create
- * moves to its next candidate.
- */
-const PLAN_UNAVAILABLE = /plan is not available in the selected region/i;
-
 export function classify(e: ProviderHttpError): ErrorClass {
-  if (e.status === 400 && IP_STILL_ATTACHED.test(e.message)) return "busy";
-  if (e.status === 400 && PLAN_UNAVAILABLE.test(e.message)) return "capacity";
+  if (e.status === 400 && IP_STILL_ATTACHED.test(e.message.trim())) {
+    return "busy";
+  }
+  if (e.status === 400 && PLAN_UNAVAILABLE.test(e.message.trim())) {
+    return "capacity";
+  }
   return classifyByCode(CODES, e, (err) =>
     err.status >= 500 && err.status <= 599 && /locked/i.test(err.message)
       ? "busy"
