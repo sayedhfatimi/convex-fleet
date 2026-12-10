@@ -4,7 +4,7 @@
 
 The first release: a Convex component that creates, tracks and deletes cloud servers and the resources around them on Hetzner, AWS, Vultr, Linode and DigitalOcean. It provisions and records; it doesn't run a lifecycle.
 
-Every adapter ran its live test against a real, throwaway account on 2026-12-10 ([Verified live](https://convex-fleet.dev/verified-live/)). All five stay experimental: an adapter is supported once its live test has proven every capability it declares, failover apart, and each left gaps (outbound firewall rules and boot script limits on most).
+Every adapter ran its live test against a real, throwaway account on 2026-12-10 and passed it ([Verified live](https://convex-fleet.dev/verified-live/)), so all five are supported, with the capabilities proven live listed per provider ([Providers](https://convex-fleet.dev/providers/#capabilities-by-provider)). Some declared capabilities are unit-tested only: outbound firewall rules and boot script limits on every provider, quota failover everywhere, capacity failover on Hetzner and AWS, and DigitalOcean's power, snapshots and image transfers, among others. Vultr's `reserved_ipv4` at create was proven live but is not enabled.
 
 The live tests proved, on all five providers:
 

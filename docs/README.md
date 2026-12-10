@@ -30,7 +30,7 @@ These are the pages of the convex-fleet documentation, in reading order. They ar
 
 ## Providers
 
-- [Providers](providers/README.md): the five adapters, each one's status, and the capability matrix.
+- [Providers](providers/README.md): the five adapters, each one's status, the capability matrix, and which capabilities each proved live.
 
 ## API reference
 

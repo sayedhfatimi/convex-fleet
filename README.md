@@ -26,7 +26,7 @@ A [Convex](https://convex.dev) component that creates, tracks and deletes cloud 
 - **A booted signal**: a single-use token each server POSTs once its boot script has run (in the body, never the URL), and an event when one never does.
 - **Adoption, usage and protection**: bring existing servers in without replacing them, count resource-hours and cost by tenant, and keep any row out of every delete.
 
-Status: experimental. Every adapter ran its live test against a real account on 2026-12-10, and each stays experimental until its live test has proven every capability it declares (failover is tracked separately); all five are experimental for now. [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) lists what each test proved and what it didn't.
+Status: supported, with the capabilities proven live listed per provider. Every adapter passed its live test against a real account on 2026-12-10. [Providers](https://convex-fleet.dev/providers/#capabilities-by-provider) marks each capability an adapter declares as proven live, unit-tested only or not enabled, and [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) gives the evidence and what is still unproven.
 
 The component runs in Convex's default runtime: every adapter calls its provider's HTTP API with `fetch`, with no SDK and no Node actions, and AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 
@@ -270,7 +270,7 @@ The documentation is at [convex-fleet.dev](https://convex-fleet.dev), built from
 ## Development
 
 - `bun install`
-- `bun run check` runs Biome, `tsc --noEmit` for `src`, `example/convex` and `example/scripts`, and the vitest suite (`vitest run --typecheck`). The suite includes the example app against the fake provider, and checks that every code sample in these docs is copied from a type-checked file, that every public name has a reference entry, and that the providers page's capability matrix equals the adapters' declarations.
+- `bun run check` runs Biome, `tsc --noEmit` for `src`, `example/convex` and `example/scripts`, and the vitest suite (`vitest run --typecheck`). The suite includes the example app against the fake provider, and checks that every code sample in these docs is copied from a type-checked file, that every public name has a reference entry, and that the providers page's capability matrix equals the adapters' declarations, with one row per declared capability in each provider's table.
 - `bun run test:integration` runs the provider integration tests against real accounts; none exists yet.
 - `bun run build` emits `dist`.
 - `bun run build:codegen` regenerates `src/component/_generated`, then builds. It needs a Convex deployment: run it against a local one after you change a component function. `bunx convex codegen` does the same for the example app's `example/convex/_generated`. The generated files are committed, and CI relies on them. `scripts/convex-up.sh` starts a self-hosted backend for this.

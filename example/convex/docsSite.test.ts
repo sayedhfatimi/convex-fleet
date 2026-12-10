@@ -303,3 +303,145 @@ describe("the providers page", () => {
     expect(table).toEqual(expected);
   });
 });
+
+/** The marks a per-provider capability table may give a row. */
+const MARKS = ["proven live", "unit-tested only", "not enabled"];
+
+/** Each provider's name in the headings of its per-provider tables. */
+const NAMES: Record<ProviderName, string> = {
+  hetzner: "Hetzner",
+  aws: "AWS",
+  vultr: "Vultr",
+  linode: "Linode",
+  digitalocean: "DigitalOcean",
+};
+
+/** A table line's cells, trimmed. */
+const cells = (line: string) =>
+  line
+    .slice(1, -1)
+    .split("|")
+    .map((c) => c.trim());
+
+/**
+ * The first table under the heading `heading` (or one starting with
+ * `heading` and a space), before the next heading: its header row, then its
+ * body rows (the separator dropped).
+ */
+function tableUnder(markdown: string, heading: string) {
+  const lines = prose(markdown).split("\n");
+  const at = lines.findIndex((l) => {
+    const text = l.match(/^#{2,6} +(.+?) *$/)?.[1];
+    return text === heading || text?.startsWith(`${heading} `) === true;
+  });
+  const found: string[][] = [];
+  for (const line of at < 0 ? [] : lines.slice(at + 1)) {
+    if (/^#{1,6} /.test(line)) break;
+    if (line.startsWith("| ")) found.push(cells(line));
+    else if (found.length > 0) break;
+  }
+  return { header: found[0] ?? [], body: found.slice(2) };
+}
+
+/** A row naming a declared capability: its first cell is one code span. */
+const capabilityPath = (row: string[]) =>
+  row[0]?.match(/^`([\w.]+)`$/)?.[1] ?? null;
+
+/** The per-provider tables: on each page, the heading before each provider's table, and the columns. */
+const TABLE_PAGES = [
+  {
+    page: "../../docs/providers/README.md",
+    heading: (p: ProviderName) => NAMES[p],
+    header: ["Capability", "Declared", "Status"],
+  },
+  {
+    page: "../../docs/verified-live.md",
+    heading: (p: ProviderName) => `${NAMES[p]} results`,
+    header: ["Capability", "Declared", "Status", "Evidence"],
+  },
+];
+
+describe("the per-provider capability tables", () => {
+  for (const { page, heading, header } of TABLE_PAGES) {
+    for (const provider of PROVIDERS) {
+      test(`${repoPath(page)}: ${provider} has one row per declared capability`, () => {
+        const caps = probe.capabilities(provider);
+        const { header: got, body } = tableUnder(
+          pages[page] ?? "",
+          heading(provider),
+        );
+        expect(got).toEqual(header);
+        const declared = body.filter((r) => capabilityPath(r) !== null);
+        expect(declared.map(capabilityPath)).toEqual(
+          leaves(caps).map(([path]) => path),
+        );
+        for (const row of declared) {
+          expect(row[1], row[0]).toBe(cell(caps, capabilityPath(row) ?? ""));
+        }
+        for (const row of body) {
+          expect(MARKS, `${row[0]}: ${row[2]}`).toContain(row[2]);
+          if (capabilityPath(row) === null) expect(row[1], row[0]).toBe("");
+        }
+      });
+
+      test(`${repoPath(page)}: ${provider}'s failover rows match its flags`, () => {
+        const { failover } = probe.capabilities(provider);
+        const { body } = tableUnder(pages[page] ?? "", heading(provider));
+        const flag = (path: string) =>
+          body.find((r) => capabilityPath(r) === path)?.[1];
+        expect(flag("failover.capacity")).toBe(
+          failover.capacity ? "yes" : "no",
+        );
+        expect(flag("failover.quota")).toBe(failover.quota ? "yes" : "no");
+      });
+    }
+  }
+
+  test("both pages give every provider the same rows and marks", () => {
+    for (const provider of PROVIDERS) {
+      const [short, long] = TABLE_PAGES.map(
+        ({ page, heading }) =>
+          tableUnder(pages[page] ?? "", heading(provider)).body,
+      );
+      expect(short).toEqual(long?.map((r) => r.slice(0, 3)));
+    }
+  });
+});
+
+describe("adapter status", () => {
+  const STATUS =
+    "supported, with the capabilities proven live listed per provider";
+
+  test("the providers page's status table marks all five supported", () => {
+    const page = pages["../../docs/providers/README.md"] ?? "";
+    const rows = page
+      .split("\n")
+      .filter((l) => l.startsWith("| `"))
+      .map(cells)
+      .filter(
+        (r) => PROVIDERS.some((p) => r[0] === `\`${p}\``) && r.length === 4,
+      );
+    expect(rows.map((r) => r[0])).toEqual(PROVIDERS.map((p) => `\`${p}\``));
+    expect(rows.map((r) => r[2])).toEqual(PROVIDERS.map(() => "supported"));
+  });
+
+  test("the README, the providers page, Verified live and the changelog state it", () => {
+    const texts = {
+      "README.md": pages["../../README.md"],
+      "docs/providers/README.md": pages["../../docs/providers/README.md"],
+      "docs/verified-live.md": pages["../../docs/verified-live.md"],
+      "CHANGELOG.md": changelog,
+    };
+    const missing = Object.entries(texts)
+      .filter(([, text]) => !(text ?? "").toLowerCase().includes(STATUS))
+      .map(([name]) => name);
+    expect(missing).toEqual([]);
+  });
+
+  test("no page calls an adapter experimental", () => {
+    const found = [...Object.entries(pages), ["CHANGELOG.md", changelog ?? ""]]
+      .filter(([, text]) => /experimental/i.test(text ?? ""))
+      .map(([path]) => repoPath(path ?? ""));
+    expect(found).toEqual([]);
+  });
+});

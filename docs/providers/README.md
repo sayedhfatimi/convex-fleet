@@ -1,24 +1,18 @@
 # Providers
 
-This page lists the five providers the component ships adapters for, each one's status, and what each adapter declares it can do. Asking a provider for something its adapter doesn't declare throws `CAPABILITY`, naming the capability: nothing is flattened or emulated.
+This page lists the five providers the component ships adapters for, each one's status, what each adapter declares it can do, and which of those its live test proved. Asking a provider for something its adapter doesn't declare throws `CAPABILITY`, naming the capability: nothing is flattened or emulated.
 
 ## Status
 
-| `provider`     | Provider        | Status       | Credentials                       |
-| -------------- | --------------- | ------------ | --------------------------------- |
-| `hetzner`      | Hetzner Cloud   | experimental | a project API token               |
-| `aws`          | Amazon EC2      | experimental | access keys (and a session token) |
-| `vultr`        | Vultr           | experimental | a personal API key                |
-| `linode`       | Linode (Akamai) | experimental | a personal access token           |
-| `digitalocean` | DigitalOcean    | experimental | a personal access token           |
+| `provider`     | Provider        | Status    | Credentials                       |
+| -------------- | --------------- | --------- | --------------------------------- |
+| `hetzner`      | Hetzner Cloud   | supported | a project API token               |
+| `aws`          | Amazon EC2      | supported | access keys (and a session token) |
+| `vultr`        | Vultr           | supported | a personal API key                |
+| `linode`       | Linode (Akamai) | supported | a personal access token           |
+| `digitalocean` | DigitalOcean    | supported | a personal access token           |
 
-An adapter is **supported** once its live test against a real account has proven every capability it declares: every row of the matrix below, except the failover classes (`failover.capacity` and `failover.quota`), whose proof is tracked separately in the [failover table](../verified-live.md#failover-matchers). Until then it is **experimental**: it follows its provider's published API reference and what its live test recorded, and its suite runs against recorded replies. Each adapter's live test ran on 2026-12-10 ([Verified live](../verified-live.md)), and all five stay experimental:
-
-- **Hetzner: experimental.** Every resource kind and operation passed live, but outbound firewall rules (`firewalls.outbound`) were not exercised, and the 32 KiB boot script limit (`bootScript.maxBytes`) was not tried.
-- **AWS: experimental.** A create pinned to a copied image's location (`images.regional`) is unit-tested only; outbound and ICMPv6 rules, whether `CreateImage` reboots (`images.snapshotReboots`) and the 16 KB boot script limit were not exercised.
-- **Vultr: experimental.** Whether a snapshot reboots (`images.snapshotReboots`, declared no) and the 64 KiB boot script limit are unproven. `reserved_ipv4` at create was proven live but is not enabled: `afterReady` stays the 0.1.0 default.
-- **Linode: experimental.** Outbound firewall rules and the boot script limit were not exercised. Reserved IPs keep their tags and the tag filter finds them, but they don't carry the fleet id yet (`carriers.reservedIp` is `none`).
-- **DigitalOcean: experimental.** Power, snapshots and image transfers (`power`, `images.copy`) were not run live (that run's create was refused), and outbound rules and the boot script limit were not exercised.
+All five adapters are **supported, with the capabilities proven live listed per provider**. An adapter is supported once it has passed its live test against a real, throwaway account, and all five passed theirs on 2026-12-10 ([Verified live](../verified-live.md)). Passing doesn't mean every capability was proven live: [Capabilities by provider](#capabilities-by-provider) marks each one, and names what each live test left unproven.
 
 Every adapter calls its provider's HTTP API with `fetch` in Convex's default runtime: no provider SDK and no Node actions. AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 
@@ -65,6 +59,234 @@ What each row means:
 - `carriers.<kind>`: where each kind carries the fleet id ([The register](../the-register.md#a-row-before-every-call)). `none` is a kind the sweep only reports.
 - `failover.capacity`, `failover.quota`: whether the adapter classifies capacity and quota refusals, so a region fails over on them ([Regions and failover](../regions-and-failover.md#what-fails-over)).
 
+## Capabilities by provider
+
+Each provider's table has a row for every capability its adapter declares, in the matrix's order, then rows for behaviours worth knowing. Each row has one of three marks:
+
+- **proven live**: the live test on 2026-12-10 exercised it against the real provider, and it held.
+- **unit-tested only**: the adapter's or the component's suite covers it, against recorded or documented replies, but no live test proved it. A `no` usually has this mark: it declares what the provider lacks, which a live test can't show.
+- **not enabled**: proven live, but switched off in 0.1.0.
+
+The failover rows say whether a refusal of that class fails over to a region's next candidate (`yes`) or not (`no`); [Failover matchers](../verified-live.md#failover-matchers) lists what each class matches. Quota failover is proven live nowhere. [Verified live](../verified-live.md#per-provider) gives each row's evidence, and [Still unproven](../verified-live.md#still-unproven) everything the live tests left open.
+
+### Hetzner
+
+Live test: hel1, `cpx02`.
+
+| Capability                                         | Declared   | Status           |
+| -------------------------------------------------- | ---------- | ---------------- |
+| `reservedIps.attach`                               | `atCreate` | proven live      |
+| `reservedIps.pinsLocation`                         | yes        | unit-tested only |
+| `scope.firewall`                                   | `account`  | proven live      |
+| `scope.sshKey`                                     | `account`  | proven live      |
+| `firewalls.attach`                                 | `atCreate` | proven live      |
+| `firewalls.outbound`                               | yes        | unit-tested only |
+| `sshKeys`                                          | `object`   | proven live      |
+| `images.regional`                                  | no         | unit-tested only |
+| `images.copy`                                      | no         | unit-tested only |
+| `images.snapshotReboots`                           | no         | unit-tested only |
+| `power`                                            | yes        | proven live      |
+| `stock`                                            | yes        | proven live      |
+| `quotas`                                           | no         | unit-tested only |
+| `prices`                                           | `complete` | proven live      |
+| `bootScript.encoding`                              | `plain`    | proven live      |
+| `bootScript.maxBytes`                              | 32768      | unit-tested only |
+| `bootScript.gate`                                  | `none`     | proven live      |
+| `carriers.server`                                  | `labels`   | proven live      |
+| `carriers.reservedIp`                              | `labels`   | unit-tested only |
+| `carriers.firewall`                                | `labels`   | proven live      |
+| `carriers.sshKey`                                  | `labels`   | proven live      |
+| `carriers.image`                                   | `labels`   | unit-tested only |
+| `failover.capacity`                                | yes        | unit-tested only |
+| `failover.quota`                                   | yes        | unit-tested only |
+| A snapshot taken while off, then deleted           |            | proven live      |
+| A `udp` rule with no ports stored as `1-65535`     |            | proven live      |
+| The architecture resolved from the image name      |            | proven live      |
+| A second key with the same public key refused      |            | proven live      |
+| `423 locked` on a delete retried                   |            | unit-tested only |
+| `422 resource_in_use` for a firewall still applied |            | unit-tested only |
+| A server's `ipv6` as its `/64` network             |            | unit-tested only |
+| The booted URL called by a real server             |            | proven live      |
+| A lost create reply reconciled by token            |            | proven live      |
+| The sweep keeps to its own fleet                   |            | proven live      |
+| Adoption                                           |            | unit-tested only |
+| Protection                                         |            | unit-tested only |
+| Usage against real billing                         |            | unit-tested only |
+
+Also not proven live: user data running only for servers from system images, and a create naming a primary IP before its last server's delete has released it.
+
+### AWS
+
+Live test: eu-central-1, `t4g.nano`, with eu-west-1 for image copies.
+
+| Capability                                               | Declared     | Status           |
+| -------------------------------------------------------- | ------------ | ---------------- |
+| `reservedIps.attach`                                     | `afterReady` | proven live      |
+| `reservedIps.pinsLocation`                               | yes          | unit-tested only |
+| `scope.firewall`                                         | `location`   | proven live      |
+| `scope.sshKey`                                           | `location`   | proven live      |
+| `firewalls.attach`                                       | `atCreate`   | proven live      |
+| `firewalls.outbound`                                     | yes          | unit-tested only |
+| `sshKeys`                                                | `object`     | proven live      |
+| `images.regional`                                        | yes          | unit-tested only |
+| `images.copy`                                            | `newObject`  | proven live      |
+| `images.snapshotReboots`                                 | yes          | unit-tested only |
+| `power`                                                  | yes          | proven live      |
+| `stock`                                                  | no           | unit-tested only |
+| `quotas`                                                 | yes          | proven live      |
+| `prices`                                                 | `bestEffort` | proven live      |
+| `bootScript.encoding`                                    | `base64`     | proven live      |
+| `bootScript.maxBytes`                                    | 16384        | unit-tested only |
+| `bootScript.gate`                                        | `none`       | proven live      |
+| `carriers.server`                                        | `tags`       | proven live      |
+| `carriers.reservedIp`                                    | `tags`       | unit-tested only |
+| `carriers.firewall`                                      | `tags`       | proven live      |
+| `carriers.sshKey`                                        | `tags`       | proven live      |
+| `carriers.image`                                         | `tags`       | unit-tested only |
+| `failover.capacity`                                      | yes          | unit-tested only |
+| `failover.quota`                                         | yes          | unit-tested only |
+| A security group and key pair made in a second region    |              | unit-tested only |
+| `CreateImage`, then `DeregisterImage` with its snapshots |              | proven live      |
+| The catalog sync, with its us-east-1 reads allowed       |              | proven live      |
+| The booted URL called by a real server                   |              | proven live      |
+| A lost create reply reconciled by token                  |              | proven live      |
+| The sweep keeps to its own fleet                         |              | proven live      |
+| Adoption                                                 |              | unit-tested only |
+| Protection                                               |              | unit-tested only |
+| Usage against real billing                               |              | unit-tested only |
+
+Also not proven live: the catalog for a key limited to one region (it reads `DescribeRegions` and `DescribeInstanceTypes` in us-east-1, so such a key can't sync it; a 0.1.x follow-up), ICMPv6 and IPv6 rule forms, `ModifyInstanceAttribute` replacing an instance's security groups, and tags added after create to Elastic IPs and key pairs, which adoption needs.
+
+### Vultr
+
+Live test: ewr, `vc2-1c-1gb`.
+
+| Capability                                                      | Declared      | Status           |
+| --------------------------------------------------------------- | ------------- | ---------------- |
+| `reservedIps.attach`                                            | `afterReady`  | proven live      |
+| `reservedIps.pinsLocation`                                      | yes           | unit-tested only |
+| `scope.firewall`                                                | `account`     | proven live      |
+| `scope.sshKey`                                                  | `account`     | proven live      |
+| `firewalls.attach`                                              | `atCreate`    | proven live      |
+| `firewalls.outbound`                                            | no            | unit-tested only |
+| `sshKeys`                                                       | `object`      | proven live      |
+| `images.regional`                                               | no            | unit-tested only |
+| `images.copy`                                                   | no            | unit-tested only |
+| `images.snapshotReboots`                                        | no            | unit-tested only |
+| `power`                                                         | yes           | proven live      |
+| `stock`                                                         | yes           | unit-tested only |
+| `quotas`                                                        | no            | unit-tested only |
+| `prices`                                                        | `complete`    | unit-tested only |
+| `bootScript.encoding`                                           | `base64`      | proven live      |
+| `bootScript.maxBytes`                                           | 65536         | unit-tested only |
+| `bootScript.gate`                                               | `none`        | proven live      |
+| `carriers.server`                                               | `tags`        | proven live      |
+| `carriers.reservedIp`                                           | `name`        | unit-tested only |
+| `carriers.firewall`                                             | `description` | proven live      |
+| `carriers.sshKey`                                               | `name`        | proven live      |
+| `carriers.image`                                                | `description` | unit-tested only |
+| `failover.capacity`                                             | yes           | proven live      |
+| `failover.quota`                                                | no            | unit-tested only |
+| `reserved_ipv4` at create                                       |               | not enabled      |
+| A delete while provisioning                                     |               | proven live      |
+| A snapshot, then deleted                                        |               | proven live      |
+| A plan offered only with a private network counted out of stock |               | unit-tested only |
+| The booted URL called by a real server                          |               | proven live      |
+| A lost create reply reconciled by token                         |               | proven live      |
+| The sweep keeps to its own fleet                                |               | proven live      |
+| Adoption                                                        |               | unit-tested only |
+| Protection                                                      |               | unit-tested only |
+| Usage against real billing                                      |               | unit-tested only |
+
+Also not proven live: detaching a firewall group, how firewall rules are echoed back, and the tag filter matching exactly rather than by prefix.
+
+### Linode
+
+Live test: gb-lon, `g6-nanode-1`.
+
+| Capability                                       | Declared             | Status           |
+| ------------------------------------------------ | -------------------- | ---------------- |
+| `reservedIps.attach`                             | `atCreate`           | proven live      |
+| `reservedIps.pinsLocation`                       | yes                  | unit-tested only |
+| `scope.firewall`                                 | `account`            | proven live      |
+| `scope.sshKey`                                   | `account`            | unit-tested only |
+| `firewalls.attach`                               | `atCreate`           | proven live      |
+| `firewalls.outbound`                             | yes                  | unit-tested only |
+| `sshKeys`                                        | `inline`             | proven live      |
+| `images.regional`                                | no                   | unit-tested only |
+| `images.copy`                                    | no                   | unit-tested only |
+| `images.snapshotReboots`                         | no                   | unit-tested only |
+| `power`                                          | yes                  | proven live      |
+| `stock`                                          | yes                  | unit-tested only |
+| `quotas`                                         | no                   | unit-tested only |
+| `prices`                                         | `complete`           | proven live      |
+| `bootScript.encoding`                            | `base64`             | proven live      |
+| `bootScript.maxBytes`                            | 49149                | unit-tested only |
+| `bootScript.gate`                                | `locationCapability` | proven live      |
+| `carriers.server`                                | `tags`               | proven live      |
+| `carriers.reservedIp`                            | `none`               | not enabled      |
+| `carriers.firewall`                              | `tags`               | proven live      |
+| `carriers.sshKey`                                | `none`               | proven live      |
+| `carriers.image`                                 | `tags`               | unit-tested only |
+| `failover.capacity`                              | yes                  | proven live      |
+| `failover.quota`                                 | no                   | unit-tested only |
+| A region without `Metadata` takes no boot script |                      | unit-tested only |
+| An image, then deleted                           |                      | proven live      |
+| A delete while provisioning                      |                      | proven live      |
+| A 5-minute `expiresAt` swept                     |                      | proven live      |
+| Tag cleanup after a delete                       |                      | unit-tested only |
+| The booted URL called by a real server           |                      | proven live      |
+| A lost create reply reconciled by token          |                      | proven live      |
+| The sweep keeps to its own fleet                 |                      | proven live      |
+| Adoption                                         |                      | unit-tested only |
+| Protection                                       |                      | unit-tested only |
+| Usage against real billing                       |                      | unit-tested only |
+
+Also not proven live: a firewall on an account using Linode interfaces, attaching a firewall after create, a create naming a reserved IP before its last server's delete has released it, and reserved-IP list paging.
+
+### DigitalOcean
+
+Live test: fra1, `s-1vcpu-512mb-10gb`.
+
+| Capability                                            | Declared             | Status           |
+| ----------------------------------------------------- | -------------------- | ---------------- |
+| `reservedIps.attach`                                  | `afterReady`         | proven live      |
+| `reservedIps.pinsLocation`                            | yes                  | unit-tested only |
+| `scope.firewall`                                      | `account`            | proven live      |
+| `scope.sshKey`                                        | `account`            | proven live      |
+| `firewalls.attach`                                    | `selectorTag`        | proven live      |
+| `firewalls.outbound`                                  | yes                  | unit-tested only |
+| `sshKeys`                                             | `object`             | proven live      |
+| `images.regional`                                     | yes                  | unit-tested only |
+| `images.copy`                                         | `sameObject`         | unit-tested only |
+| `images.snapshotReboots`                              | no                   | unit-tested only |
+| `power`                                               | yes                  | unit-tested only |
+| `stock`                                               | yes                  | unit-tested only |
+| `quotas`                                              | yes                  | unit-tested only |
+| `prices`                                              | `complete`           | proven live      |
+| `bootScript.encoding`                                 | `plain`              | proven live      |
+| `bootScript.maxBytes`                                 | 65536                | unit-tested only |
+| `bootScript.gate`                                     | `locationCapability` | proven live      |
+| `carriers.server`                                     | `tags`               | proven live      |
+| `carriers.reservedIp`                                 | `none`               | unit-tested only |
+| `carriers.firewall`                                   | `name`               | proven live      |
+| `carriers.sshKey`                                     | `name`               | unit-tested only |
+| `carriers.image`                                      | `name`               | unit-tested only |
+| `failover.capacity`                                   | yes                  | proven live      |
+| `failover.quota`                                      | no                   | unit-tested only |
+| A region without `metadata` takes no boot script      |                      | unit-tested only |
+| A delete while provisioning                           |                      | proven live      |
+| Tag cleanup after a delete                            |                      | proven live      |
+| A droplet's delete keeps its firewalls' selector tags |                      | unit-tested only |
+| The booted URL called by a real server                |                      | proven live      |
+| A lost create reply reconciled by token               |                      | proven live      |
+| The sweep keeps to its own fleet                      |                      | proven live      |
+| Adoption                                              |                      | unit-tested only |
+| Protection                                            |                      | unit-tested only |
+| Usage against real billing                            |                      | unit-tested only |
+
+Also not proven live: quota refusals, power, snapshots and image transfers (the rows above), a droplet's keys read back, re-creating a tag that already exists (adoption), and the text of the `422` a locked droplet answers with.
+
 ## Notes by provider
 
 - **Every provider with reserved IPs:** a reserved IP freed by a delete can take up to about 30 s to rebind (Vultr was seen holding one for up to about two minutes). Where the IP attaches once the server is ready (AWS, Vultr, DigitalOcean), convex-fleet retries the attach; where it is bound in the create (Hetzner, Linode), a create sent before the IP is free wasn't tried live.
@@ -72,5 +294,5 @@ What each row means:
 - **Hetzner:** names and key fingerprints are unique per project, so use one project per fleet, or a distinct key per fleet. A firewall still applied to a server the fleet doesn't own can't be deleted (`resource_in_use`). User data runs only for servers from system images. A firewall can't deny all outbound traffic (`outbound: []` is `CAPABILITY`). Stock is "only an indicator", and there is no limits API.
 - **AWS:** firewalls and keys are made per region, and an instance takes one key pair. Images are regional and copied as new images. Prices come from the Price List API, best effort, and there is no stock signal. Declare the account's `catalog.types`, or name it in a region, or its catalog lists no types.
 - **Vultr:** a server takes one firewall group, and groups take no outbound rules (a declared `outbound`, even `[]`, is `CAPABILITY`). Reserved IPs attach once the instance is active. Don't turn on Vultr's API IP allowlist ([Security](../security.md#provider-ip-allowlists)). A plan the region doesn't offer is a capacity refusal and fails over (recorded live); quota refusals don't fail over until one is recorded. Ubuntu 24.04 needs a plan with at least 1 GB of memory (`vc2-1c-0.5gb` is refused for it): the catalog can't know an image's minimum, so the create is refused by Vultr.
-- **Linode:** a server takes one firewall, keys go inline, and boot scripts work only in regions with the `Metadata` capability. Reserved IPs carry no fleet id until their tags are proven live. A region restricted for new resources is a capacity refusal and fails over (recorded live); quota refusals don't fail over until one is recorded. A shutdown or boot sent while another action runs (just after a reboot, say) is answered "Linode busy." for about 50 s and is retried. Tags are account-level objects on Linode, and deleting one strips it from everything carrying it. A delete removes its resource's token tag once nothing carries it. The fleet tag (`convex-fleet-fleet:`) is shared by every resource of the fleet and is never deleted, since a create could take it up between the check and the delete; an operator may remove an empty one by hand. A token without the account scope can't delete tags at all, so give the token that scope, or have an operator remove empty `convex-fleet-token:` tags now and then.
+- **Linode:** a server takes one firewall, keys go inline, and boot scripts work only in regions with the `Metadata` capability. Reserved IPs carry no fleet id yet: their tags were kept and found live, but the adapter doesn't read them. A region restricted for new resources is a capacity refusal and fails over (recorded live); quota refusals don't fail over until one is recorded. A shutdown or boot sent while another action runs (just after a reboot, say) is answered "Linode busy." for about 50 s and is retried. Tags are account-level objects on Linode, and deleting one strips it from everything carrying it. A delete removes its resource's token tag once nothing carries it. The fleet tag (`convex-fleet-fleet:`) is shared by every resource of the fleet and is never deleted, since a create could take it up between the check and the delete; an operator may remove an empty one by hand. A token without the account scope can't delete tags at all, so give the token that scope, or have an operator remove empty `convex-fleet-token:` tags now and then.
 - **DigitalOcean:** firewalls apply by tag; images are regional and a copy is a transfer that keeps the image's id. Reserved IPs have nowhere to carry the fleet id, so the sweep only reports them. Boot scripts work only in regions with the `metadata` feature. An account takes a public key once, so dev and prod sharing an account can't both register the same key (`VALIDATION`; see [Firewalls and SSH keys](../firewalls-and-keys.md#provider-limits)). A size the region doesn't offer is a capacity refusal and fails over (recorded live); the droplet-limit (quota) refusal doesn't fail over until one is recorded. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, are removed once nothing carries them. A droplet's delete never removes its firewalls' selector tags, which go only with their firewall; the fleet tag is never removed.
