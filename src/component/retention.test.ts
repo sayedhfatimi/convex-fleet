@@ -7,7 +7,10 @@ import { FAKE_ERRORS } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
 import type { AdapterContext } from "../providers/types.js";
 import { ProviderCallError } from "../shared/classify.js";
+import { MIN_ROWS_RETENTION } from "../shared/types.js";
+import { parseDuration } from "../shared/units.js";
 import { internal } from "./_generated/api.js";
+import { IMAGE_MISS_WINDOW_MS } from "./resources.js";
 import { RETENTION_ROWS_BATCH, RETENTION_SWEEP_BATCH } from "./retention.js";
 
 // Each test drives whole pools through fake time.
@@ -31,8 +34,14 @@ const DAY = 24 * HOUR;
 const OLD = NOW - 8 * DAY;
 const RETAIN = { rows: "7d", sweep: "30d" };
 
-/** One `tick` by `fleet` (the retention fleet unless given). */
-const tick = (s: Setup, fleet: Fleet) => s.t.run((ctx) => fleet.tick(ctx));
+/**
+ * One `tick` by `fleet`, then the retention mutation it schedules (only
+ * work due within a millisecond: the clock barely moves).
+ */
+const tick = async (s: Setup, fleet: Fleet) => {
+  await s.t.run((ctx) => fleet.tick(ctx));
+  await s.settle(1);
+};
 
 /**
  * Inserts register rows directly, every required field defaulted: an old
@@ -272,8 +281,10 @@ describe("retention", () => {
       unknown
     >;
     const config = { ...recorded, retention: { rows: "1h" }, hash: "short" };
-    const shortTick = () =>
-      s.t.mutation(s.component.reconcile.tick, { config } as never);
+    const shortTick = async () => {
+      await s.t.mutation(s.component.reconcile.tick, { config } as never);
+      await s.settle(1);
+    };
     const ended = NOW - 2 * HOUR;
     const [missed, deleted] = await insertRows(s, [
       failedRow({
@@ -294,6 +305,10 @@ describe("retention", () => {
     await s.advance(DAY);
     await shortTick();
     expect(await s.rows("resources")).toHaveLength(0);
+    // Retention has no miss-window rule of its own: the minimum covers it.
+    expect(IMAGE_MISS_WINDOW_MS).toBeLessThanOrEqual(
+      parseDuration(MIN_ROWS_RETENTION) * 1000,
+    );
   });
 
   test("kept rows don't hold up the backlog behind them", async () => {
@@ -519,6 +534,139 @@ describe("retention", () => {
     const fresh = await sighting("fresh", NOW - DAY);
     await tick(s, kept);
     expect(await ids(s, "sightings")).toEqual(new Set([fresh]));
+  });
+
+  test("sightings are kept at least 7 days, whatever sweep is", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: { sweep: "1d" } });
+    const sighting = (providerId: string, lastSeen: number) =>
+      s.inComponent((ctx) =>
+        ctx.db.insert("sightings", {
+          account: "main",
+          kind: "server",
+          providerId,
+          firstSeen: lastSeen - DAY,
+          lastSeen,
+        }),
+      );
+    // A daily sweep may list it again any time now: its first-seen (the
+    // grace for resources with no creation time) must survive till then.
+    const daily = await sighting("daily", NOW - 2 * DAY);
+    const weekOld = await sighting("week-old", NOW - 6 * DAY);
+    await sighting("stale", NOW - 8 * DAY);
+    await tick(s, kept);
+    expect(await ids(s, "sightings")).toEqual(new Set([daily, weekOld]));
+  });
+
+  test("a miss is timed from when its listing completed, not when its run started", async () => {
+    const s = setup();
+    await tick(s, s.fleet);
+    const configHash = (await s.rows("config"))[0]?.hash as string;
+    const [row] = await insertRows(s, [{ presentAt: NOW - 3 * HOUR }]);
+    const stamp = async () => {
+      const r = await s.row(row as string);
+      return { presentAt: r?.presentAt, absentSince: r?.absentSince };
+    };
+    // A run whose listing took two hours to complete (retries, say).
+    const listed = async (startedAt: number) => {
+      const runId = await insertSweepRun(s, { startedAt }, 0);
+      await s.inComponent((ctx) =>
+        ctx.runMutation(internal.sweep.unlisted, { runId, configHash }),
+      );
+      await s.settle(1);
+    };
+    await listed(Date.now() - 2 * HOUR);
+    expect((await stamp()).absentSince).toBe(Date.now());
+    // The next run starts over an hour after the first did, but its listing
+    // completes only 10 minutes after the first's: the stamp stays.
+    await s.advance(10 * 60_000);
+    await listed(Date.now() - 5 * 60_000);
+    expect((await stamp()).presentAt).toBe(NOW - 3 * HOUR);
+    // An hour after the first listing completed: cleared.
+    await s.advance(HOUR);
+    await listed(Date.now() - 5 * 60_000);
+    expect(await stamp()).toEqual({
+      presentAt: undefined,
+      absentSince: undefined,
+    });
+  });
+
+  test("runs with work pending don't hold up the finished runs behind them", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: RETAIN });
+    const longAgo = NOW - 40 * DAY;
+    const pending = [];
+    for (let i = 0; i < RETENTION_SWEEP_BATCH + 10; i++) {
+      const runId = await insertSweepRun(
+        s,
+        { startedAt: longAgo, finishedAt: longAgo },
+        0,
+      );
+      await s.inComponent((ctx) => ctx.db.patch(runId, { pending: 1 }));
+      pending.push(runId);
+    }
+    const pendingAdopts = [];
+    for (let i = 0; i < RETENTION_SWEEP_BATCH + 10; i++) {
+      pendingAdopts.push(
+        await s.inComponent((ctx) =>
+          ctx.db.insert("adoptRuns", {
+            account: "main",
+            provider: "hetzner",
+            kind: "server",
+            match: { namePrefix: "box" },
+            startedAt: longAgo,
+            finishedAt: longAgo,
+            listedAt: longAgo,
+            adopted: 0,
+            noCarrier: 0,
+            skipped: 0,
+            pending: 1,
+          }),
+        ),
+      );
+    }
+    const later = NOW - 31 * DAY;
+    await insertSweepRun(s, { startedAt: later, finishedAt: later }, 2);
+    await s.inComponent((ctx) =>
+      ctx.db.insert("adoptRuns", {
+        account: "main",
+        provider: "hetzner",
+        kind: "server",
+        match: { namePrefix: "web" },
+        startedAt: later,
+        finishedAt: later,
+        listedAt: later,
+        adopted: 0,
+        noCarrier: 0,
+        skipped: 0,
+        pending: 0,
+      }),
+    );
+    await tick(s, kept);
+    expect(await ids(s, "sweepRuns")).toEqual(new Set(pending));
+    expect(await s.rows("sweepFindings")).toHaveLength(0);
+    expect(await ids(s, "adoptRuns")).toEqual(new Set(pendingAdopts));
+  });
+
+  test("retention runs in its own mutation: a failure there never undoes the tick", async () => {
+    const s = setup();
+    await tick(s, s.fleet);
+    const recorded = (await s.rows("config"))[0]?.config as Record<
+      string,
+      unknown
+    >;
+    // A recorded `rows` that no longer parses makes retention throw.
+    const config = {
+      ...recorded,
+      retention: { rows: "soon" },
+      hash: "unparsable",
+    };
+    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+    await s.t.mutation(s.component.reconcile.tick, { config } as never);
+    await s.settle(1);
+    // The tick's own writes stand.
+    expect((await s.rows("config")).map((c) => c.hash)).toContain("unparsable");
+    errors.mockRestore();
   });
 
   test("a chain longer than one tick's budget is kept whole; one that fits goes in one tick", async () => {
@@ -897,13 +1045,19 @@ describe("retention", () => {
       await s.t.run((ctx) => kept.get(ctx, failed as string)),
     ).toMatchObject({ status: "failed" });
     await drain(s, kept);
-    // A deleted row is counted from its `deletedAt`; a failed one, whose
-    // failure time was never recorded, from when retention first saw it.
-    expect(await ids(s)).toEqual(new Set([failed, live]));
+    // Both are counted from when retention first saw them, not from an old
+    // `deletedAt`: no sweep has had the chance to stamp a resource that
+    // outlived its row, so each waits a full `rows` first.
+    expect(await ids(s)).toEqual(new Set([deleted, failed, live]));
+    const backfilled = await s.row(deleted as string);
+    expect(backfilled?.deletedAt).toBe(OLD);
+    expect(backfilled?.retainedSince).toBeGreaterThanOrEqual(NOW);
     expect(await s.rows("sweepRuns")).toHaveLength(0);
     expect(legacyRun).toBeDefined();
-    expect(deleted).toBeDefined();
-    await s.advance(8 * DAY);
+    await s.advance(6 * DAY);
+    await drain(s, kept);
+    expect(await ids(s)).toEqual(new Set([deleted, failed, live]));
+    await s.advance(2 * DAY);
     await drain(s, kept);
     expect(await ids(s)).toEqual(new Set([live]));
   });

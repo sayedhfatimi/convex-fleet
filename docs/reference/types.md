@@ -274,9 +274,10 @@ export type FleetOptions = {
   /**
    * Opt-in purging by `tick`, each a duration: `rows`, register rows
    * `deleted` or `failed` longer ago (never a protected row, a live one, or
-   * one whose resource may still exist); `sweep`, sweep and adoption runs
+   * one whose resource the sweep still lists, so run the sweep over every
+   * account and kind you retain); `sweep`, sweep and adoption runs
    * finished longer ago, with their findings, and sightings not seen for
-   * that long. Absent, nothing is ever purged.
+   * that long (and at least 7 days). Absent, nothing is ever purged.
    */
   retention?: { rows?: string; sweep?: string };
   /** Defaults to `DEFAULT_BOOT_DEADLINE`. */

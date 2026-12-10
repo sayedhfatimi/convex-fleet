@@ -85,7 +85,8 @@ const DUE: readonly ResourceStatus[] = [
  * it is left, with a warning, and no longer taken on.
  * Each taken row's `nextCheckAt` moves on first, so a step never takes a
  * row twice; past `TICK_BATCH` rows the rest go to a scheduled next step.
- * Then, with `retention` set, one bounded batch of retention (`retain`).
+ * Then, with `retention` set, schedules one bounded batch of retention
+ * (`purge`), in its own transaction, so nothing in it can undo the tick.
  */
 export const tick = mutation({
   args: { config: vFleetConfig },
@@ -94,7 +95,22 @@ export const tick = mutation({
     assertFleetId(config.fleetId);
     await record(ctx, config);
     await runTick(ctx, config);
-    await retain(ctx, config, Date.now());
+    if (config.retention !== undefined) {
+      await ctx.scheduler.runAfter(0, internal.reconcile.purge, {
+        configHash: config.hash,
+      });
+    }
+    return null;
+  },
+});
+
+/** One bounded batch of retention under the recorded config, after a `tick`. */
+export const purge = internalMutation({
+  args: { configHash: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { configHash }) => {
+    const config = await configByHash(ctx, configHash);
+    if (config !== null) await retain(ctx, config, Date.now());
     return null;
   },
 });

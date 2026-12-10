@@ -6,16 +6,12 @@ import {
 import { parseDuration } from "../shared/units.js";
 import type { Doc, Id } from "./_generated/dataModel.js";
 import type { MutationCtx } from "./_generated/server.js";
-import {
-  IMAGE_MISS_WINDOW_MS,
-  NOT_FOUND_BY_TOKEN,
-  UNVERIFIABLE,
-} from "./resources.js";
+import { UNVERIFIABLE } from "./resources.js";
 
 /**
- * Opt-in retention (`retention` in the options), run by `tick` after
- * reconciliation, in bounded batches: a backlog clears over successive
- * ticks, and never takes reconciliation's share of a tick.
+ * Opt-in retention (`retention` in the options), scheduled by `tick` as
+ * its own mutation (`reconcile.purge`), in bounded batches: a backlog
+ * clears over successive ticks, and nothing in it can undo a tick.
  *
  * - `rows`: register rows `deleted` or `failed` longer ago (at least
  *   `MIN_ROWS_RETENTION_MS`) are purged,
@@ -28,7 +24,8 @@ import {
  *   (`backfill`).
  * - `sweep`: sweep and adoption runs finished longer ago (at least
  *   `MIN_SWEEP_RETENTION_MS`), with their findings, once no work they
- *   queued is pending; and sightings not listed for that long.
+ *   queued is pending; and sightings not listed for that long, or for
+ *   `SIGHTINGS_FLOOR_MS`, whichever is longer.
  *
  * A row that names a purged row keeps the id (a server's `reservedIp`,
  * `firewalls` and `keyRows`, an image's `source` and `group`): every reader
@@ -48,6 +45,15 @@ export const RETENTION_SWEEP_BATCH = 50;
 const MIN_ROWS_RETENTION_MS = parseDuration(MIN_ROWS_RETENTION) * 1000;
 /** `MIN_SWEEP_RETENTION` in ms: a shorter `retention.sweep` is taken as this. */
 const MIN_SWEEP_RETENTION_MS = parseDuration(MIN_SWEEP_RETENTION) * 1000;
+/**
+ * Sightings are kept at least this long, whatever `retention.sweep` is: a
+ * sighting holds a resource's first-seen time, the grace for resources a
+ * provider gives no creation time (AWS security groups and Elastic IPs;
+ * Vultr, Linode and DigitalOcean reserved IPs). Purged before the next
+ * listing, that grace would start over. A complete listing already drops
+ * the sightings of resources it no longer has (`sweep.prune`).
+ */
+export const SIGHTINGS_FLOOR_MS = 7 * 24 * 60 * 60_000;
 
 type Row = Doc<"resources">;
 
@@ -62,7 +68,12 @@ export async function retain(
     await purgeRows(ctx, now, now - Math.max(ms(rows), MIN_ROWS_RETENTION_MS));
   }
   if (sweep !== undefined) {
-    await purgeSweeps(ctx, now - Math.max(ms(sweep), MIN_SWEEP_RETENTION_MS));
+    const kept = Math.max(ms(sweep), MIN_SWEEP_RETENTION_MS);
+    await purgeSweeps(
+      ctx,
+      now - kept,
+      now - Math.max(kept, SIGHTINGS_FLOOR_MS),
+    );
   }
 }
 
@@ -95,7 +106,7 @@ async function purgeRows(
       continue;
     }
     const chain = await chainOf(ctx, row);
-    if (chain === null || chain.some((r) => keeps(r, now, cutoff))) {
+    if (chain === null || chain.some((r) => keeps(r, cutoff))) {
       await ctx.db.patch(row._id, { retainedSince: now });
       writes++;
       continue;
@@ -109,11 +120,12 @@ async function purgeRows(
 }
 
 /**
- * Starts the clock on rows that ended before 0.1.1 (no `retainedSince`):
- * a `deleted` row's at its `deletedAt`; a `failed` row's, whose failure
- * time was never recorded, at `now` (its `failedAt` from then on), so it
- * is kept a full `rows` from here. Returns the writes made, at most
- * `budget`.
+ * Starts the clock on rows that ended before 0.1.1 (no `retainedSince`)
+ * at `now`, so each is kept a full `rows` from here: no sweep has yet had
+ * the chance to stamp a resource that outlived its row (`presentAt`). A
+ * `failed` row, whose failure time was never recorded, also gets `now` as
+ * its `failedAt`; a `deleted` row keeps its `deletedAt`. Returns the
+ * writes made, at most `budget`.
  */
 async function backfill(
   ctx: MutationCtx,
@@ -132,7 +144,7 @@ async function backfill(
       await ctx.db.patch(
         row._id,
         status === "deleted"
-          ? { retainedSince: row.deletedAt ?? now }
+          ? { retainedSince: now }
           : {
               failedAt: row.failedAt ?? now,
               retainedSince: row.failedAt ?? now,
@@ -172,24 +184,18 @@ async function chainOf(ctx: MutationCtx, row: Row): Promise<Row[] | null> {
 /**
  * Whether a row must be kept now: protected; live, or ended after
  * `cutoff`; or its resource may still exist. That covers a create whose
- * outcome could never be known (`unverifiable`), a row failed by a miss
- * within `IMAGE_MISS_WINDOW_MS` of it (the resource may yet appear), and a
- * resource a sweep listed while the row was ended that two complete
- * listings an hour apart have not since missed (`presentAt`, kept on the
- * row itself, so it holds whatever happens to the sweep's history).
+ * outcome could never be known (`unverifiable`), and a resource a sweep
+ * listed while the row was ended that two complete listings an hour apart
+ * have not since missed (`presentAt`, kept on the row itself, so it holds
+ * whatever happens to the sweep's history). A row failed by a miss needs
+ * no rule of its own: `cutoff` is at least `MIN_ROWS_RETENTION` (a day)
+ * back, which covers the image miss window (`IMAGE_MISS_WINDOW_MS`).
  */
-function keeps(row: Row, now: number, cutoff: number): boolean {
+function keeps(row: Row, cutoff: number): boolean {
   if (row.protected) return true;
   const ended = endedAt(row);
   if (ended === undefined || ended > cutoff) return true;
   if (row.failure?.startsWith(UNVERIFIABLE)) return true;
-  const missed =
-    row.failedBy === "miss" ||
-    (row.failedBy === undefined &&
-      row.failure?.startsWith(NOT_FOUND_BY_TOKEN) === true);
-  if (missed && now < (row.failedAt ?? ended) + IMAGE_MISS_WINDOW_MS) {
-    return true;
-  }
   // Any stamp, even one from before the row ended: `startDelete` turns a
   // `failed` row `deleted` with no provider call, so a resource listed
   // while the row was failed may still be there after it is "deleted".
@@ -202,36 +208,44 @@ function keeps(row: Row, now: number, cutoff: number): boolean {
 /**
  * Sweep runs, then adoption runs, finished at or before `cutoff` with no
  * work pending (each run's findings first, the run once none is left),
- * then sightings last listed at or before it: `RETENTION_SWEEP_BATCH`
- * deletes at most. A run still going is never purged, and nor is one
- * whose removes or carrier writes have not all completed.
+ * then sightings last listed at or before `sightingsCutoff`:
+ * `RETENTION_SWEEP_BATCH` deletes at most. A run still going is never
+ * purged, and nor is one whose removes or carrier writes have not all
+ * completed; the index reads only runs with nothing pending, so those
+ * never hold up the runs behind them.
  */
-async function purgeSweeps(ctx: MutationCtx, cutoff: number): Promise<void> {
+async function purgeSweeps(
+  ctx: MutationCtx,
+  cutoff: number,
+  sightingsCutoff: number,
+): Promise<void> {
   let budget = RETENTION_SWEEP_BATCH;
-  const sweepRuns = await ctx.db
-    .query("sweepRuns")
-    .withIndex("by_finished", (q) =>
-      q.gte("finishedAt", 0).lte("finishedAt", cutoff),
-    )
-    .take(RETENTION_SWEEP_BATCH);
-  for (const run of sweepRuns) {
-    if (budget <= 0) return;
-    if ((run.pending ?? 0) > 0) continue;
-    const findings = await ctx.db
-      .query("sweepFindings")
-      .withIndex("by_run", (q) => q.eq("runId", run._id))
+  // Nothing pending: 0, or unset on a run from before 0.1.1.
+  for (const pending of [0, undefined]) {
+    const runs = await ctx.db
+      .query("sweepRuns")
+      .withIndex("by_pending_finished", (q) =>
+        q.eq("pending", pending).gte("finishedAt", 0).lte("finishedAt", cutoff),
+      )
       .take(budget);
-    budget = await dropRun(ctx, run._id, findings, budget);
+    for (const run of runs) {
+      if (budget <= 0) return;
+      const findings = await ctx.db
+        .query("sweepFindings")
+        .withIndex("by_run", (q) => q.eq("runId", run._id))
+        .take(budget);
+      budget = await dropRun(ctx, run._id, findings, budget);
+    }
   }
+  if (budget <= 0) return;
   const adoptRuns = await ctx.db
     .query("adoptRuns")
-    .withIndex("by_finished", (q) =>
-      q.gte("finishedAt", 0).lte("finishedAt", cutoff),
+    .withIndex("by_pending_finished", (q) =>
+      q.eq("pending", 0).gte("finishedAt", 0).lte("finishedAt", cutoff),
     )
-    .take(RETENTION_SWEEP_BATCH);
+    .take(budget);
   for (const run of adoptRuns) {
     if (budget <= 0) return;
-    if (run.pending > 0) continue;
     const findings = await ctx.db
       .query("adoptFindings")
       .withIndex("by_run", (q) => q.eq("runId", run._id))
@@ -241,7 +255,7 @@ async function purgeSweeps(ctx: MutationCtx, cutoff: number): Promise<void> {
   if (budget <= 0) return;
   const stale = await ctx.db
     .query("sightings")
-    .withIndex("by_last_seen", (q) => q.lte("lastSeen", cutoff))
+    .withIndex("by_last_seen", (q) => q.lte("lastSeen", sightingsCutoff))
     .take(budget);
   for (const seen of stale) await ctx.db.delete(seen._id);
 }
