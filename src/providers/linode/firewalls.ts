@@ -17,6 +17,7 @@ import {
   tokenFilter,
   withCarrier,
 } from "./http.js";
+import { dropEmptyTags } from "./tags.js";
 
 /**
  * Cloud Firewalls (`/networking/firewalls`). They are account-wide (no
@@ -169,8 +170,12 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
       );
     },
 
+    /** Deletes the firewall, then its `convex-fleet-` tags once nothing carries them. */
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `${PATH}/${numericId(id, "firewall")}`);
+      const path = `${PATH}/${numericId(id, "firewall")}`;
+      const got = await getOrNull<{ tags?: string[] }>(ctx, path);
+      await call(ctx, "DELETE", path);
+      await dropEmptyTags(ctx, got?.tags ?? []);
     },
 
     async setCarrier(ctx, id, fleetId, token) {

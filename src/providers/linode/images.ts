@@ -13,6 +13,7 @@ import {
   tokenFilter,
   withCarrier,
 } from "./http.js";
+import { dropEmptyTags } from "./tags.js";
 
 /**
  * Private images (`/images`), captured from a Linode's disk. They are
@@ -110,8 +111,12 @@ export function images(): NonNullable<FleetAdapter["images"]> {
       );
     },
 
+    /** Deletes the image, then its `convex-fleet-` tags once nothing carries them. */
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `${PATH}/${imageSegments(id)}`);
+      const path = `${PATH}/${imageSegments(id)}`;
+      const got = await getOrNull<{ tags?: string[] }>(ctx, path);
+      await call(ctx, "DELETE", path);
+      await dropEmptyTags(ctx, got?.tags ?? []);
     },
 
     async setCarrier(ctx, id, fleetId, token) {

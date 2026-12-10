@@ -150,6 +150,9 @@ function stub(replies: Reply[]) {
 
 const page = { page: "1", page_size: "500" };
 
+/** `GET /tags/{label}` for a tag no object carries. */
+const emptyTag = { json: { data: [], page: 1, pages: 1, results: 0 } };
+
 /** The body of the `i`th request; throws if there was none. */
 function bodyAt(calls: Call[], i: number): unknown {
   const c = calls[i];
@@ -728,8 +731,21 @@ describe("servers", () => {
     s.done();
   });
 
-  test("delete removes our own server", async () => {
-    const s = stub([{ json: getLinodeInstance }, { json: {} }]);
+  // Found live (Task 19): every create left its tags behind as Linode
+  // account objects (15 in the test account). After a delete, each of the
+  // resource's `convex-fleet-` tags is deleted, but only once Linode lists
+  // no object under it (deleting a tag strips it from every object still
+  // carrying it); any other tag is never touched.
+  test("deleting a Linode removes its token tag", async () => {
+    const s = stub([
+      { json: getLinodeInstance },
+      { json: getLinodeInstance },
+      { json: {} },
+      emptyTag,
+      { json: {} },
+      emptyTag,
+      { json: {} },
+    ]);
     expect(
       await deleteOwned(linodeAdapter, "server", s.ctx, {
         id: "123",
@@ -738,8 +754,73 @@ describe("servers", () => {
     ).toBe("deleted");
     expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       "GET /linode/instances/123",
+      "GET /linode/instances/123",
+      "DELETE /linode/instances/123",
+      "GET /tags/convex-fleet-fleet:dev",
+      "DELETE /tags/convex-fleet-fleet:dev",
+      "GET /tags/convex-fleet-token:abcdefgh234567qz",
+      "DELETE /tags/convex-fleet-token:abcdefgh234567qz",
+    ]);
+    s.done();
+  });
+
+  test("a tag still on another object is kept", async () => {
+    const s = stub([
+      { json: getLinodeInstance },
+      { json: {} },
+      {
+        json: {
+          data: [{ type: "linode", data: { id: 9 } }],
+          page: 1,
+          pages: 1,
+          results: 1,
+        },
+      },
+      {
+        json: {
+          data: [{ type: "linode", data: { id: 9 } }],
+          page: 1,
+          pages: 1,
+          results: 1,
+        },
+      },
+    ]);
+    await linodeAdapter.servers.delete(s.ctx, "123");
+    expect(
+      s.calls.filter((c) => c.method === "DELETE").map((c) => c.path),
+    ).toEqual(["/linode/instances/123"]);
+    s.done();
+  });
+
+  test("a non-convex-fleet- tag is never deleted", async () => {
+    const tagged = { ...getLinodeInstance, tags: ["web", "env:prod"] };
+    const s = stub([{ json: tagged }, { json: {} }]);
+    await linodeAdapter.servers.delete(s.ctx, "123");
+    expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
+      "GET /linode/instances/123",
       "DELETE /linode/instances/123",
     ]);
+    s.done();
+  });
+
+  test("a token without the account scope leaves the tags, with a warning, and the delete stands", async () => {
+    const s = stub([
+      { json: getLinodeInstance },
+      { json: {} },
+      {
+        status: 401,
+        json: {
+          errors: [
+            {
+              reason:
+                "Your OAuth token is not authorized to use this endpoint.",
+            },
+          ],
+        },
+      },
+    ]);
+    await linodeAdapter.servers.delete(s.ctx, "123");
+    expect(s.warnings.join(" ")).toContain("convex-fleet-");
     s.done();
   });
 
@@ -875,7 +956,15 @@ describe("reservedIps", () => {
   });
 
   test("delete releases our own row's address", async () => {
-    const s = stub([{ json: getReservedIp }, { json: {} }]);
+    const s = stub([
+      { json: getReservedIp },
+      { json: getReservedIp },
+      { json: {} },
+      emptyTag,
+      { json: {} },
+      emptyTag,
+      { json: {} },
+    ]);
     expect(
       await deleteOwned(linodeAdapter, "reservedIp", s.ctx, {
         id: "192.0.2.141",
@@ -883,7 +972,7 @@ describe("reservedIps", () => {
         rowFleetId: FLEET,
       }),
     ).toBe("deleted");
-    expect(s.calls[1]).toMatchObject({
+    expect(s.calls[2]).toMatchObject({
       method: "DELETE",
       path: "/networking/reserved/ips/192.0.2.141",
     });
@@ -1116,14 +1205,22 @@ describe("firewalls", () => {
   });
 
   test("delete removes our own firewall", async () => {
-    const s = stub([{ json: getFirewall }, { json: {} }]);
+    const s = stub([
+      { json: getFirewall },
+      { json: getFirewall },
+      { json: {} },
+      emptyTag,
+      { json: {} },
+      emptyTag,
+      { json: {} },
+    ]);
     expect(
       await deleteOwned(linodeAdapter, "firewall", s.ctx, {
         id: "123",
         fleetId: FLEET,
       }),
     ).toBe("deleted");
-    expect(s.calls[1]).toMatchObject({
+    expect(s.calls[2]).toMatchObject({
       method: "DELETE",
       path: "/networking/firewalls/123",
     });
@@ -1254,6 +1351,11 @@ describe("images", () => {
   test("delete removes our own image; setCarrier puts the tags back", async () => {
     const s = stub([
       { json: getImage },
+      { json: getImage },
+      { json: {} },
+      emptyTag,
+      { json: {} },
+      emptyTag,
       { json: {} },
       { json: getImage },
       { json: putImage },
@@ -1267,11 +1369,16 @@ describe("images", () => {
     await linodeAdapter.images?.setCarrier?.(s.ctx, "private/15", FLEET, ROW);
     expect(s.calls.map((c) => `${c.method} ${c.path}`)).toEqual([
       "GET /images/private/15",
+      "GET /images/private/15",
       "DELETE /images/private/15",
+      "GET /tags/convex-fleet-fleet:dev",
+      "DELETE /tags/convex-fleet-fleet:dev",
+      "GET /tags/convex-fleet-token:abcdefgh234567qz",
+      "DELETE /tags/convex-fleet-token:abcdefgh234567qz",
       "GET /images/private/15",
       "PUT /images/private/15",
     ]);
-    expect(s.calls[3]?.body).toEqual({ tags: OURS });
+    expect(s.calls[8]?.body).toEqual({ tags: OURS });
     s.done();
   });
 });

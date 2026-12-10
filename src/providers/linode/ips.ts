@@ -9,6 +9,7 @@ import {
   segment,
   tokenFilter,
 } from "./http.js";
+import { dropEmptyTags } from "./tags.js";
 
 /**
  * Reserved IPv4 addresses (`/networking/reserved/ips`). The id is the
@@ -86,8 +87,12 @@ export function reservedIps(): NonNullable<FleetAdapter["reservedIps"]> {
       return hit === undefined ? null : toIp(hit);
     },
 
+    /** Deletes the address, then its `convex-fleet-` tags once nothing carries them. */
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `${PATH}/${segment(id)}`);
+      const path = `${PATH}/${segment(id)}`;
+      const got = await getOrNull<{ tags?: string[] }>(ctx, path);
+      await call(ctx, "DELETE", path);
+      await dropEmptyTags(ctx, got?.tags ?? []);
     },
   };
 }

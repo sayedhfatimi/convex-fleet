@@ -22,6 +22,7 @@ import {
   tokenFilter,
   withCarrier,
 } from "./http.js";
+import { dropEmptyTags } from "./tags.js";
 
 /** The fields of a Linode (instance) the adapter reads. */
 type Linode = {
@@ -216,8 +217,12 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
       );
     },
 
+    /** Deletes the Linode, then its `convex-fleet-` tags once nothing carries them. */
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `/linode/instances/${numericId(id, "server")}`);
+      const path = `/linode/instances/${numericId(id, "server")}`;
+      const got = await getOrNull<{ tags?: string[] }>(ctx, path);
+      await call(ctx, "DELETE", path);
+      await dropEmptyTags(ctx, got?.tags ?? []);
     },
 
     async power(ctx, id, action) {
