@@ -57,7 +57,7 @@ What each row means:
 - `power`: power on, off and reboot. `stock`: the catalog has a stock signal. `quotas`: the catalog has account limits. `prices`: every type priced (`complete`), or possibly not (`bestEffort`).
 - `bootScript.encoding` and `bootScript.maxBytes`: how a boot script is sent, and its limit in bytes before encoding. `bootScript.gate`: whether only some locations take one (`locationCapability`, as the catalog records).
 - `carriers.<kind>`: where each kind carries the fleet id ([The register](../the-register.md#a-row-before-every-call)). `none` is a kind the sweep only reports.
-- `failover.capacity`, `failover.quota`: whether the adapter's capacity and quota refusals are proven, so a region fails over on them ([Regions and failover](../regions-and-failover.md#what-fails-over)).
+- `failover.capacity`, `failover.quota`: whether the adapter classifies capacity and quota refusals, so a region fails over on them ([Regions and failover](../regions-and-failover.md#what-fails-over)).
 
 ## Notes by provider
 

@@ -11,7 +11,7 @@ Every create writes its row first, with a fresh random token, and only then call
 - **name** or **description**: `cf-<fleet id>-<token>` at the end, after your name and a hyphen;
 - **none**, where the provider has nowhere to put it (DigitalOcean's reserved IPs, Linode's for now, and Linode's inline keys, which make no object at all).
 
-So a resource whose create reply was lost can always be found again by its token, and nothing is ever deleted unless it carries this deployment's fleet id. Each row also keeps the fleet id and the configuration it was created under.
+So a resource whose create reply was lost can be found again by its token wherever it carries one, and nothing is ever deleted unless it carries this deployment's fleet id. Each row also keeps the fleet id and the configuration it was created under.
 
 ## What a row holds
 

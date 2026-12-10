@@ -17,10 +17,10 @@ A [Convex](https://convex.dev) component that creates, tracks and deletes cloud 
 
 ## Why convex-fleet
 
-- **A register of every resource.** Every create writes its row before the provider call, so nothing bills without a row, and a create whose reply was lost is found again by its token, never retried blindly.
-- **A sweep that deletes only what is provably yours.** Every resource carries the deployment's fleet id. The daily sweep deletes this deployment's orphans and expired resources, and only reports everything else: other deployments' resources, unlabelled ones, missing ones. Dev's sweep can't touch prod's servers, even in one provider account.
+- **A register of every resource.** Every create writes its row before the provider call, so nothing bills without a row, and a create whose reply was lost is found again by its token wherever the provider can carry one, never retried blindly.
+- **A sweep that deletes only what is provably yours.** Every resource its provider can label carries the deployment's fleet id. The daily sweep deletes this deployment's orphans and expired resources, and only reports everything else: other deployments' resources, unlabelled ones, missing ones. Dev's sweep can't touch prod's servers, even in one provider account.
 - **One interface over five providers**, with each provider's quirks inside its adapter: how a reserved IP binds, how a boot script is encoded, which errors mean capacity. Asking a provider for what it can't do throws, naming the capability.
-- **Declared regions with failover.** A region is an ordered list of candidates, and a create moves to the next only on a capacity or quota refusal. Each attempt is its own row, and every event says which id your app holds.
+- **Declared regions with failover.** A region is an ordered list of candidates, and a create moves to the next only on a capacity or quota refusal, for now on Hetzner and AWS only. Each attempt is its own row, and every event says which id your app holds.
 - **Firewalls and SSH keys declared once**, in code, made in each account the first time a server there needs them, and kept to their declared rules.
 - **A live catalog** of locations, server types, net prices, stock and limits, read reactively, with events when a price, a deprecation or an offer changes.
 - **A booted signal**: a single-use token each server POSTs once its boot script has run (in the body, never the URL), and an event when one never does.

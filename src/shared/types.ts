@@ -134,8 +134,10 @@ export type Capabilities = {
    */
   carriers: Record<ResourceKind, IdCarrier>;
   /**
-   * Whether this adapter's `capacity` and `quota` classes are proven against
-   * the live provider; a region fails over on a class only where it is.
+   * Whether this adapter classifies its provider's `capacity` and `quota`
+   * refusals (from the provider's reference and field evidence until its
+   * live test confirms them); a region fails over on a class only where it
+   * does.
    */
   failover: { capacity: boolean; quota: boolean };
 };

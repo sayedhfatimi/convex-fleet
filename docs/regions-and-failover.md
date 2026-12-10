@@ -64,9 +64,9 @@ It returns the first attempt's id. That is the id your app keeps: [`get`](refere
 
 ## What fails over
 
-Each candidate is tried in order. The create moves to the next candidate only when the provider refuses it for **capacity** or **quota**, and only on a provider whose adapter has proven it can tell those refusals apart:
+Each candidate is tried in order. The create moves to the next candidate only when the provider refuses it for **capacity** or **quota**, and only on a provider whose adapter declares it can tell those refusals apart (`failover.capacity` and `failover.quota`):
 
-- **Hetzner and AWS** document their capacity and quota errors, so their refusals fail over.
+- **Hetzner and AWS**: their adapters classify capacity and quota refusals from each provider's reference and field evidence, so their refusals fail over; the live tests confirm the codes ([Verified live](verified-live.md)).
 - **Vultr, Linode and DigitalOcean** don't document them. Their adapters learn the codes in their live tests ([Verified live](verified-live.md)); until then, a refusal there is final and never fails over (`failover.capacity` and `failover.quota` are `false` in [Providers](providers/README.md#the-capability-matrix)).
 
 Nothing else fails over: a credentials, validation or unknown error ends the create with the row `failed`, and a lost reply leaves the row `unknown` for reconciliation, never trying a second candidate meanwhile, so failover never leaves a second server untracked. The chain also stops when a delete is asked for during an attempt.
