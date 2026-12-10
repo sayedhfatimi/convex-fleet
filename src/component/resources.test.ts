@@ -131,7 +131,7 @@ describe("create", () => {
     expect(listed.page[0]?.costAtCreation).toEqual({ source: "unknown" });
   });
 
-  test("a direct create in a location the synced catalog lacks is VALIDATION before any write", async () => {
+  test("on an account with no catalog filter, a location the synced catalog lacks is VALIDATION before any write", async () => {
     const { fake, inComponent, create, settle, rows, t, fleet } = setup();
     await inComponent((ctx) =>
       ctx.db.insert("catalogLocations", {
@@ -186,6 +186,40 @@ describe("create", () => {
       create({ account: "other", location: "loc-z" }),
     ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
     expect(await rows("resources")).toEqual([]);
+  });
+
+  test("on an account with a catalog locations filter, a location outside it goes through to the provider", async () => {
+    // The filter limits what the catalog holds, not what can be created.
+    const { fake, inComponent, create, settle, row, t, fleet } = setup({
+      options: {
+        accounts: [
+          {
+            id: "main",
+            provider: "hetzner",
+            catalog: { locations: ["loc-a"] },
+          },
+        ],
+      },
+    });
+    await inComponent((ctx) =>
+      ctx.db.insert("catalogLocations", {
+        account: "main",
+        code: "loc-a",
+        bootScript: true,
+        syncedAt: NOW,
+      }),
+    );
+    const id = await create({ location: "loc-b" });
+    const ip = await t.run((ctx) =>
+      fleet.createReservedIp(ctx, { account: "main", location: "loc-b" }),
+    );
+    await settle();
+    expect(callsOf(fake, "servers.create")).toHaveLength(1);
+    expect(await row(id)).toMatchObject({
+      location: "loc-b",
+      status: "created",
+    });
+    expect((await row(ip))?.location).toBe("loc-b");
   });
 
   test("with no catalog synced, a direct create's location is the provider's to validate", async () => {

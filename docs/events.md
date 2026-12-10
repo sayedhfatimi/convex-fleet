@@ -51,6 +51,7 @@ A region create's later attempts are rows of their own, and their events carry `
 
 - **Map an event to the id you hold with `attemptOf ?? id`.**
 - **A `failed` status is final only when `failingOver` is absent.** The attempt that fails over to the next candidate raises `failed` with `failingOver: true`; the create goes on under the next attempt's row. The last attempt's `failed` carries no `failingOver`.
+- **`creating` is not always followed by a result.** A server create the provider refuses as rate-limited goes back from `creating` to `requested` (a `status` event with `previous: "creating"`) and is queued again, up to five attempts ([Servers](servers.md#what-a-row-goes-through)). An app that starts billing on `creating` should stop again on that event.
 
 A handler that logs each event, and warns only on a final failure:
 

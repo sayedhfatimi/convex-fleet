@@ -22,7 +22,7 @@ An account is a provider account, declared in code with an id your app chooses a
 ```
 
 - **The id** is what every row records, what region candidates and calls name (`account: "hetzner-main"`), and what the `credentials` handle is asked about. Account ids must be unique; the constructor refuses a duplicate. Keep an account declared while rows use it: the sweep and the catalog visit declared accounts only, so an account no longer declared is never swept.
-- **`catalog`** narrows what the catalog sync holds for the account, by server type (`"t3.*"` ends in one `*` for a prefix) and by location. It limits what the catalog holds, not what can be created. See [Catalog and prices](catalog-and-prices.md#what-the-catalog-holds).
+- **`catalog`** narrows what the catalog sync holds for the account, by server type (`"t3.*"` ends in one `*` for a prefix) and by location. It limits what the catalog holds, not what can be created. Without a `locations` filter, a synced catalog holds every location, and a direct create in one it doesn't hold is refused ([Catalog and prices](catalog-and-prices.md#what-the-catalog-holds)).
 - **`concurrency`** caps how many provider calls the component makes for the account at once, across every kind of work (creates, deletes, the sweep's pages, the catalog). It defaults to 4. A job that finds every slot taken waits a few seconds and queues itself again.
 
 The sweep visits every declared account, including those with no rows left, and the catalog syncs every one.

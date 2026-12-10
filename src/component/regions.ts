@@ -133,31 +133,34 @@ async function takesNoBootScript(
 
 /**
  * A direct create's location, checked against the account's synced
- * catalog: once the catalog holds any location for the account, one it
- * doesn't hold is `VALIDATION`, before any write. With no catalog yet, the
- * provider validates, as before. The location is otherwise only ever
- * checked by the provider, and some adapters build hosts and paths from it.
+ * catalog where the catalog is authoritative for it: the account declares
+ * no `catalog.locations` filter, and its catalog has synced. Then a
+ * location the catalog doesn't hold is `VALIDATION`, before any write.
+ * A filtered account's catalog limits what the catalog holds, not what
+ * can be created, so a location outside the filter (or any location before
+ * a first sync) is the provider's to validate, as before.
  */
 export async function assertCatalogLocation(
   ctx: Pick<QueryCtx, "db">,
-  account: string,
+  account: Pick<AccountDecl, "id" | "catalog">,
   location: string,
 ): Promise<void> {
+  if (account.catalog?.locations !== undefined) return;
   const synced = await ctx.db
     .query("catalogLocations")
-    .withIndex("by_account_code", (q) => q.eq("account", account))
+    .withIndex("by_account_code", (q) => q.eq("account", account.id))
     .first();
   if (synced === null) return;
   const known = await ctx.db
     .query("catalogLocations")
     .withIndex("by_account_code", (q) =>
-      q.eq("account", account).eq("code", location),
+      q.eq("account", account.id).eq("code", location),
     )
     .first();
   if (known === null) {
     throw new FleetError(
       "VALIDATION",
-      `${JSON.stringify(location.slice(0, 64))} is not a location in account ${account}'s catalog`,
+      `${JSON.stringify(location.slice(0, 64))} is not a location in account ${account.id}'s catalog (syncCatalog brings a new one in)`,
     );
   }
 }

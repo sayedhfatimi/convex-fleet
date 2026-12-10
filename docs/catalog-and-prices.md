@@ -30,6 +30,8 @@ Each account's `catalog` declaration sets its scope:
 
 The scope limits what the catalog holds, not what can be created: a type outside it can still be created directly, the provider validates it, and its cost is recorded if known. Narrowing the scope drops what falls outside it, silently.
 
+Locations are checked in one case. On an account that declares no `catalog.locations`, once its catalog has synced, the catalog holds every location the provider offers it. A direct create, reserved IP or image copy naming a location the catalog doesn't hold is then refused with `VALIDATION` before anything is written. A region the provider opened since the last sync is brought in by running [`syncCatalog`](reference/catalog.md#synccatalog) again. On an account that declares `catalog.locations`, or before its first sync, a location is never checked here: the provider validates it.
+
 A listing the provider cuts short is retried, never read as types or locations withdrawn. A sync that finishes after a newer one has started changes nothing.
 
 ## Reading it

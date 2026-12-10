@@ -96,7 +96,7 @@ export type ResourceStatus =
   | "failed";
 ```
 
-A row's lifecycle: `requested` (written, queued), `creating` (the provider was asked), `unknown` (the provider may have made it; reconciliation looks it up by token), `created`, `booted` (the server called its booted URL), `deleting`, `deleted` and `failed`.
+A row's lifecycle: `requested` (written, queued), `creating` (the provider was asked; a server create refused as rate-limited goes back to `requested` and is queued again, up to five attempts), `unknown` (the provider may have made it; reconciliation looks it up by token), `created`, `booted` (the server called its booted URL), `deleting`, `deleted` and `failed`.
 
 **See also:** [What a row goes through](../servers.md#what-a-row-goes-through).
 
