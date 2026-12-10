@@ -3,6 +3,7 @@ import {
   ProviderCallError,
 } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
+import { MAY_BE_INCOMPLETE } from "../../shared/paging.js";
 import { LABEL_FLEET, LABEL_TOKEN } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext } from "../types.js";
@@ -133,7 +134,7 @@ export async function listPage(
   if (!isObject(pagination)) {
     if (items.length >= PER_PAGE) {
       ctx.warn(
-        `GET ${path} page ${page}: a full page with no meta.pagination; stopping after it, the list may be incomplete`,
+        `GET ${path} page ${page}: a full page with no meta.pagination; stopping after it, ${MAY_BE_INCOMPLETE}`,
       );
     }
     return { items };

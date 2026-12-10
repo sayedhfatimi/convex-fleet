@@ -1,4 +1,4 @@
-import { boundedPages } from "../../shared/paging.js";
+import { boundedPages, completeItems } from "../../shared/paging.js";
 import { xmlChild, xmlChildText, xmlItems } from "../../shared/xml.js";
 import type {
   AdapterContext,
@@ -94,15 +94,19 @@ async function typeSpecs(
   ctx: AdapterContext,
   types: readonly string[] | undefined,
 ): Promise<Map<string, Omit<CatalogType, "locations">>> {
-  const { items } = await boundedPages(
-    (cursor) =>
-      ec2Page(ctx, HOME_REGION, "DescribeInstanceTypes", "instanceTypeSet", [
-        ["IncludeUnsupportedInRegion", "true"],
-        ...typeFilter(types),
-        ["MaxResults", String(TYPES_PAGE)],
-        ...(cursor ? ([["NextToken", cursor]] as Params) : []),
-      ]),
-    { cap: TYPES_CAP, onWarn: ctx.warn },
+  // A cut catalog would read as types withdrawn: it throws instead.
+  const items = completeItems(
+    await boundedPages(
+      (cursor) =>
+        ec2Page(ctx, HOME_REGION, "DescribeInstanceTypes", "instanceTypeSet", [
+          ["IncludeUnsupportedInRegion", "true"],
+          ...typeFilter(types),
+          ["MaxResults", String(TYPES_PAGE)],
+          ...(cursor ? ([["NextToken", cursor]] as Params) : []),
+        ]),
+      { cap: TYPES_CAP, onWarn: ctx.warn },
+    ),
+    "DescribeInstanceTypes",
   );
   const out = new Map<string, Omit<CatalogType, "locations">>();
   for (const item of items) {
@@ -118,21 +122,24 @@ async function offered(
   region: string,
   types: readonly string[] | undefined,
 ): Promise<Set<string>> {
-  const { items } = await boundedPages(
-    (cursor) =>
-      ec2Page(
-        ctx,
-        region,
-        "DescribeInstanceTypeOfferings",
-        "instanceTypeOfferingSet",
-        [
-          ["LocationType", "region"],
-          ...typeFilter(types),
-          ["MaxResults", String(OFFERINGS_PAGE)],
-          ...(cursor ? ([["NextToken", cursor]] as Params) : []),
-        ],
-      ),
-    { cap: OFFERINGS_CAP, onWarn: ctx.warn },
+  const items = completeItems(
+    await boundedPages(
+      (cursor) =>
+        ec2Page(
+          ctx,
+          region,
+          "DescribeInstanceTypeOfferings",
+          "instanceTypeOfferingSet",
+          [
+            ["LocationType", "region"],
+            ...typeFilter(types),
+            ["MaxResults", String(OFFERINGS_PAGE)],
+            ...(cursor ? ([["NextToken", cursor]] as Params) : []),
+          ],
+        ),
+      { cap: OFFERINGS_CAP, onWarn: ctx.warn },
+    ),
+    `DescribeInstanceTypeOfferings in ${region}`,
   );
   return new Set(
     items

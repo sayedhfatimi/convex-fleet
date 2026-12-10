@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "vitest";
+import { CAPABILITIES } from "./capabilities.js";
 import { createFakeAdapter } from "./fake.js";
 import { adapterFor, registerAdapter, resetAdapters } from "./registry.js";
 
@@ -27,6 +28,21 @@ describe("built-in adapters", () => {
 });
 
 describe("registry", () => {
+  test("the capabilities table holds each built-in adapter's own constant", () => {
+    for (const [provider, caps] of Object.entries(CAPABILITIES)) {
+      expect(
+        adapterFor(provider as keyof typeof CAPABILITIES).capabilities,
+      ).toBe(caps);
+    }
+    expect(Object.keys(CAPABILITIES).sort()).toEqual([
+      "aws",
+      "digitalocean",
+      "hetzner",
+      "linode",
+      "vultr",
+    ]);
+  });
+
   test("a registered adapter serves its provider", () => {
     const fake = createFakeAdapter({ provider: "linode" });
     registerAdapter("linode", fake);

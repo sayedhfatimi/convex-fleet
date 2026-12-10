@@ -205,6 +205,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               limit: number;
               location?: string;
               name: string;
+              syncedAt: number;
               used?: number;
             }>;
             serverType: string;

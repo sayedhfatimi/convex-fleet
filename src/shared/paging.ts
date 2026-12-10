@@ -1,3 +1,11 @@
+import { ProviderCallError } from "./classify.js";
+
+/**
+ * What every warning about a listing that may be incomplete says, so a
+ * caller that must not act on part of a list can tell (the catalog sync).
+ */
+export const MAY_BE_INCOMPLETE = "the list may be incomplete";
+
 /** One page of a listing; `cursor` is absent (or `""`) on the last page. */
 export type PageOf<T> = { items: T[]; cursor?: string };
 
@@ -36,14 +44,14 @@ export async function boundedPages<T>(
     if (page.cursor === undefined || page.cursor === "") {
       if (opts.pageSize !== undefined && page.items.length >= opts.pageSize) {
         opts.onWarn(
-          `the last page was a full page (${page.items.length}) with no cursor; stopping after ${items.length} items, the list may be incomplete`,
+          `the last page was a full page (${page.items.length}) with no cursor; stopping after ${items.length} items, ${MAY_BE_INCOMPLETE}`,
         );
       }
       return { items, complete: true };
     }
     if (seen.has(page.cursor)) {
       opts.onWarn(
-        `a page cursor repeated; stopping after ${items.length} items, the list may be incomplete`,
+        `a page cursor repeated; stopping after ${items.length} items, ${MAY_BE_INCOMPLETE}`,
       );
       return { items, complete: false };
     }
@@ -51,7 +59,28 @@ export async function boundedPages<T>(
     cursor = page.cursor;
   }
   opts.onWarn(
-    `hit the ${opts.cap}-page cap with pages left; stopping after ${items.length} items, the list may be incomplete`,
+    `hit the ${opts.cap}-page cap with pages left; stopping after ${items.length} items, ${MAY_BE_INCOMPLETE}`,
   );
   return { items, complete: false };
+}
+
+/** The code of the error a listing that must be whole throws when it was cut. */
+export const INCOMPLETE_LISTING = "incomplete_listing";
+
+/**
+ * A listing's items, where only a whole listing will do (a catalog, whose
+ * absent entries are taken as withdrawn): a cut one throws a transient
+ * `ProviderCallError` (status 0, code `incomplete_listing`), so the job is
+ * retried rather than acting on part of the list.
+ */
+export function completeItems<T>(
+  listed: { items: T[]; complete: boolean },
+  what: string,
+): T[] {
+  if (listed.complete) return listed.items;
+  throw new ProviderCallError({
+    status: 0,
+    code: INCOMPLETE_LISTING,
+    message: `${what}: the listing was cut short, so it is not used`,
+  });
 }

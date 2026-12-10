@@ -1,6 +1,6 @@
 import { isProviderCallError } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
-import { boundedPages } from "../../shared/paging.js";
+import { boundedPages, completeItems } from "../../shared/paging.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext, Page } from "../types.js";
 import { classify } from "./errors.js";
@@ -95,14 +95,18 @@ export async function page<T>(
   return next ? { items, cursor: next } : { items };
 }
 
-/** A whole listing, bounded at `PAGE_CAP` pages; a cut listing warns through `ctx.warn`. */
+/**
+ * A whole listing, bounded at `PAGE_CAP` pages; a cut listing warns through
+ * `ctx.warn`, and with `complete` (a catalog listing) throws as well.
+ */
 export async function listAll<T>(
   ctx: AdapterContext,
   path: string,
   key: string,
   query: Record<string, string | undefined> = {},
+  opts: { complete?: boolean } = {},
 ): Promise<T[]> {
-  const { items } = await boundedPages<T>(
+  const listed = await boundedPages<T>(
     (cursor) => page<T>(ctx, path, key, cursor, query),
     {
       cap: PAGE_CAP,
@@ -111,5 +115,5 @@ export async function listAll<T>(
       onWarn: (m) => ctx.warn(`${path}: ${m}`),
     },
   );
-  return items;
+  return opts.complete ? completeItems(listed, `GET ${path}`) : listed.items;
 }

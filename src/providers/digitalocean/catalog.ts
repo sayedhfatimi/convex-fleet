@@ -31,8 +31,11 @@ type RawSize = {
 };
 
 function regions(ctx: AdapterContext): Promise<RawRegion[]> {
-  return allPages(ctx, CATALOG_CAP, (cursor) =>
-    listPage<RawRegion>(ctx, "/regions", "regions", cursor),
+  return allPages(
+    ctx,
+    CATALOG_CAP,
+    (cursor) => listPage<RawRegion>(ctx, "/regions", "regions", cursor),
+    { complete: "GET /regions" },
   );
 }
 
@@ -84,8 +87,11 @@ export const catalog: FleetAdapter["catalog"] = {
     const regionAvailable = new Map(
       (await regions(ctx)).map((r) => [r.slug, r.available]),
     );
-    const sizes = await allPages(ctx, CATALOG_CAP, (cursor) =>
-      listPage<RawSize>(ctx, "/sizes", "sizes", cursor),
+    const sizes = await allPages(
+      ctx,
+      CATALOG_CAP,
+      (cursor) => listPage<RawSize>(ctx, "/sizes", "sizes", cursor),
+      { complete: "GET /sizes" },
     );
     const out: CatalogType[] = [];
     for (const s of sizes) {

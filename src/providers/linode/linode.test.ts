@@ -60,7 +60,10 @@ import putFirewall from "../../../test/fixtures/linode/putFirewall.json";
 import putFirewallRules from "../../../test/fixtures/linode/putFirewallRules.json";
 import putImage from "../../../test/fixtures/linode/putImage.json";
 import putLinodeInstance from "../../../test/fixtures/linode/putLinodeInstance.json";
-import { isProviderCallError } from "../../shared/classify.js";
+import {
+  isProviderCallError,
+  type ProviderHttpError,
+} from "../../shared/classify.js";
 import { FleetError } from "../../shared/types.js";
 import { deleteOwned } from "../guard.js";
 import type { AdapterContext, CreateServerInput } from "../types.js";
@@ -578,6 +581,19 @@ describe("servers", () => {
     });
     expect(s.warnings).toHaveLength(1);
     expect(s.warnings[0]).toContain(`${PAGE_CAP}-page cap`);
+    s.done();
+  });
+
+  test("a catalog listing cut at its page cap throws a transient incomplete_listing error", async () => {
+    const endless = { data: [], page: 1, pages: 1000, results: 0 };
+    const s = stub(Array.from({ length: PAGE_CAP }, () => ({ json: endless })));
+    const e = await linodeAdapter.catalog.locations(s.ctx).then(
+      () => null,
+      (x: unknown) => x,
+    );
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+    expect(linodeAdapter.classify(e as ProviderHttpError)).toBe("transient");
+    expect(s.calls).toHaveLength(PAGE_CAP);
     s.done();
   });
 

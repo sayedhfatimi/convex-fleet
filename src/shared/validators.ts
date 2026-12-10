@@ -429,6 +429,7 @@ export const vQuotaHeadroom = v.object({
   used: v.optional(v.number()),
   headroom: v.union(v.number(), v.null()),
   location: v.optional(v.string()),
+  syncedAt: v.number(),
 });
 
 /** `Availability`. */

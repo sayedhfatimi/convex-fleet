@@ -50,8 +50,13 @@ function toLocation(r: Region): CatalogLocation {
   };
 }
 
+/** A catalog listing must be whole: a cut one throws (types would read as withdrawn). */
+const WHOLE = { complete: true };
+
 async function regions(ctx: AdapterContext): Promise<Region[]> {
-  return (await listAll<Region>(ctx, "/regions")).filter(offersLinodes);
+  return (await listAll<Region>(ctx, "/regions", undefined, WHOLE)).filter(
+    offersLinodes,
+  );
 }
 
 /**
@@ -84,12 +89,17 @@ async function types(
   ctx: AdapterContext,
   filter: CatalogFilter,
 ): Promise<CatalogType[]> {
-  const all = await listAll<LinodeType>(ctx, "/linode/types");
+  const all = await listAll<LinodeType>(ctx, "/linode/types", undefined, WHOLE);
   const where = (await regions(ctx)).filter(
     (r) => filter.locations === undefined || filter.locations.includes(r.id),
   );
   const stock = new Map<string, boolean>();
-  for (const a of await listAll<Availability>(ctx, "/regions/availability")) {
+  for (const a of await listAll<Availability>(
+    ctx,
+    "/regions/availability",
+    undefined,
+    WHOLE,
+  )) {
     stock.set(`${a.region}\u0000${a.plan}`, a.available);
   }
   return (

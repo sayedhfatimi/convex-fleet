@@ -2212,7 +2212,7 @@ describe("catalog", () => {
     ]);
   });
 
-  test("types: a listing past its page cap stops with a warning", async () => {
+  test("types: a listing past its page cap throws a transient incomplete_listing error", async () => {
     const warn = vi.fn();
     // Each page empty with a fresh token (a repeated token is its own stop).
     const pages = Array.from({ length: 50 }, (_, n) => ({
@@ -2225,24 +2225,60 @@ describe("catalog", () => {
         ),
       ),
     }));
-    const s = stub([
-      ...pages,
-      {
-        action: "DescribeInstanceTypeOfferings",
-        region: "eu-west-1",
-        reply: ok(describeInstanceTypeOfferings),
-      },
-    ]);
-    const types = await awsAdapter.catalog.types(s.ctx({ warn }), {
-      locations: ["eu-west-1"],
-    });
-    expect(types).toEqual([]);
+    const s = stub(pages);
+    const e = await awsAdapter.catalog
+      .types(s.ctx({ warn }), { locations: ["eu-west-1"] })
+      .then(
+        () => null,
+        (x: unknown) => x,
+      );
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+    expect(awsAdapter.classify(e as ProviderHttpError)).toBe("transient");
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("page cap"));
     // An empty page with a token is followed, never taken as the end.
     expect(
       s.seen.filter((x) => x.params.Action === "DescribeInstanceTypes"),
     ).toHaveLength(50);
     expect(s.seen[1]?.params.NextToken).toBe("AAEAAexampleNextToken0");
+  });
+
+  test("types: a region's offerings cut short throw, never a shorter region", async () => {
+    const warn = vi.fn();
+    // A repeated token is a cut listing.
+    const repeating = describeInstanceTypeOfferings.replace(
+      "</instanceTypeOfferingSet>",
+      "</instanceTypeOfferingSet><nextToken>again</nextToken>",
+    );
+    const s = stub([
+      {
+        action: "DescribeInstanceTypes",
+        region: "us-east-1",
+        reply: ok(describeInstanceTypes),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "eu-west-1",
+        reply: ok(repeating),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "eu-west-1",
+        reply: ok(repeating),
+      },
+    ]);
+    const e = await awsAdapter.catalog
+      .types(s.ctx({ warn }), {
+        types: ["c7i.large"],
+        locations: ["eu-west-1"],
+      })
+      .then(
+        () => null,
+        (x: unknown) => x,
+      );
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+    expect((e as Error).message).toContain("eu-west-1");
+    expect(awsAdapter.classify(e as ProviderHttpError)).toBe("transient");
+    expect(s.left()).toBe(0);
   });
 
   test("types without a type filter skip pricing, with a warning", async () => {

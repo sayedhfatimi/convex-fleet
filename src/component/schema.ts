@@ -161,6 +161,15 @@ export default defineSchema({
     .index("by_account_code", ["account", "code"])
     .index("by_code", ["code"]),
 
+  /**
+   * Per account, the newest catalog sync started: an older one still
+   * running writes nothing and raises nothing.
+   */
+  catalogSyncs: defineTable({
+    account: v.string(),
+    latest: v.number(),
+  }).index("by_account", ["account"]),
+
   /** Synced account limits, where the provider has them. */
   catalogQuotas: defineTable({
     account: v.string(),
@@ -179,6 +188,20 @@ export default defineSchema({
   catalogTypes: defineTable({
     account: v.string(),
     ...catalogTypeFields,
+    /**
+     * Per location, the last price listed where the latest listing gave
+     * none (a best-effort price missing once), so a change across the gap
+     * is still reported.
+     */
+    lastPrices: v.optional(
+      v.record(
+        v.string(),
+        v.object({
+          hourly: v.optional(v.string()),
+          monthly: v.optional(v.string()),
+        }),
+      ),
+    ),
     syncedAt: v.number(),
   })
     .index("by_account_type", ["account", "type"])

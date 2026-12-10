@@ -476,6 +476,8 @@ export type QuotaHeadroom = {
   used?: number;
   headroom: number | null;
   location?: string;
+  /** When it was last synced (a reply with no limits keeps the last ones). */
+  syncedAt: number;
 };
 
 /**

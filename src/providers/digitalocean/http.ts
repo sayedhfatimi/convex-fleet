@@ -1,6 +1,6 @@
 import { isProviderCallError } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
-import { boundedPages } from "../../shared/paging.js";
+import { boundedPages, completeItems } from "../../shared/paging.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext, Page } from "../types.js";
 
@@ -129,18 +129,24 @@ export async function listPage<T>(
   return next === undefined ? { items } : { items, cursor: next };
 }
 
-/** Every page of a listing, up to `cap` pages; a cut listing warns once. */
+/**
+ * Every page of a listing, up to `cap` pages; a cut listing warns once,
+ * and with `complete` (a catalog listing, named `what`) throws as well.
+ */
 export async function allPages<T>(
   ctx: AdapterContext,
   cap: number,
   fetchPage: (cursor?: string) => Promise<Page<T>>,
+  opts: { complete?: string } = {},
 ): Promise<T[]> {
-  const { items } = await boundedPages(fetchPage, {
+  const listed = await boundedPages(fetchPage, {
     cap,
     onWarn: (m) => ctx.warn(m),
     pageSize: PER_PAGE,
   });
-  return items;
+  return opts.complete === undefined
+    ? listed.items
+    : completeItems(listed, opts.complete);
 }
 
 /** A provider time string as ms, or `undefined`. */

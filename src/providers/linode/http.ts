@@ -1,6 +1,6 @@
 import { isProviderCallError } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
-import { boundedPages } from "../../shared/paging.js";
+import { boundedPages, completeItems } from "../../shared/paging.js";
 import {
   type Carrier,
   carrierFromTags,
@@ -133,17 +133,21 @@ export async function listPage<T>(
     : { items };
 }
 
-/** Every item of a listing, at most `PAGE_CAP` pages, warning when cut. */
+/**
+ * Every item of a listing, at most `PAGE_CAP` pages, warning when cut;
+ * with `complete` (a catalog listing), a cut listing throws as well.
+ */
 export async function listAll<T>(
   ctx: AdapterContext,
   path: string,
   filter?: Record<string, unknown>,
+  opts: { complete?: boolean } = {},
 ): Promise<T[]> {
-  const { items } = await boundedPages<T>(
+  const listed = await boundedPages<T>(
     (cursor) => listPage<T>(ctx, path, cursor, filter),
     { cap: PAGE_CAP, onWarn: (m) => ctx.warn(`listing ${path}: ${m}`) },
   );
-  return items;
+  return opts.complete ? completeItems(listed, `GET ${path}`) : listed.items;
 }
 
 /** The token-tag filter `findByToken` lists with. */

@@ -38,7 +38,13 @@ export function catalog(): FleetAdapter["catalog"] {
   return {
     /** Vultr documents no location gate for user data, so every region takes a boot script. */
     async locations(ctx) {
-      const regions = await listAll<VultrRegion>(ctx, "/regions", "regions");
+      const regions = await listAll<VultrRegion>(
+        ctx,
+        "/regions",
+        "regions",
+        {},
+        { complete: true },
+      );
       return regions.map((r) => {
         const out: CatalogLocation = { code: r.id, bootScript: true };
         if (r.city) out.city = r.city;
@@ -55,9 +61,13 @@ export function catalog(): FleetAdapter["catalog"] {
      * asks for a public address.
      */
     async types(ctx, filter) {
-      const plans = await listAll<VultrPlan>(ctx, "/plans", "plans", {
-        type: "all",
-      });
+      const plans = await listAll<VultrPlan>(
+        ctx,
+        "/plans",
+        "plans",
+        { type: "all" },
+        { complete: true },
+      );
       const chosen = plans
         .filter((p) => !filter.types || matchesType(p.id, filter.types))
         .map((p) => ({

@@ -847,6 +847,31 @@ describe("reserved IPs", () => {
     expect(warn.mock.calls[0]?.[0]).toMatch(/20-page cap/);
   });
 
+  test("a catalog listing cut at its page cap throws a transient incomplete_listing error", async () => {
+    const steps: Step[] = [];
+    for (let n = 0; n < 20; n++) {
+      steps.push({
+        method: "GET",
+        path: "/regions",
+        query:
+          n === 0 ? { per_page: "500" } : { per_page: "500", cursor: `c${n}` },
+        json: {
+          regions: [],
+          meta: { total: 99999, links: { next: `c${n + 1}`, prev: "" } },
+        },
+      });
+    }
+    const s = stub(steps);
+    const e = await vultrAdapter.catalog.locations(context(s, vi.fn())).then(
+      () => null,
+      (x: unknown) => x,
+    );
+    s.done();
+    expect(isProviderCallError(e)).toBe(true);
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+    expect(vultrAdapter.classify(e as ProviderHttpError)).toBe("transient");
+  });
+
   test("a full page with no paging metadata warns that the listing may be incomplete", async () => {
     const full = Array.from({ length: 500 }, (_, n) => ({
       id: `ip-${n}`,

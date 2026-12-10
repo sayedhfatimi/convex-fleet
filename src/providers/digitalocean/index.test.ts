@@ -1006,6 +1006,30 @@ describe("firewalls (carrier name, selector tag)", () => {
     s.done();
   });
 
+  test("a catalog listing cut at its page cap throws a transient incomplete_listing error", async () => {
+    const script: Expected[] = Array.from({ length: 5 }, (_, n) => ({
+      method: "GET",
+      path: "/regions",
+      query: { page: String(n + 1), per_page: "200" },
+      reply: {
+        regions: [],
+        links: {
+          pages: {
+            next: `https://api.digitalocean.com/v2/regions?page=${n + 2}&per_page=200`,
+          },
+        },
+      },
+    }));
+    const s = stub(script);
+    const e = await adapter.catalog.locations(s.ctx).then(
+      () => null,
+      (x: unknown) => x,
+    );
+    s.done();
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+    expect(adapter.classify(e as ProviderHttpError)).toBe("transient");
+  });
+
   test("findByToken stops at its page cap with one warning", async () => {
     let page = 0;
     const script: Expected[] = Array.from({ length: 10 }, () => {

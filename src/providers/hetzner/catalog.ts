@@ -1,5 +1,5 @@
 import { ProviderCallError } from "../../shared/classify.js";
-import { boundedPages } from "../../shared/paging.js";
+import { boundedPages, completeItems } from "../../shared/paging.js";
 import type {
   AdapterContext,
   CatalogFilter,
@@ -25,14 +25,14 @@ async function listAll(
   path: string,
   key: string,
 ): Promise<Json[]> {
-  const { items } = await boundedPages(
-    (cursor) => listPage(ctx, path, key, cursor),
-    {
+  // A cut catalog would read as types withdrawn: it throws instead.
+  return completeItems(
+    await boundedPages((cursor) => listPage(ctx, path, key, cursor), {
       cap: CATALOG_PAGE_CAP,
       onWarn: (message) => ctx.warn(`GET ${path}: ${message}`),
-    },
+    }),
+    `GET ${path}`,
   );
-  return items;
 }
 
 const num = (v: unknown) =>

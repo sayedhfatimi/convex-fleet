@@ -3,15 +3,17 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
 import { HOUR, MINUTE, NOW, type Row, setup } from "../../test/harness.js";
 import type { Fleet } from "../client/index.js";
+import { AWS_CAPABILITIES } from "../providers/aws/capabilities.js";
 import {
   createFakeAdapter,
-  FAKE_CAPABILITIES,
   FAKE_LOCATIONS,
   type FakeCall,
 } from "../providers/fake.js";
+import { HETZNER_CAPABILITIES } from "../providers/hetzner/capabilities.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import type { CatalogType } from "../providers/types.js";
 import type { FleetEvent, FleetOptions } from "../shared/types.js";
+import { internal } from "./_generated/api.js";
 
 // Each test drives whole pools through fake time.
 vi.setConfig({ testTimeout: 60_000 });
@@ -422,7 +424,15 @@ describe("reads", () => {
           location: "loc-a",
           serverType: "small",
           available: null,
-          quotas: [{ name: "servers", limit: 5, used: 0, headroom: 5 }],
+          quotas: [
+            {
+              name: "servers",
+              limit: 5,
+              used: 0,
+              headroom: 5,
+              syncedAt: expect.any(Number),
+            },
+          ],
         },
         {
           index: 1,
@@ -431,7 +441,15 @@ describe("reads", () => {
           location: "loc-b",
           serverType: "large",
           available: null,
-          quotas: [{ name: "servers", limit: 5, used: 0, headroom: 5 }],
+          quotas: [
+            {
+              name: "servers",
+              limit: 5,
+              used: 0,
+              headroom: 5,
+              syncedAt: expect.any(Number),
+            },
+          ],
         },
         {
           index: 2,
@@ -440,7 +458,15 @@ describe("reads", () => {
           location: "loc-c",
           serverType: "large",
           available: null,
-          quotas: [{ name: "servers", limit: 5, used: 0, headroom: 5 }],
+          quotas: [
+            {
+              name: "servers",
+              limit: 5,
+              used: 0,
+              headroom: 5,
+              syncedAt: expect.any(Number),
+            },
+          ],
         },
       ],
     });
@@ -498,12 +524,14 @@ describe("reads", () => {
     });
   });
 
-  test("capabilities returns the adapter's declarations", () => {
+  test("capabilities returns the built-in adapter's declarations", () => {
     const s = setup({ capabilities: { stock: false } });
-    expect(s.fleet.capabilities("hetzner")).toEqual({
-      ...FAKE_CAPABILITIES,
-      stock: false,
-    });
+    // The client reads the declarations table, never an adapter (the
+    // fake registered here serves the component only).
+    const caps = s.fleet.capabilities("hetzner");
+    expect(caps).toEqual(HETZNER_CAPABILITIES);
+    expect(caps).not.toBe(HETZNER_CAPABILITIES);
+    expect(s.fleet.capabilities("aws")).toEqual(AWS_CAPABILITIES);
   });
 });
 
@@ -581,5 +609,292 @@ describe("base images", () => {
     expect(loc?.baseImages ?? {}).toEqual({});
     // The rest of the sync went on.
     expect((await view(s)).types).toHaveLength(3);
+  });
+});
+
+describe("review fixes", () => {
+  const incomplete = {
+    status: 0,
+    code: "incomplete_listing",
+    message: "GET /types: the listing was cut short, so it is not used",
+  };
+
+  test("a listing the adapter cuts short is retried, and removes nothing", async () => {
+    const s = setup();
+    await sync(s);
+    const warned: string[] = [];
+    vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+      warned.push(args.join(" "));
+    });
+    // Every attempt cut short: the step runs out of retries.
+    s.fake.fail("catalog.types", 5, incomplete);
+    await sync(s);
+    expect(callsOf(s.fake, "catalog.types")).toHaveLength(6);
+    expect(warned.join("\n")).toMatch(
+      /catalog sync of main ran out of retries/,
+    );
+    expect(changes()).toEqual([]);
+    expect((await view(s)).types).toHaveLength(3);
+    // Once cut, then whole: the retry writes the whole listing.
+    s.fake.fail("catalog.types", 1, incomplete);
+    s.fake.setPrice("loc-a", "small", { hourly: "0.0090" });
+    await sync(s);
+    expect(changes().map((e) => e.field)).toEqual(["hourly"]);
+    expect((await view(s)).types).toHaveLength(3);
+  });
+
+  test("a listing that may be incomplete is written, but nothing is taken as removed", async () => {
+    const s = setup();
+    await sync(s);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { types, locations } = s.fake.catalog;
+    // A listing that ends on a full page with no cursor: whole, maybe not.
+    s.fake.catalog.locations = async (ctx) => {
+      ctx.warn(
+        "GET /locations: a full page with no cursor; the list may be incomplete",
+      );
+      return (await locations(ctx)).filter((l) => l.code === "loc-a");
+    };
+    s.fake.catalog.types = async (ctx, filter) => {
+      ctx.warn(
+        "GET /types: a full page with no cursor; the list may be incomplete",
+      );
+      return (await types(ctx, filter))
+        .filter((t) => t.type === "small")
+        .map((t) => ({
+          ...t,
+          locations: t.locations.filter((l) => l.code === "loc-a"),
+        }));
+    };
+    s.fake.setPrice("loc-a", "small", { hourly: "0.0090" });
+    await sync(s);
+    // What was listed is written; nothing else is gone.
+    expect(changes().map((e) => e.field)).toEqual(["hourly"]);
+    const after = await view(s);
+    expect(after.types.map((t) => t.type).sort()).toEqual([
+      "arm-small",
+      "large",
+      "small",
+    ]);
+    expect(
+      after.types.find((t) => t.type === "small")?.locations.map((l) => l.code),
+    ).toEqual(["loc-a", "loc-b", "loc-c"]);
+    expect(after.locations.map((l) => l.code)).toEqual([
+      "loc-a",
+      "loc-b",
+      "loc-c",
+    ]);
+
+    // A whole listing then decides: one real withdrawal, one event.
+    s.fake.catalog.types = types;
+    s.fake.catalog.locations = locations;
+    s.fake.withdraw("small", "loc-c");
+    await sync(s);
+    expect(changes().slice(1)).toEqual([
+      {
+        type: "catalogChanged",
+        account: "main",
+        serverType: "small",
+        location: "loc-c",
+        field: "removed",
+      },
+    ]);
+  });
+
+  test("an older sync finishing after a newer one raises nothing and leaves the newer prices", async () => {
+    const s = setup();
+    await sync(s);
+    const configHash = ((await s.rows("config")) as Row[])[0]?.hash as string;
+    const ctx = { warn: () => {} } as never;
+    const begin = () =>
+      s.inComponent(
+        (c) =>
+          c.runMutation(internal.catalog.begin, {
+            account: "main",
+          }) as Promise<number>,
+      );
+    const write = (stamp: number, types: CatalogType[]) =>
+      s.inComponent((c) =>
+        c.runMutation(internal.catalog.writeTypes, {
+          account: "main",
+          configHash,
+          stamp,
+          scope: {},
+          complete: true,
+          types,
+        }),
+      );
+    // A lists first, before the price change; B lists after it.
+    const older = await begin();
+    const stale = await s.fake.catalog.types(ctx, {});
+    s.fake.setPrice("loc-b", "small", { hourly: "0.0100" });
+    s.fake.withdraw("arm-small");
+    const newer = await begin();
+    await write(newer, await s.fake.catalog.types(ctx, {}));
+    await s.inComponent((c) =>
+      c.runMutation(internal.catalog.removeGone, {
+        account: "main",
+        configHash,
+        stamp: newer,
+        scope: {},
+      }),
+    );
+    await s.settle();
+    expect(
+      changes()
+        .map((e) => e.field)
+        .sort(),
+    ).toEqual(["hourly", "removed"]);
+    // A finishes late: nothing written, raised or removed.
+    expect(await write(older, stale)).toBe(stale.length);
+    await s.inComponent((c) =>
+      c.runMutation(internal.catalog.removeGone, {
+        account: "main",
+        configHash,
+        stamp: older,
+        scope: {},
+      }),
+    );
+    await s.inComponent((c) =>
+      c.runMutation(internal.catalog.writeLocations, {
+        account: "main",
+        stamp: older,
+        complete: true,
+        locations: [],
+      }),
+    );
+    await s.settle();
+    expect(changes()).toHaveLength(2);
+    const small = (await view(s, { type: "small", location: "loc-b" }))
+      .types[0];
+    expect(small?.locations[0]?.hourly).toBe("0.0100");
+    expect((await view(s)).types.map((t) => t.type).sort()).toEqual([
+      "large",
+      "small",
+    ]);
+    expect((await view(s)).locations).toHaveLength(3);
+    // And the next sync finds nothing new.
+    await sync(s);
+    expect(changes()).toHaveLength(2);
+  });
+
+  test("a type deprecated everywhere at once raises one event", async () => {
+    const s = setup();
+    await sync(s);
+    const at = { announced: NOW, unavailableAfter: NOW + 60 * 24 * HOUR };
+    s.fake.setDeprecation("large", at);
+    s.fake.setDeprecation("large", at, "loc-a");
+    s.fake.setDeprecation("large", at, "loc-b");
+    await sync(s);
+    expect(changes()).toEqual([
+      {
+        type: "catalogChanged",
+        account: "main",
+        serverType: "large",
+        field: "deprecation",
+        new: iso(at.unavailableAfter),
+      },
+    ]);
+  });
+
+  test("a price change across a sync that lacked the price is still reported", async () => {
+    const s = setup();
+    await sync(s);
+    const { types } = s.fake.catalog;
+    // One sync where the price is missing (a best-effort price list failing).
+    s.fake.catalog.types = async (ctx, filter) =>
+      (await types(ctx, filter)).map((t) =>
+        t.type !== "small"
+          ? t
+          : {
+              ...t,
+              locations: t.locations.map((l) =>
+                l.code === "loc-b" ? { ...l, hourly: undefined } : l,
+              ),
+            },
+      );
+    await sync(s);
+    expect(changes()).toEqual([]);
+    const gap = (await view(s, { type: "small", location: "loc-b" })).types[0];
+    expect(gap?.locations[0]?.hourly).toBeUndefined();
+    s.fake.catalog.types = types;
+    s.fake.setPrice("loc-b", "small", { hourly: "0.0100" });
+    await sync(s);
+    await sync(s);
+    expect(changes()).toEqual([
+      {
+        type: "catalogChanged",
+        account: "main",
+        serverType: "small",
+        location: "loc-b",
+        field: "hourly",
+        old: "0.0080",
+        new: "0.0100",
+      },
+    ]);
+  });
+
+  test("a reply with no limits keeps the last ones synced", async () => {
+    const s = setup({
+      options: {
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    s.fake.setQuota("servers", 5);
+    await sync(s);
+    const first = ((await s.rows("catalogQuotas")) as Row[])[0]?.syncedAt;
+    s.fake.setQuota("servers", null);
+    await s.advance(HOUR);
+    await sync(s);
+    const got = await s.t.run((ctx) =>
+      s.fleet.availability(ctx, { region: "eu" }),
+    );
+    expect(got.candidates[0]?.quotas).toEqual([
+      { name: "servers", limit: 5, used: 0, headroom: 5, syncedAt: first },
+    ]);
+  });
+
+  test("one type's events beyond a mutation's share are all raised, once", async () => {
+    const s = setup();
+    const codes = Array.from({ length: 100 }, (_, i) => `z${i}`);
+    const fake = createFakeAdapter({
+      provider: "hetzner",
+      catalog: {
+        locations: codes.map((code) => ({ code, bootScript: true })),
+        types: [
+          {
+            type: "wide",
+            cpus: 1,
+            memoryMb: 1024,
+            arch: "x86",
+            locations: codes.map((code) => ({
+              code,
+              available: true,
+              hourly: "0.0010",
+              monthly: "1.00",
+            })),
+            currency: "EUR",
+            pricesComplete: true,
+          },
+        ],
+      },
+    });
+    registerAdapter("hetzner", fake);
+    await sync(s);
+    for (const code of codes) {
+      fake.setPrice(code, "wide", { hourly: "0.0020", monthly: "2.00" });
+    }
+    await sync(s);
+    await sync(s);
+    const got = changes();
+    expect(got).toHaveLength(200);
+    expect(new Set(got.map((e) => `${e.location}/${e.field}`)).size).toBe(200);
   });
 });

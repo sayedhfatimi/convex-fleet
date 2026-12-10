@@ -11,6 +11,7 @@ import type {
 } from "../providers/types.js";
 import { RETRY_BEHAVIOR } from "../shared/classify.js";
 import { defined } from "../shared/defined.js";
+import { MAY_BE_INCOMPLETE } from "../shared/paging.js";
 import {
   type AccountDecl,
   type Availability,
@@ -29,6 +30,7 @@ import {
   vCatalogType,
   vCatalogView,
   vFleetConfig,
+  vFleetEvent,
   vProviderName,
 } from "../shared/validators.js";
 import { internal } from "./_generated/api.js";
@@ -63,6 +65,8 @@ export const BASE_IMAGE_TTL_MS = 60 * 60_000;
 const TYPE_BATCH = 100;
 /** Writes one event costs against `MAX_BATCH` (its Workpool enqueue). */
 const EVENT_WRITES = 3;
+/** Events one mutation emits when a single type's are more than a batch. */
+const EVENTS_PER_MUTATION = Math.floor((MAX_BATCH - 2) / EVENT_WRITES);
 /** Types removed per mutation (each may raise one event). */
 const REMOVE_BATCH = 100;
 /** Locations, and quotas, one account keeps. */
@@ -87,10 +91,17 @@ type Scope = Infer<typeof vScope>;
 
 /**
  * What an account's sync holds: its declared catalog filter; without
- * declared types, a provider whose API is regional (`listsPerLocation`,
- * read from its declarations) takes only the types its candidates in the
- * declared regions name, since listing and pricing every type in every
- * region is too large; every other provider takes every type.
+ * declared types, a provider whose API is regional takes only the types
+ * its candidates in the declared regions name, since listing and pricing
+ * every type in every region is too large; every other provider takes
+ * every type.
+ *
+ * "Regional" is read from the declarations, never the name: a provider
+ * that scopes firewalls or keys to a location (`listsPerLocation`, shared
+ * with the sweep and adoption) has an API whose every call names a
+ * region, so its catalog is per region too, one listing (and one price
+ * lookup) per region. That is what makes an unfiltered catalog too large,
+ * and no other declaration says it.
  */
 export function scopeOf(
   config: Pick<FleetConfig, "regions">,
@@ -277,7 +288,6 @@ export const step = internalAction({
     const adapter = adapterFor(account.provider);
     const caps = adapter.capabilities;
     const scope = scopeOf(config, account, caps);
-    const stamp = Date.now();
     await runOwned(
       ctx,
       config,
@@ -290,8 +300,23 @@ export const step = internalAction({
         onFailure: stopped(account.id, "catalog"),
       },
       async (actx, secrets) => {
+        // This sync's stamp, recorded as the account's newest: an older
+        // sync still running from here on writes and raises nothing.
+        const stamp: number = await ctx.runMutation(internal.catalog.begin, {
+          account: account.id,
+        });
+        // An adapter cut short throws (retried); one that warns its list
+        // may be incomplete is written, but nothing is taken as removed.
+        let whole = true;
+        const watched: AdapterContext = {
+          ...actx,
+          warn: (message) => {
+            if (message.includes(MAY_BE_INCOMPLETE)) whole = false;
+            actx.warn(message);
+          },
+        };
         const wanted = new Set(candidateLocations(config, account.id));
-        let locations = (await adapter.catalog.locations(actx)).filter(
+        let locations = (await adapter.catalog.locations(watched)).filter(
           (l) => locationInScope(scope, l.code) || wanted.has(l.code),
         );
         if (locations.length > MAX_LOCATIONS) {
@@ -311,6 +336,7 @@ export const step = internalAction({
         await ctx.runMutation(internal.catalog.writeLocations, {
           account: account.id,
           stamp,
+          complete: whole,
           locations: locations.map((l) =>
             defined({ ...locationRow(l), baseImages: images[l.code] }),
           ),
@@ -322,16 +348,29 @@ export const step = internalAction({
             `the catalog of ${account.id} names no server types: declare its catalog types, or name it in a region`,
           );
         } else {
-          types = (await adapter.catalog.types(actx, scope)).map((t) =>
+          types = (await adapter.catalog.types(watched, scope)).map((t) =>
             typeRow(t, caps),
           );
         }
+        const complete = whole;
         for (let rest = types; rest.length > 0; ) {
           const written: number = await ctx.runMutation(
             internal.catalog.writeTypes,
-            { ...job, stamp, scope, types: rest.slice(0, TYPE_BATCH) },
+            {
+              ...job,
+              stamp,
+              scope,
+              complete,
+              types: rest.slice(0, TYPE_BATCH),
+            },
           );
           rest = rest.slice(Math.max(1, written));
+        }
+        if (!complete) {
+          actx.warn(
+            `the catalog of ${account.id} may be incomplete: nothing is taken as removed until a whole listing`,
+          );
+          return;
         }
         await ctx.runMutation(internal.catalog.removeGone, {
           ...job,
@@ -447,22 +486,59 @@ const vLocationRow = v.object({
   ),
 });
 
-/** An account's locations: upserted, and those no longer listed dropped. */
+/**
+ * Starts an account's sync: its stamp, later than every one before it,
+ * recorded as the account's newest.
+ */
+export const begin = internalMutation({
+  args: { account: v.string() },
+  returns: v.number(),
+  handler: async (ctx, { account }) => {
+    const row = await ctx.db
+      .query("catalogSyncs")
+      .withIndex("by_account", (q) => q.eq("account", account))
+      .first();
+    const stamp = Math.max(Date.now(), (row?.latest ?? 0) + 1);
+    if (row) await ctx.db.patch(row._id, { latest: stamp });
+    else await ctx.db.insert("catalogSyncs", { account, latest: stamp });
+    return stamp;
+  },
+});
+
+/** Whether a newer sync of the account has started since `stamp`. */
+async function superseded(
+  ctx: MutationCtx,
+  account: string,
+  stamp: number,
+): Promise<boolean> {
+  const row = await ctx.db
+    .query("catalogSyncs")
+    .withIndex("by_account", (q) => q.eq("account", account))
+    .first();
+  return row !== null && row.latest > stamp;
+}
+
+/**
+ * An account's locations: upserted, and, after a whole listing, those no
+ * longer listed dropped. A superseded sync writes nothing.
+ */
 export const writeLocations = internalMutation({
   args: {
     account: v.string(),
     stamp: v.number(),
+    complete: v.boolean(),
     locations: v.array(vLocationRow),
   },
   returns: v.null(),
-  handler: async (ctx, { account, stamp, locations }) => {
+  handler: async (ctx, { account, stamp, complete, locations }) => {
+    if (await superseded(ctx, account, stamp)) return null;
     const existing = await ctx.db
       .query("catalogLocations")
       .withIndex("by_account_code", (q) => q.eq("account", account))
       .take(MAX_BATCH - MAX_LOCATIONS);
     const listed = new Set(locations.map((l) => l.code));
     for (const row of existing) {
-      if (!listed.has(row.code)) await ctx.db.delete(row._id);
+      if (complete && !listed.has(row.code)) await ctx.db.delete(row._id);
     }
     for (const l of locations) {
       const row = existing.find((r) => r.code === l.code);
@@ -477,19 +553,23 @@ export const writeLocations = internalMutation({
 /**
  * Writes types in order until the next would take the mutation past
  * `MAX_BATCH` writes (its row, and each event's), comparing each with its
- * previous row first; returns how many it wrote. A row's `syncedAt` never
- * goes back, so an older sync running late can't make a newer one take
- * its rows for gone.
+ * previous row first; returns how many it took. A single type with more
+ * events than a mutation holds emits what fits and queues the rest
+ * (`emitEvents`) in the same transaction. A superseded sync, or a row a
+ * newer sync wrote, is skipped: nothing written, nothing raised.
  */
 export const writeTypes = internalMutation({
   args: {
     ...vStepJob,
     stamp: v.number(),
     scope: vScope,
+    complete: v.boolean(),
     types: v.array(vCatalogType),
   },
   returns: v.number(),
-  handler: async (ctx, { account, configHash, stamp, scope, types }) => {
+  handler: async (ctx, args) => {
+    const { account, configHash, stamp, types } = args;
+    if (await superseded(ctx, account, stamp)) return types.length;
     const config = await configByHash(ctx, configHash);
     let used = 0;
     let written = 0;
@@ -500,23 +580,99 @@ export const writeTypes = internalMutation({
           q.eq("account", account).eq("type", t.type),
         )
         .first();
-      const events = old === null ? [] : changesOf(account, old, t, scope);
+      if (old !== null && old.syncedAt > stamp) {
+        written++;
+        continue;
+      }
+      const events = old === null ? [] : changesOf(account, old, t, args);
       const cost = 1 + events.length * EVENT_WRITES;
       if (written > 0 && used + cost > MAX_BATCH) break;
-      for (const event of events) await emit(ctx, config, event);
-      const doc = {
-        account,
-        ...t,
-        syncedAt: Math.max(stamp, old?.syncedAt ?? 0),
-      };
+      const now =
+        cost > MAX_BATCH ? events.slice(0, EVENTS_PER_MUTATION) : events;
+      for (const event of now) await emit(ctx, config, event);
+      if (now.length < events.length) {
+        await ctx.scheduler.runAfter(0, internal.catalog.emitEvents, {
+          configHash,
+          events: events.slice(now.length),
+        });
+      }
+      const doc = { account, ...rowOf(old, t, args), syncedAt: stamp };
       if (old) await ctx.db.replace(old._id, doc);
       else await ctx.db.insert("catalogTypes", doc);
-      used += cost;
+      used += Math.min(cost, MAX_BATCH);
       written++;
     }
     return written;
   },
 });
+
+/** Events a type raised beyond one mutation's share, emitted in turn. */
+export const emitEvents = internalMutation({
+  args: { configHash: v.string(), events: v.array(vFleetEvent) },
+  returns: v.null(),
+  handler: async (ctx, { configHash, events }) => {
+    const config = await configByHash(ctx, configHash);
+    const now = events.slice(0, EVENTS_PER_MUTATION);
+    for (const event of now) await emit(ctx, config, event);
+    if (now.length < events.length) {
+      await ctx.scheduler.runAfter(0, internal.catalog.emitEvents, {
+        configHash,
+        events: events.slice(now.length),
+      });
+    }
+    return null;
+  },
+});
+
+type Listing = { scope: Scope; complete: boolean };
+type LastPrices = NonNullable<Doc<"catalogTypes">["lastPrices"]>;
+
+/**
+ * A type's row from its listing: after a listing that may be incomplete,
+ * the locations in scope it no longer lists are kept (a whole listing
+ * decides they are gone); and a price the listing lacks is kept in
+ * `lastPrices`, from the previous row.
+ */
+function rowOf(
+  old: Doc<"catalogTypes"> | null,
+  now: CatalogType,
+  { scope, complete }: Listing,
+): CatalogType & { lastPrices?: LastPrices } {
+  const locations = [...now.locations];
+  if (!complete && old !== null) {
+    for (const before of old.locations) {
+      if (!locationInScope(scope, before.code)) continue;
+      if (locations.some((l) => l.code === before.code)) continue;
+      locations.push(before);
+    }
+  }
+  const lastPrices: LastPrices = {};
+  for (const at of locations) {
+    for (const field of ["hourly", "monthly"] as const) {
+      if (at[field] !== undefined) continue;
+      const known = old === null ? undefined : lastPrice(old, at.code, field);
+      if (known === undefined) continue;
+      lastPrices[at.code] = { ...lastPrices[at.code], [field]: known };
+    }
+  }
+  return defined({
+    ...now,
+    locations,
+    lastPrices: Object.keys(lastPrices).length > 0 ? lastPrices : undefined,
+  });
+}
+
+/** The last price a row knows for a location: listed, or kept across a gap. */
+function lastPrice(
+  row: Doc<"catalogTypes">,
+  code: string,
+  field: "hourly" | "monthly",
+): string | undefined {
+  return (
+    row.locations.find((l) => l.code === code)?.[field] ??
+    row.lastPrices?.[code]?.[field]
+  );
+}
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -544,7 +700,7 @@ function changesOf(
   account: string,
   old: Doc<"catalogTypes">,
   now: CatalogType,
-  scope: Scope,
+  { scope, complete }: Listing,
 ): FleetEvent[] {
   const out: FleetEvent[] = [];
   const base = {
@@ -558,18 +714,26 @@ function changesOf(
     const before = old.locations.find((l) => l.code === at.code);
     if (before === undefined) continue;
     for (const field of ["hourly", "monthly"] as const) {
-      const was = before[field];
+      // Across a listing that lacked it, the last price known.
+      const was = lastPrice(old, at.code, field);
       const is = at[field];
       if (was !== undefined && is !== undefined && was !== is) {
         out.push({ ...base, location: at.code, field, old: was, new: is });
       }
     }
     const here = newDeprecation(before.deprecation, at.deprecation);
-    if (here) {
+    // One announcement, once: a location deprecated on the same date the
+    // whole type newly is (a provider deriving the one from the other)
+    // raises only the type's event.
+    const sameAsType =
+      typeWide !== null &&
+      at.deprecation?.unavailableAfter === now.deprecation?.unavailableAfter;
+    if (here && !sameAsType) {
       out.push({ ...base, location: at.code, field: "deprecation", ...here });
     }
   }
-  for (const before of old.locations) {
+  // Only a whole listing says a type is gone from a location.
+  for (const before of complete ? old.locations : []) {
     if (!locationInScope(scope, before.code)) continue;
     if (now.locations.some((l) => l.code === before.code)) continue;
     out.push({ ...base, location: before.code, field: "removed" });
@@ -588,6 +752,7 @@ export const removeGone = internalMutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     const { account, configHash, stamp, scope } = args;
+    if (await superseded(ctx, account, stamp)) return null;
     const config = await configByHash(ctx, configHash);
     const gone = await ctx.db
       .query("catalogTypes")
@@ -699,6 +864,9 @@ export const writeQuotas = internalMutation({
   },
   returns: v.null(),
   handler: async (ctx, { account, location, quotas }) => {
+    // No limits at all is unknown (a provider refusing the read, say), not
+    // "none": the last ones synced stay, with their `syncedAt`.
+    if (quotas.length === 0) return null;
     const now = Date.now();
     const existing = await ctx.db
       .query("catalogQuotas")
@@ -814,7 +982,7 @@ export const read = query({
           : await ctx.db.query("catalogLocations").take(cap);
     const types = typeRows
       .slice(0, MAX_CATALOG_READ)
-      .map(({ _id, _creationTime, ...t }) =>
+      .map(({ _id, _creationTime, lastPrices: _, ...t }) =>
         location === undefined
           ? t
           : { ...t, locations: t.locations.filter((l) => l.code === location) },
@@ -878,6 +1046,7 @@ export const availability = query({
               used: r.used,
               headroom: r.used === undefined ? null : r.limit - r.used,
               location: r.location,
+              syncedAt: r.syncedAt,
             }),
           );
         }

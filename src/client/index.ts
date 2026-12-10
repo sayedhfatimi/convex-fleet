@@ -10,7 +10,7 @@ import {
 } from "convex/server";
 import type { Value } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component.js";
-import { adapterFor } from "../providers/registry.js";
+import { CAPABILITIES } from "../providers/capabilities.js";
 import { defined } from "../shared/defined.js";
 import {
   accountEndpointProblem,
@@ -680,9 +680,12 @@ export class Fleet {
     });
   }
 
-  /** What a provider's adapter declares it can do (a copy; no database). */
+  /**
+   * What a provider's built-in adapter declares it can do (a copy; no
+   * database, and none of the adapters' request code).
+   */
   capabilities(provider: ProviderName): Capabilities {
-    return structuredClone(adapterFor(provider).capabilities);
+    return structuredClone(CAPABILITIES[provider]);
   }
 
   /** A sweep run and what it found (its first findings); `null` for no such run. */

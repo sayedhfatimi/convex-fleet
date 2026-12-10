@@ -1509,7 +1509,7 @@ describe("catalog", () => {
     expect(hz.classify(e)).toBe("transient");
   });
 
-  test("types: the listing stops at its page cap with a warning", async () => {
+  test("types: a listing cut at its page cap throws a transient incomplete_listing error", async () => {
     const pages: Expected[] = [];
     for (let page = 1; page <= 20; page++) {
       const reply = fx("listServerTypes");
@@ -1525,9 +1525,12 @@ describe("catalog", () => {
         reply,
       });
     }
-    pages.push({ method: "GET", path: "/pricing", reply: fx("getPricing") });
     const { ctx, warn, left } = stub(pages);
-    await hz.catalog.types(ctx, {});
+    // A cut catalog would read as withdrawn types: it is an error, retried.
+    const e = (await thrown(hz.catalog.types(ctx, {}))) as ProviderCallError;
+    expect(e).toBeInstanceOf(ProviderCallError);
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+    expect(hz.classify(e)).toBe("transient");
     expect(left()).toBe(0);
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0]?.[0]).toMatch(/20-page cap/);
