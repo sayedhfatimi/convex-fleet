@@ -1373,8 +1373,8 @@ describe("reserved IPs", () => {
 
   // Re-verified live: during the release the address may already list no
   // instance while AssociateAddress still refuses it; that is busy too.
-  test("attach to an address listing no holder yet is busy", async () => {
-    const s = stub([
+  const refusedWith = (addresses: string) =>
+    stub([
       {
         action: "DescribeInstances",
         region: "eu-west-1",
@@ -1389,10 +1389,11 @@ describe("reserved IPs", () => {
         action: "DescribeAddresses",
         region: "eu-west-1",
         params: { "AllocationId.1": "eipalloc-08229861" },
-        reply: ok(describeAddressesEmpty),
+        reply: ok(addresses),
       },
     ]);
-    const e = await caught(
+  const attachRefused = (s: ReturnType<typeof refusedWith>) =>
+    caught(
       ips.attach?.(
         s.ctx(),
         "eipalloc-08229861",
@@ -1400,9 +1401,30 @@ describe("reserved IPs", () => {
         "eu-west-1",
       ) ?? Promise.resolve(),
     );
+
+  test("attach to an address listing no holder yet is busy", async () => {
+    const s = refusedWith(
+      describeAddresses.replace(
+        "<instanceId>i-0598c7d356eba48d7</instanceId>",
+        "",
+      ),
+    );
+    const e = await attachRefused(s);
     expect(
       isProviderCallError(e) && awsAdapter.classify(e as ProviderHttpError),
     ).toBe("busy");
+    expect((e as Error).message).not.toContain("terminating instance");
+    expect(s.left()).toBe(0);
+  });
+
+  // An address DescribeAddresses doesn't list at all is no release in
+  // progress: the refusal stands as EC2 sent it.
+  test("attach to an address not listed keeps its refusal", async () => {
+    const s = refusedWith(describeAddressesEmpty);
+    const e = await attachRefused(s);
+    expect(isProviderCallError(e) && (e as ProviderHttpError).code).toBe(
+      "Resource.AlreadyAssociated",
+    );
     expect(s.left()).toBe(0);
   });
 

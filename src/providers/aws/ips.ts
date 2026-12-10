@@ -88,9 +88,14 @@ const RELEASING = new Set(["shutting-down", "terminated"]);
 
 /**
  * Whether an `AssociateAddress` refusal is `Resource.AlreadyAssociated`
- * with the address listing no holder yet, or still held by another
- * instance that is shutting down, terminated or gone: the old association is released about 25 s after a
- * terminate (recorded live, Task 19), so the attach is worth retrying.
+ * with the address listing no instance yet, or still held by another
+ * instance that is shutting down, terminated or gone: the old association
+ * is released about 25 s after a terminate (recorded live, Task 19), so
+ * the attach is worth retrying. An address DescribeAddresses doesn't list
+ * is no release in progress, and its refusal stands. One listing a network
+ * interface but no instance is retried too: what the release window lists
+ * besides "no instance" was not recorded, so it can't be told apart from
+ * an interface holder, whose refusal comes back once the retries run out.
  */
 async function stillReleasing(
   ctx: AdapterContext,
@@ -103,8 +108,8 @@ async function stillReleasing(
     return false;
   }
   const item = await addressItem(ctx, region, id);
-  const holder =
-    item === undefined ? undefined : xmlChildText(item, "instanceId");
+  if (item === undefined) return false;
+  const holder = xmlChildText(item, "instanceId");
   // Listing no holder while AssociateAddress still refuses it: the old
   // association is being released (re-verified live, Task 19).
   if (!holder) return true;
@@ -202,7 +207,7 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
           status: 409,
           code: "AddressStillReleasing",
           message:
-            "the Elastic IP is still associated with a terminating instance; the attach is retried",
+            "the Elastic IP is still associated, but with no running instance; the attach is retried",
         });
       }
       throw e;
