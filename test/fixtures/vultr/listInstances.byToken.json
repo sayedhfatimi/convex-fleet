@@ -1,0 +1,74 @@
+{
+  "instances": [
+    {
+      "id": "cb676a46-66fd-4dfb-b839-443f2e6c0b60",
+      "os": "CentOS SELinux 8 x64",
+      "ram": 2048,
+      "disk": 55,
+      "main_ip": "192.0.2.123",
+      "vcpu_count": 1,
+      "region": "atl",
+      "plan": "vc2-6c-16gb",
+      "date_created": "2020-10-10T01:56:20+00:00",
+      "status": "active",
+      "allowed_bandwidth": 2000,
+      "netmask_v4": "255.255.252.0",
+      "gateway_v4": "192.0.2.1",
+      "power_status": "running",
+      "server_status": "ok",
+      "lock_reason": "",
+      "v6_network": "2001:0db8:1112:18fb::",
+      "v6_main_ip": "2001:0db8:1112:18fb:0200:00ff:fe00:0000",
+      "v6_network_size": 64,
+      "label": "Example Instance",
+      "internal_ip": "",
+      "vpc_only": false,
+      "vpcs": [
+        {
+          "id": "775e26b3-f67d-46b7-87ed-1a0457fb3a5e",
+          "version": 1,
+          "subnet": "10.1.96.3"
+        },
+        {
+          "id": "090a49c0-a1a2-4aab-a263-5d58f180c905",
+          "version": 2,
+          "subnet": "10.1.128.3"
+        }
+      ],
+      "kvm": "https://console.vultr.com/subs/vps/novnc/api.php?data=00example11223344",
+      "hostname": "my_hostname",
+      "os_id": 215,
+      "app_id": 0,
+      "is_os_eol": false,
+      "is_app_eol": false,
+      "image_id": "",
+      "snapshot_id": "",
+      "firewall_group_id": "",
+      "features": [
+        "ddos_protection",
+        "ipv6",
+        "auto_backups"
+      ],
+      "tags": [
+        "a tag",
+        "convex-fleet-fleet:dev",
+        "convex-fleet-token:abcdefgh234567qz"
+      ],
+      "user_scheme": "root",
+      "vke_cluster_id": "97940dc9-1f8f-4404-8556-9fe0a181d5ea",
+      "preemptible": true,
+      "preempted": true,
+      "preemptible_sec_terminate": 14400,
+      "preemptible_date_terminate": "2026-11-03T19:00:00+00:00",
+      "max_extra_ipv4": 2,
+      "pending_charges": 5.42
+    }
+  ],
+  "meta": {
+    "total": 1,
+    "links": {
+      "next": "",
+      "prev": ""
+    }
+  }
+}
