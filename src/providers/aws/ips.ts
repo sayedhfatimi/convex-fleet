@@ -21,6 +21,7 @@ import {
   labelled,
   namedCarrierTags,
   tokenFilter,
+  withToken,
 } from "./tags.js";
 
 /**
@@ -112,12 +113,15 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
 
   async findByToken(ctx, token, location) {
     const region = regionOf(location, "reserved IPs");
-    const [item] = await describeAddresses(
+    const items = await describeAddresses(
       ctx,
       region,
       filterParams([tokenFilter(token)]),
     );
-    return item === undefined ? null : parseAddress(item, region);
+    return withToken(
+      items.map((i) => parseAddress(i, region)),
+      token,
+    );
   },
 
   async delete(ctx, id, location) {
@@ -150,6 +154,9 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
     await ec2(ctx, region, "AssociateAddress", [
       ["AllocationId", id],
       ["InstanceId", serverId],
+      // An address attached elsewhere is an error the caller sees, never
+      // silently moved (EC2's default in a VPC).
+      ["AllowReassociation", "false"],
     ]);
   },
 

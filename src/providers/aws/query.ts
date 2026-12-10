@@ -1,4 +1,5 @@
 import { AwsClient } from "aws4fetch";
+import { ProviderCallError } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
 import { FleetError } from "../../shared/types.js";
 import { xmlChild, xmlChildText, xmlItems } from "../../shared/xml.js";
@@ -205,7 +206,17 @@ export async function awsJson(
     },
     body: JSON.stringify(body),
   });
-  return res.json();
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    // A 200 that isn't JSON (a proxy's page, a cut reply): what happened is
+    // unknown, so it is an ambiguous outcome, never a raw SyntaxError.
+    throw new ProviderCallError({
+      status: 0,
+      message: `${api.targetPrefix}.${operation} replied with a body that is not JSON`,
+    });
+  }
 }
 
 /** `ctx.endpoint` (tests) replaces the host; the path stays `/`. */

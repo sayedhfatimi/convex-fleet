@@ -93,3 +93,14 @@ export function createdLabels(
     ? read
     : { labels: sent, carrier: carrierFromLabels(sent) };
 }
+
+/**
+ * The first resource that really carries `token`: the provider's tag
+ * filter is trusted for narrowing, not for the answer.
+ */
+export function withToken<T extends { carrier: Carrier | null }>(
+  found: readonly T[],
+  token: string,
+): T | null {
+  return found.find((r) => r.carrier?.token === token) ?? null;
+}

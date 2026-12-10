@@ -14,7 +14,11 @@ import {
  * ReleaseAddress (`InvalidIPAddress.InUse`, `InvalidAddress.NotFound`), the
  * Service Quotas GetServiceQuota errors (`AccessDeniedException`,
  * `NoSuchResourceException`, `TooManyRequestsException`) and the Price
- * List GetProducts errors (`ThrottlingException`).
+ * List GetProducts errors (`ThrottlingException`), and the AWS common
+ * errors for awsJson services (`ExpiredTokenException`,
+ * `UnrecognizedClientException`, `InvalidSignatureException`); EC2's
+ * `RequestExpired` from its common client errors; `ExpiredToken` as the
+ * Query APIs spell an expired session token.
  *
  * `InvalidInstanceID.NotFound` is `notFound` here. Just after RunInstances
  * it means "not yet visible" (eventual consistency): the component must
@@ -37,6 +41,13 @@ const CODES: Readonly<Record<string, ErrorClass>> = {
   InvalidClientTokenId: "credentials",
   OptInRequired: "credentials",
   AccessDeniedException: "credentials",
+  // A request signed too long ago, or expired temporary credentials (EC2,
+  // and the awsJson services' common errors).
+  RequestExpired: "credentials",
+  ExpiredToken: "credentials",
+  ExpiredTokenException: "credentials",
+  UnrecognizedClientException: "credentials",
+  InvalidSignatureException: "credentials",
 
   IncorrectInstanceState: "busy",
   DependencyViolation: "busy",

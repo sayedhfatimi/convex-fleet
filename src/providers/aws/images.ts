@@ -24,6 +24,7 @@ import {
   namedCarrierTags,
   timeOf,
   tokenFilter,
+  withToken,
 } from "./tags.js";
 
 /** DescribeImages page size. */
@@ -34,6 +35,11 @@ const PAGE_SIZE = 100;
  * unique per account and region, so two rows never collide); the image and
  * its snapshots carry the carrier tags from the create.
  */
+
+/** A deregistered image lingers briefly in replies: it is gone. */
+function live(item: string): boolean {
+  return xmlChildText(item, "imageState") !== "deregistered";
+}
 
 function stateOf(text: string | undefined): ImageState {
   return text === "available"
@@ -161,13 +167,7 @@ export const images: NonNullable<FleetAdapter["images"]> = {
       const item = xmlItems(doc, "imagesSet").find(
         (i) => xmlChildText(i, "imageId") === id,
       );
-      // A deregistered image lingers briefly in replies: it is gone.
-      if (
-        item === undefined ||
-        xmlChildText(item, "imageState") === "deregistered"
-      ) {
-        return null;
-      }
+      if (item === undefined || !live(item)) return null;
       return parseImage(item, region);
     } catch (e) {
       if (isNotFound(e)) return null;
@@ -182,7 +182,7 @@ export const images: NonNullable<FleetAdapter["images"]> = {
       ...(f.cursor ? ([["NextToken", f.cursor]] as Params) : []),
     ]);
     return {
-      items: page.items.map((i) => parseImage(i, region)),
+      items: page.items.filter(live).map((i) => parseImage(i, region)),
       ...(page.cursor ? { cursor: page.cursor } : {}),
     };
   },
@@ -194,7 +194,10 @@ export const images: NonNullable<FleetAdapter["images"]> = {
       region,
       filterParams([tokenFilter(token)]),
     );
-    return items[0] === undefined ? null : parseImage(items[0], region);
+    return withToken(
+      items.filter(live).map((i) => parseImage(i, region)),
+      token,
+    );
   },
 
   /** DeregisterImage with its snapshots, which would otherwise keep billing. */

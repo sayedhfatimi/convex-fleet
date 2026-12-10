@@ -1,3 +1,4 @@
+import { isProviderCallError } from "../../shared/classify.js";
 import type { AdapterContext, CatalogQuota } from "../types.js";
 import { isNotFound } from "./errors.js";
 import { awsJson, type JsonApi } from "./query.js";
@@ -28,10 +29,41 @@ const api = (region: string): JsonApi => ({
   targetPrefix: "ServiceQuotasV20190624",
 });
 
+/** Whether Service Quotas refused for want of the optional IAM permission. */
+function accessDenied(e: unknown): boolean {
+  return isProviderCallError(e) && e.code === "AccessDeniedException";
+}
+
 /**
- * The applied quotas in `region`. A quota Service Quotas has no applied
- * value for (`NoSuchResourceException`) is left out, with a warning; any
- * other error is thrown. Usage is not reported (it lives in CloudWatch).
+ * One quota's value: the applied one (`GetServiceQuota`), or, where there
+ * is none (`NoSuchResourceException`, typical for an untouched default),
+ * AWS's default (`GetAWSDefaultServiceQuota`). Neither is `undefined`.
+ */
+async function quotaReply(
+  ctx: AdapterContext,
+  region: string,
+  code: string,
+): Promise<unknown> {
+  const body = { ServiceCode: "ec2", QuotaCode: code };
+  try {
+    return await awsJson(ctx, api(region), "GetServiceQuota", body);
+  } catch (e) {
+    if (!isNotFound(e)) throw e;
+  }
+  try {
+    return await awsJson(ctx, api(region), "GetAWSDefaultServiceQuota", body);
+  } catch (e) {
+    if (!isNotFound(e)) throw e;
+    return undefined;
+  }
+}
+
+/**
+ * The quotas in `region`. A quota with neither an applied nor a default
+ * value is left out, with a warning. `AccessDeniedException` (the account's
+ * keys lack the optional `servicequotas:Get*` permission) returns no quotas,
+ * with a warning, rather than failing as bad credentials; any other error
+ * is thrown. Usage is not reported (it lives in CloudWatch).
  */
 export async function quotas(
   ctx: AdapterContext,
@@ -41,14 +73,17 @@ export async function quotas(
   for (const q of QUOTAS) {
     let reply: unknown;
     try {
-      reply = await awsJson(ctx, api(region), "GetServiceQuota", {
-        ServiceCode: "ec2",
-        QuotaCode: q.code,
-      });
+      reply = await quotaReply(ctx, region, q.code);
     } catch (e) {
-      if (!isNotFound(e)) throw e;
+      if (!accessDenied(e)) throw e;
       ctx.warn(
-        `Service Quotas has no applied value for ec2 ${q.code} in ${region}; left out`,
+        `Service Quotas access was denied in ${region} (servicequotas:GetServiceQuota); no quotas reported`,
+      );
+      return [];
+    }
+    if (reply === undefined) {
+      ctx.warn(
+        `Service Quotas has no value for ec2 ${q.code} in ${region}; left out`,
       );
       continue;
     }

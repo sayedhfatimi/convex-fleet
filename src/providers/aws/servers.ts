@@ -26,6 +26,7 @@ import {
   namedCarrierTags,
   timeOf,
   tokenFilter,
+  withToken,
 } from "./tags.js";
 
 /** DescribeInstances page size (5 to 1000). */
@@ -239,11 +240,12 @@ export const servers: FleetAdapter["servers"] = {
         { name: "instance-state-name", values: LIVE_STATES },
       ]),
     );
-    for (const item of instanceItems(doc)) {
-      const server = parseInstance(item, region);
-      if (server !== null) return server;
-    }
-    return null;
+    return withToken(
+      instanceItems(doc)
+        .map((i) => parseInstance(i, region))
+        .filter((s): s is ProviderServer => s !== null),
+      token,
+    );
   },
 
   async delete(ctx, id, location) {

@@ -11,7 +11,7 @@ import type {
   FleetAdapter,
   ProviderFirewall,
 } from "../types.js";
-import { isNotFound } from "./errors.js";
+import { classify, isNotFound } from "./errors.js";
 import {
   ec2,
   filterParams,
@@ -21,7 +21,13 @@ import {
   tagSpecParams,
 } from "./query.js";
 import { createCarrierTags, describeInstance } from "./servers.js";
-import { createdId, labelled, namedCarrierTags, tokenFilter } from "./tags.js";
+import {
+  createdId,
+  labelled,
+  namedCarrierTags,
+  tokenFilter,
+  withToken,
+} from "./tags.js";
 
 /** DescribeSecurityGroups page size (5 to 1000). */
 const PAGE_SIZE = 100;
@@ -43,18 +49,81 @@ type Atom = {
 const keyOf = (a: Atom) =>
   `${a.protocol}|${a.from ?? ""}|${a.to ?? ""}|${a.cidr}`;
 
+function badSource(source: string): FleetError {
+  return new FleetError(
+    "VALIDATION",
+    `a firewall source is a CIDR ("203.0.113.0/24", "2001:db8::/32"), not "${source}"`,
+  );
+}
+
+/** An IPv6 address (no embedded IPv4) as 128 bits, or `undefined`. */
+function parseIpv6(addr: string): bigint | undefined {
+  if (!/^[0-9a-f:]+$/.test(addr)) return undefined;
+  const halves = addr.split("::");
+  if (halves.length > 2) return undefined;
+  const groupsOf = (part: string | undefined) =>
+    part === undefined || part === "" ? [] : part.split(":");
+  const head = groupsOf(halves[0]);
+  const tail = groupsOf(halves[1]);
+  const all = [...head, ...tail];
+  if (all.some((g) => !/^[0-9a-f]{1,4}$/.test(g))) return undefined;
+  if (halves.length === 1 ? all.length !== 8 : all.length > 7) {
+    return undefined;
+  }
+  const groups = [...head, ...Array<string>(8 - all.length).fill("0"), ...tail];
+  return groups.reduce((acc, g) => (acc << 16n) | BigInt(`0x${g}`), 0n);
+}
+
 /**
- * An IPv4 CIDR with its host bits zeroed, the way EC2 canonicalises one
- * (`203.0.113.7/24` is stored as `203.0.113.0/24`), so a declared rule
- * matches the stored one. IPv6 is only lower-cased (not canonicalised).
+ * 128 bits as RFC 5952 text: lower case, no leading zeros, and the longest
+ * run of two or more zero groups (the leftmost on a tie) as `::`.
  */
-function canonicalCidr(cidr: string): string {
-  if (cidr.includes(":")) return cidr.toLowerCase();
-  const m = /^(\d+)\.(\d+)\.(\d+)\.(\d+)\/(\d+)$/.exec(cidr);
-  if (!m) return cidr;
-  const bits = Number(m[5]);
-  const ip =
-    m.slice(1, 5).reduce((acc, part) => (acc << 8) | Number(part), 0) >>> 0;
+function formatIpv6(value: bigint): string {
+  const groups = Array.from({ length: 8 }, (_, i) =>
+    Number((value >> BigInt(16 * (7 - i))) & 0xffffn),
+  );
+  let best = { start: -1, length: 0 };
+  for (let i = 0; i < 8; ) {
+    if (groups[i] !== 0) {
+      i++;
+      continue;
+    }
+    let j = i;
+    while (j < 8 && groups[j] === 0) j++;
+    if (j - i > best.length) best = { start: i, length: j - i };
+    i = j;
+  }
+  const hex = groups.map((g) => g.toString(16));
+  if (best.length < 2) return hex.join(":");
+  const left = hex.slice(0, best.start).join(":");
+  const right = hex.slice(best.start + best.length).join(":");
+  return `${left}::${right}`;
+}
+
+/**
+ * A source checked and canonicalised the way EC2 stores it, host bits
+ * zeroed (`203.0.113.7/24` is stored as `203.0.113.0/24`; IPv6 also in
+ * RFC 5952 text), so a declared rule matches the stored one. A bare IP or
+ * anything malformed is `VALIDATION`, before any request.
+ */
+function canonicalCidr(source: string): string {
+  const m = /^([^/]+)\/(\d{1,3})$/.exec(source.trim());
+  if (!m) throw badSource(source);
+  const addr = (m[1] as string).toLowerCase();
+  const bits = Number(m[2]);
+  if (addr.includes(":")) {
+    const value = parseIpv6(addr);
+    if (value === undefined || bits > 128) throw badSource(source);
+    const all = (1n << 128n) - 1n;
+    const mask = all ^ ((1n << BigInt(128 - bits)) - 1n);
+    return `${formatIpv6(value & mask)}/${bits}`;
+  }
+  const v4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(addr);
+  const octets = v4?.slice(1, 5).map(Number);
+  if (octets === undefined || octets.some((o) => o > 255) || bits > 32) {
+    throw badSource(source);
+  }
+  const ip = octets.reduce((acc, part) => (acc << 8) | part, 0) >>> 0;
   const mask = bits === 0 ? 0 : (0xffffffff << (32 - bits)) >>> 0;
   const net = (ip & mask) >>> 0;
   return `${[24, 16, 8, 0].map((s) => (net >>> s) & 255).join(".")}/${bits}`;
@@ -84,7 +153,14 @@ function portRange(ports: string | undefined): [number, number] {
     );
   }
   const from = Number(m[1]);
-  return [from, m[2] === undefined ? from : Number(m[2])];
+  const to = m[2] === undefined ? from : Number(m[2]);
+  if (from > 65535 || to > 65535 || from > to) {
+    throw new FleetError(
+      "VALIDATION",
+      `a port range is within 0-65535 and runs low to high, not "${ports}"`,
+    );
+  }
+  return [from, to];
 }
 
 /**
@@ -202,19 +278,23 @@ async function applyRules(
   id: string,
   rules: FirewallRules,
 ): Promise<void> {
+  // Every source and port is checked before any request.
+  const sides: [string, string, Atom[]][] = [
+    ["ipPermissions", "Ingress", rules.inbound.flatMap(atomsOf)],
+  ];
+  if (rules.outbound !== undefined) {
+    sides.push([
+      "ipPermissionsEgress",
+      "Egress",
+      rules.outbound.flatMap(atomsOf),
+    ]);
+  }
   const item = await groupItem(ctx, region, id);
   if (item === undefined) {
     throw new FleetError("NOT_FOUND", "the security group does not exist");
   }
-  const sides: [string, string, FirewallRule[]][] = [
-    ["ipPermissions", "Ingress", rules.inbound],
-  ];
-  if (rules.outbound !== undefined) {
-    sides.push(["ipPermissionsEgress", "Egress", rules.outbound]);
-  }
-  for (const [set, side, declared] of sides) {
+  for (const [set, side, want] of sides) {
     const have = storedAtoms(item, set);
-    const want = declared.flatMap(atomsOf);
     const add = missing(want, have);
     const stale = missing(have, want);
     if (add.length > 0) {
@@ -266,6 +346,14 @@ async function setInstanceGroups(
   ]);
 }
 
+/** A failure that may only mean "not visible yet" or "try again". */
+function eventuallyConsistent(e: unknown): boolean {
+  if (e instanceof FleetError) return e.data.code === "NOT_FOUND";
+  if (!isProviderCallError(e)) return false;
+  const cls = classify(e);
+  return cls === "notFound" || cls === "transient" || cls === "rateLimited";
+}
+
 export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   /**
    * CreateSecurityGroup in the region's default VPC (no `VpcId`), tagged at
@@ -283,8 +371,15 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
       inbound: i.inbound,
       ...(i.outbound ? { outbound: i.outbound } : {}),
     };
-    // Refuses a bad port before any request.
+    // Refused before any request: a bad source or port, and a group name
+    // EC2 refuses (it may not start with "sg-").
     [...rules.inbound, ...(rules.outbound ?? [])].forEach(atomsOf);
+    if (i.name.toLowerCase().startsWith("sg-")) {
+      throw new FleetError(
+        "VALIDATION",
+        'an AWS security group name may not start with "sg-"',
+      );
+    }
     const doc = await ec2(ctx, region, "CreateSecurityGroup", [
       ["GroupName", groupName],
       ["GroupDescription", `convex-fleet ${i.name}`],
@@ -294,10 +389,13 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
     try {
       await applyRules(ctx, region, providerId, rules);
     } catch (e) {
-      // The group exists (a new group's id can take a moment to be visible
-      // to the rule calls): report an ambiguous outcome, so the row
-      // reconciles by token rather than failing, and `update` applies the
-      // rules.
+      // The group exists. Where the rule calls failed only because a new
+      // group's id is not yet visible, or on a throttle or no reply, report
+      // an ambiguous outcome, so the row reconciles by token and `update`
+      // applies the rules. Anything else (a rule EC2 refuses, a limit)
+      // stands as it is: the row fails visibly and the sweep removes the
+      // tagged group.
+      if (!eventuallyConsistent(e)) throw e;
       const why = isProviderCallError(e) ? e.message : String(e);
       throw new ProviderCallError({
         status: 0,
@@ -361,7 +459,10 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
       region,
       filterParams([tokenFilter(token)]),
     );
-    return items[0] === undefined ? null : parseGroup(items[0], region);
+    return withToken(
+      items.map((i) => parseGroup(i, region)),
+      token,
+    );
   },
 
   async delete(ctx, id, location) {

@@ -17,6 +17,7 @@ import {
   namedCarrierTags,
   timeOf,
   tokenFilter,
+  withToken,
 } from "./tags.js";
 
 /**
@@ -101,12 +102,15 @@ export const sshKeys: NonNullable<FleetAdapter["sshKeys"]> = {
 
   async findByToken(ctx, token, location) {
     const region = regionOf(location, "SSH keys");
-    const [item] = await describeKeys(
+    const items = await describeKeys(
       ctx,
       region,
       filterParams([tokenFilter(token)]),
     );
-    return item === undefined ? null : parseKey(item, region);
+    return withToken(
+      items.map((i) => parseKey(i, region)),
+      token,
+    );
   },
 
   async delete(ctx, id, location) {

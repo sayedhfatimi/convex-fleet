@@ -1,0 +1,13 @@
+{
+   "Quota": {
+      "Adjustable": true,
+      "GlobalQuota": false,
+      "QuotaArn": "arn:aws:servicequotas:eu-west-1::ec2/L-1216C47A",
+      "QuotaCode": "L-1216C47A",
+      "QuotaName": "Running On-Demand Standard (A, C, D, H, I, M, R, T, Z) instances",
+      "ServiceCode": "ec2",
+      "ServiceName": "Amazon Elastic Compute Cloud (Amazon EC2)",
+      "Unit": "None",
+      "Value": 5.0
+   }
+}

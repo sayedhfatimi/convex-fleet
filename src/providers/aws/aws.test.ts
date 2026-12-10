@@ -37,12 +37,17 @@
  *   InstanceTypeInfo / InstanceTypeOffering data types; prove in Task 19):
  *   describeInstanceTypes*.xml, describeInstanceTypeOfferings*.xml,
  *   describeImages.canonical.xml (Example 1's shape, Canonical's names).
+ * - describeImages.deregistered.xml: describeImages.xml with `imageState`
+ *   `deregistered` (a documented ImageState value).
+ * - getAWSDefaultServiceQuota.json: the GetAWSDefaultServiceQuota response
+ *   syntax (the same `Quota` object as GetServiceQuota).
  * - JSON: getServiceQuota*.json (the GetServiceQuota response syntax, Service
  *   Quotas API Reference; the NoSuchResourceException body shape is the
  *   awsJson1_1 `__type` convention, UNVERIFIED), getProducts.json (the
  *   GetProducts example, AWS Price List API Reference, with an EC2 instance
  *   product in place of its EBS one; the attribute filter set is UNVERIFIED).
  */
+import { AwsV4Signer } from "aws4fetch";
 import {
   afterAll,
   afterEach,
@@ -66,6 +71,7 @@ import deregisterImage from "../../../test/fixtures/aws/deregisterImage.xml?raw"
 import describeAddressesEmpty from "../../../test/fixtures/aws/describeAddresses.empty.xml?raw";
 import describeAddresses from "../../../test/fixtures/aws/describeAddresses.xml?raw";
 import describeImagesCanonical from "../../../test/fixtures/aws/describeImages.canonical.xml?raw";
+import describeImagesDeregistered from "../../../test/fixtures/aws/describeImages.deregistered.xml?raw";
 import describeImagesEmpty from "../../../test/fixtures/aws/describeImages.empty.xml?raw";
 import describeImages from "../../../test/fixtures/aws/describeImages.xml?raw";
 import describeInstancesEmpty from "../../../test/fixtures/aws/describeInstances.empty.xml?raw";
@@ -81,6 +87,7 @@ import describeRegions from "../../../test/fixtures/aws/describeRegions.xml?raw"
 import describeSecurityGroupsNew from "../../../test/fixtures/aws/describeSecurityGroups.new.xml?raw";
 import describeSecurityGroups from "../../../test/fixtures/aws/describeSecurityGroups.xml?raw";
 import disassociateAddress from "../../../test/fixtures/aws/disassociateAddress.xml?raw";
+import getAwsDefaultServiceQuota from "../../../test/fixtures/aws/getAWSDefaultServiceQuota.json?raw";
 import getProducts from "../../../test/fixtures/aws/getProducts.json?raw";
 import getServiceQuotaEips from "../../../test/fixtures/aws/getServiceQuota.elasticIps.json?raw";
 import getServiceQuota from "../../../test/fixtures/aws/getServiceQuota.json?raw";
@@ -138,6 +145,7 @@ type Expected = {
 type Seen = {
   url: string;
   headers: Headers;
+  body: string;
   params: Record<string, string>;
   json?: unknown;
 };
@@ -173,7 +181,12 @@ function stub(expected: Expected[]) {
       throw new Error(`x-amz-date ${req.headers.get("x-amz-date")}`);
     }
     const text = await req.text();
-    const s: Seen = { url: req.url, headers: req.headers, params: {} };
+    const s: Seen = {
+      url: req.url,
+      headers: req.headers,
+      body: text,
+      params: {},
+    };
     if (next.target !== undefined) {
       if (req.headers.get("x-amz-target") !== next.target) {
         throw new Error(`target ${req.headers.get("x-amz-target")}`);
@@ -326,6 +339,11 @@ describe("classify", () => {
     ["InvalidClientTokenId", 403, "credentials"],
     ["OptInRequired", 401, "credentials"],
     ["AccessDeniedException", 400, "credentials"],
+    ["RequestExpired", 400, "credentials"],
+    ["ExpiredToken", 400, "credentials"],
+    ["ExpiredTokenException", 400, "credentials"],
+    ["UnrecognizedClientException", 400, "credentials"],
+    ["InvalidSignatureException", 400, "credentials"],
     ["IncorrectInstanceState", 400, "busy"],
     ["DependencyViolation", 400, "busy"],
     ["InvalidIPAddress.InUse", 400, "busy"],
@@ -404,6 +422,40 @@ describe("classify", () => {
         reply: { status: 400, body: getServiceQuotaMissing },
       },
       {
+        // No applied value: the AWS default is read instead.
+        target: "ServiceQuotasV20190624.GetAWSDefaultServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        json: { ServiceCode: "ec2", QuotaCode: "L-1216C47A" },
+        reply: ok(getAwsDefaultServiceQuota),
+      },
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        reply: ok(getServiceQuotaEips),
+      },
+    ]);
+    const quotas = await awsAdapter.catalog.quotas?.(s.ctx(), "eu-west-1");
+    expect(quotas).toEqual([
+      { name: "onDemandStandardVcpus", limit: 5 },
+      { name: "elasticIps", limit: 5 },
+    ]);
+  });
+
+  test("a quota with neither an applied nor a default value is left out, with a warning", async () => {
+    const missing = {
+      region: "eu-west-1",
+      service: "servicequotas",
+      reply: { status: 400, body: getServiceQuotaMissing },
+    };
+    const s = stub([
+      { target: "ServiceQuotasV20190624.GetServiceQuota", ...missing },
+      {
+        target: "ServiceQuotasV20190624.GetAWSDefaultServiceQuota",
+        ...missing,
+      },
+      {
         target: "ServiceQuotasV20190624.GetServiceQuota",
         region: "eu-west-1",
         service: "servicequotas",
@@ -411,13 +463,47 @@ describe("classify", () => {
       },
     ]);
     const warn = vi.fn();
-    const quotas = await awsAdapter.catalog.quotas?.(
-      s.ctx({ warn }),
-      "eu-west-1",
-    );
-    // The missing quota is left out, with a warning naming its code.
-    expect(quotas).toEqual([{ name: "elasticIps", limit: 5 }]);
+    expect(
+      await awsAdapter.catalog.quotas?.(s.ctx({ warn }), "eu-west-1"),
+    ).toEqual([{ name: "elasticIps", limit: 5 }]);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("L-1216C47A"));
+  });
+
+  test("Service Quotas access denied: no quotas, a warning, not a credentials failure", async () => {
+    const s = stub([
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        reply: {
+          status: 400,
+          body: '{"__type":"AccessDeniedException","Message":"not authorized to perform servicequotas:GetServiceQuota"}',
+        },
+      },
+    ]);
+    const warn = vi.fn();
+    expect(
+      await awsAdapter.catalog.quotas?.(s.ctx({ warn }), "eu-west-1"),
+    ).toEqual([]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("denied"));
+    expect(s.left()).toBe(0);
+  });
+
+  test("a non-JSON 200 from a JSON API is an ambiguous reply (status 0)", async () => {
+    const s = stub([
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        reply: ok("<html>gateway</html>"),
+      },
+    ]);
+    const e = (await caught(
+      awsAdapter.catalog.quotas?.(s.ctx(), "eu-west-1") as Promise<unknown>,
+    )) as ProviderHttpError;
+    expect(isProviderCallError(e)).toBe(true);
+    expect(e.status).toBe(0);
+    expect(awsAdapter.classify(e)).toBe("transient");
   });
 });
 
@@ -486,6 +572,77 @@ describe("signing", () => {
     );
     expect(e.message).not.toContain("SESSIONTOKENVALUE");
     expect(awsAdapter.classify(e)).toBe("credentials");
+  });
+
+  test("the signature matches an independent signer over the exact body (form and JSON, with a session token)", async () => {
+    const creds = { ...KEYS, sessionToken: "SESSIONTOKENVALUE" };
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstancesEmpty),
+      },
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        reply: ok(getServiceQuota),
+      },
+      {
+        target: "ServiceQuotasV20190624.GetServiceQuota",
+        region: "eu-west-1",
+        service: "servicequotas",
+        reply: ok(getServiceQuotaEips),
+      },
+    ]);
+    const ctx = s.ctx({ credentials: creds });
+    await servers.list(ctx, { location: "eu-west-1" });
+    await awsAdapter.catalog.quotas?.(ctx, "eu-west-1");
+
+    const formBody =
+      "Action=DescribeInstances&Version=2016-11-15" +
+      "&Filter.1.Name=instance-state-name&Filter.1.Value.1=pending" +
+      "&Filter.1.Value.2=running&Filter.1.Value.3=shutting-down" +
+      "&Filter.1.Value.4=stopping&Filter.1.Value.5=stopped&MaxResults=100";
+    const jsonBody = '{"ServiceCode":"ec2","QuotaCode":"L-1216C47A"}';
+    const expected: {
+      body: string;
+      service: string;
+      headers: Record<string, string>;
+    }[] = [
+      {
+        body: formBody,
+        service: "ec2",
+        headers: {
+          "content-type": "application/x-www-form-urlencoded; charset=utf-8",
+        },
+      },
+      {
+        body: jsonBody,
+        service: "servicequotas",
+        headers: {
+          "content-type": "application/x-amz-json-1.1",
+          "x-amz-target": "ServiceQuotasV20190624.GetServiceQuota",
+        },
+      },
+    ];
+    for (const [n, e] of expected.entries()) {
+      const seen = s.seen[n];
+      expect(seen?.body).toBe(e.body);
+      const independent = await new AwsV4Signer({
+        method: "POST",
+        url: `${ENDPOINT}/`,
+        headers: e.headers,
+        body: e.body,
+        ...creds,
+        service: e.service,
+        region: "eu-west-1",
+        datetime: "20261210T120000Z",
+      }).sign();
+      const auth = seen?.headers.get("authorization") ?? "";
+      expect(auth).toBe(independent.headers.get("authorization"));
+      expect(auth).toMatch(/SignedHeaders=[^,]*x-amz-security-token/);
+    }
   });
 
   test("a token credential is refused before any request", async () => {
@@ -680,6 +837,41 @@ describe("servers", () => {
         "convex-fleet/token": OURS.token,
       },
     });
+  });
+
+  test("findByToken checks the token itself, not only the provider's filter", async () => {
+    const other = "zzzzzzzz234567qz";
+    const s = stub([
+      ...(
+        [
+          "DescribeInstances",
+          "DescribeAddresses",
+          "DescribeSecurityGroups",
+          "DescribeKeyPairs",
+          "DescribeImages",
+        ] as const
+      ).map((action) => ({
+        action,
+        region: "eu-west-1",
+        params: { "Filter.1.Value.1": other },
+        reply: ok(
+          {
+            DescribeInstances: describeInstances,
+            DescribeAddresses: describeAddresses,
+            DescribeSecurityGroups: describeSecurityGroups,
+            DescribeKeyPairs: describeKeyPairs,
+            DescribeImages: describeImages,
+          }[action],
+        ),
+      })),
+    ]);
+    // Each fixture carries OURS.token: a reply that ignored the filter.
+    expect(await servers.findByToken(s.ctx(), other, "eu-west-1")).toBeNull();
+    expect(await ips.findByToken(s.ctx(), other, "eu-west-1")).toBeNull();
+    expect(await firewalls.findByToken(s.ctx(), other, "eu-west-1")).toBeNull();
+    expect(await keys.findByToken(s.ctx(), other, "eu-west-1")).toBeNull();
+    expect(await images.findByToken(s.ctx(), other, "eu-west-1")).toBeNull();
+    expect(s.left()).toBe(0);
   });
 
   test("findByToken: none is null", async () => {
@@ -994,6 +1186,7 @@ describe("reserved IPs", () => {
         params: {
           AllocationId: "eipalloc-5723d13e",
           InstanceId: "i-1234567890abcdef0",
+          AllowReassociation: "false",
         },
         reply: ok(associateAddress),
       },
@@ -1174,6 +1367,154 @@ describe("firewalls", () => {
       ),
     ).toBe("VALIDATION");
     expect(s.seen).toHaveLength(0);
+  });
+
+  test.each([
+    ["a bare IP", { protocol: "tcp", ports: "22", sources: ["203.0.113.7"] }],
+    ["an octet over 255", { protocol: "tcp", sources: ["203.0.113.256/32"] }],
+    ["a prefix over 32", { protocol: "tcp", sources: ["10.0.0.0/33"] }],
+    ["a malformed IPv6", { protocol: "tcp", sources: ["2001:db8:::1/64"] }],
+    ["a prefix over 128", { protocol: "udp", sources: ["2001:db8::/129"] }],
+    [
+      "a port over 65535",
+      { protocol: "tcp", ports: "70000", sources: ["0.0.0.0/0"] },
+    ],
+    [
+      "a reversed range",
+      { protocol: "tcp", ports: "90-80", sources: ["0.0.0.0/0"] },
+    ],
+  ] as const)("%s is refused before any request", async (_, rule) => {
+    const s = stub([]);
+    expect(
+      await fleetCode(
+        firewalls.create(s.ctx(), {
+          name: "web",
+          location: "eu-west-1",
+          inbound: [{ ...rule, sources: [...rule.sources] }],
+          ...OURS,
+        }),
+      ),
+    ).toBe("VALIDATION");
+    expect(
+      await fleetCode(
+        firewalls.update(
+          s.ctx(),
+          "sg-1a2b3c4d",
+          { inbound: [], outbound: [{ ...rule, sources: [...rule.sources] }] },
+          "eu-west-1",
+        ),
+      ),
+    ).toBe("VALIDATION");
+    expect(s.seen).toHaveLength(0);
+  });
+
+  test("an IPv6 CIDR is canonicalised (host bits zeroed, RFC 5952 text)", async () => {
+    const s = stub([
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        reply: ok(describeSecurityGroups),
+      },
+      {
+        action: "AuthorizeSecurityGroupIngress",
+        region: "eu-west-1",
+        params: {
+          "IpPermissions.1.Ipv6Ranges.1.CidrIpv6": "2001:db8:0:1::/64",
+        },
+        reply: ok(authorizeIngress),
+      },
+    ]);
+    await firewalls.update(
+      s.ctx(),
+      "sg-1a2b3c4d",
+      {
+        inbound: [
+          { protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] },
+          {
+            protocol: "tcp",
+            ports: "22",
+            sources: ["2001:0DB8:0000:0001:00ab:0:0:1/64"],
+          },
+        ],
+      },
+      "eu-west-1",
+    );
+    expect(s.left()).toBe(0);
+  });
+
+  test("a name EC2 would refuse (starting sg-) is refused before any request", async () => {
+    const s = stub([]);
+    expect(
+      await fleetCode(
+        firewalls.create(s.ctx(), {
+          name: "sg-web",
+          location: "eu-west-1",
+          inbound: [],
+          ...OURS,
+        }),
+      ),
+    ).toBe("VALIDATION");
+    expect(s.seen).toHaveLength(0);
+  });
+
+  test("a rule error that is not eventual consistency is not masked after create", async () => {
+    const s = stub([
+      {
+        action: "CreateSecurityGroup",
+        region: "eu-west-1",
+        reply: ok(createSecurityGroup),
+      },
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        reply: ok(describeSecurityGroupsNew),
+      },
+      {
+        action: "AuthorizeSecurityGroupIngress",
+        region: "eu-west-1",
+        reply: {
+          status: 400,
+          body: "<Response><Errors><Error><Code>RulesPerSecurityGroupLimitExceeded</Code><Message>The maximum number of rules per security group has been reached.</Message></Error></Errors></Response>",
+        },
+      },
+    ]);
+    const e = (await caught(
+      firewalls.create(s.ctx(), {
+        name: "web",
+        location: "eu-west-1",
+        inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+        ...OURS,
+      }),
+    )) as ProviderHttpError;
+    expect(isProviderCallError(e)).toBe(true);
+    expect(e.status).toBe(400);
+    expect(e.code).toBe("RulesPerSecurityGroupLimitExceeded");
+    expect(awsAdapter.classify(e)).toBe("validation");
+  });
+
+  test("a throttled rule call after create is masked as ambiguous", async () => {
+    const s = stub([
+      {
+        action: "CreateSecurityGroup",
+        region: "eu-west-1",
+        reply: ok(createSecurityGroup),
+      },
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        reply: { status: 503, body: describeInstancesThrottled },
+      },
+    ]);
+    const e = (await caught(
+      firewalls.create(s.ctx(), {
+        name: "web",
+        location: "eu-west-1",
+        inbound: [],
+        ...OURS,
+      }),
+    )) as ProviderHttpError;
+    expect(e.status).toBe(0);
+    expect(awsAdapter.classify(e)).toBe("transient");
   });
 
   test("rules that fail after the group was made are an ambiguous outcome", async () => {
@@ -1681,6 +2022,19 @@ describe("images", () => {
     ]);
     await images.delete(s.ctx(), "ami-4fa54026", "eu-west-1");
     expect(s.left()).toBe(0);
+  });
+
+  test("list leaves out deregistered images, as get does", async () => {
+    const s = stub([
+      {
+        action: "DescribeImages",
+        region: "eu-west-1",
+        params: { "Owner.1": "self" },
+        reply: ok(describeImagesDeregistered),
+      },
+    ]);
+    const page = await images.list(s.ctx(), { location: "eu-west-1" });
+    expect(page.items).toEqual([]);
   });
 
   test("get of a missing image is null", async () => {
