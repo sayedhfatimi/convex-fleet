@@ -217,7 +217,7 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
       );
     },
 
-    /** Deletes the Linode, then its `convex-fleet-` tags once nothing carries them. */
+    /** Deletes the Linode, then its token tag once nothing carries it (never the fleet tag). */
     async delete(ctx, id) {
       const path = `/linode/instances/${numericId(id, "server")}`;
       const got = await getOrNull<{ tags?: string[] }>(ctx, path);

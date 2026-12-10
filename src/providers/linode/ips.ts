@@ -87,7 +87,7 @@ export function reservedIps(): NonNullable<FleetAdapter["reservedIps"]> {
       return hit === undefined ? null : toIp(hit);
     },
 
-    /** Deletes the address, then its `convex-fleet-` tags once nothing carries them. */
+    /** Deletes the address, then its token tag once nothing carries it (never the fleet tag). */
     async delete(ctx, id) {
       const path = `${PATH}/${segment(id)}`;
       const got = await getOrNull<{ tags?: string[] }>(ctx, path);

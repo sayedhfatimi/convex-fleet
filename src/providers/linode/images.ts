@@ -111,7 +111,7 @@ export function images(): NonNullable<FleetAdapter["images"]> {
       );
     },
 
-    /** Deletes the image, then its `convex-fleet-` tags once nothing carries them. */
+    /** Deletes the image, then its token tag once nothing carries it (never the fleet tag). */
     async delete(ctx, id) {
       const path = `${PATH}/${imageSegments(id)}`;
       const got = await getOrNull<{ tags?: string[] }>(ctx, path);

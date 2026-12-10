@@ -170,7 +170,7 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
       );
     },
 
-    /** Deletes the firewall, then its `convex-fleet-` tags once nothing carries them. */
+    /** Deletes the firewall, then its token tag once nothing carries it (never the fleet tag). */
     async delete(ctx, id) {
       const path = `${PATH}/${numericId(id, "firewall")}`;
       const got = await getOrNull<{ tags?: string[] }>(ctx, path);

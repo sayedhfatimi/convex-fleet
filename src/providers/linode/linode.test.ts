@@ -153,6 +153,18 @@ const page = { page: "1", page_size: "500" };
 /** `GET /tags/{label}` for a tag no object carries. */
 const emptyTag = { json: { data: [], page: 1, pages: 1, results: 0 } };
 
+/** The tag requests a delete made. */
+const tagCalls = (calls: Call[]) =>
+  calls
+    .filter((c) => c.path.startsWith("/tags/"))
+    .map((c) => `${c.method} ${c.path}`);
+
+/** A delete cleans up its token tag only; the shared fleet tag stays. */
+const TOKEN_TAG_ONLY = [
+  "GET /tags/convex-fleet-token:abcdefgh234567qz",
+  "DELETE /tags/convex-fleet-token:abcdefgh234567qz",
+];
+
 /** The body of the `i`th request; throws if there was none. */
 function bodyAt(calls: Call[], i: number): unknown {
   const c = calls[i];
@@ -732,16 +744,16 @@ describe("servers", () => {
   });
 
   // Found live (Task 19): every create left its tags behind as Linode
-  // account objects (15 in the test account). After a delete, each of the
-  // resource's `convex-fleet-` tags is deleted, but only once Linode lists
-  // no object under it (deleting a tag strips it from every object still
-  // carrying it); any other tag is never touched.
-  test("deleting a Linode removes its token tag", async () => {
+  // account objects (15 in the test account). After a delete, the
+  // resource's token tag is deleted, but only once Linode lists no object
+  // under it (deleting a tag strips it from every object still carrying
+  // it). The fleet tag is shared by every resource of the fleet, so a
+  // create landing between the read and the DELETE would lose its carrier:
+  // it is never deleted. Any other tag is never touched.
+  test("deleting a Linode removes its token tag, never the fleet tag", async () => {
     const s = stub([
       { json: getLinodeInstance },
       { json: getLinodeInstance },
-      { json: {} },
-      emptyTag,
       { json: {} },
       emptyTag,
       { json: {} },
@@ -756,8 +768,6 @@ describe("servers", () => {
       "GET /linode/instances/123",
       "GET /linode/instances/123",
       "DELETE /linode/instances/123",
-      "GET /tags/convex-fleet-fleet:dev",
-      "DELETE /tags/convex-fleet-fleet:dev",
       "GET /tags/convex-fleet-token:abcdefgh234567qz",
       "DELETE /tags/convex-fleet-token:abcdefgh234567qz",
     ]);
@@ -768,14 +778,6 @@ describe("servers", () => {
     const s = stub([
       { json: getLinodeInstance },
       { json: {} },
-      {
-        json: {
-          data: [{ type: "linode", data: { id: 9 } }],
-          page: 1,
-          pages: 1,
-          results: 1,
-        },
-      },
       {
         json: {
           data: [{ type: "linode", data: { id: 9 } }],
@@ -962,8 +964,6 @@ describe("reservedIps", () => {
       { json: {} },
       emptyTag,
       { json: {} },
-      emptyTag,
-      { json: {} },
     ]);
     expect(
       await deleteOwned(linodeAdapter, "reservedIp", s.ctx, {
@@ -976,6 +976,7 @@ describe("reservedIps", () => {
       method: "DELETE",
       path: "/networking/reserved/ips/192.0.2.141",
     });
+    expect(tagCalls(s.calls)).toEqual(TOKEN_TAG_ONLY);
     s.done();
   });
 });
@@ -1211,8 +1212,6 @@ describe("firewalls", () => {
       { json: {} },
       emptyTag,
       { json: {} },
-      emptyTag,
-      { json: {} },
     ]);
     expect(
       await deleteOwned(linodeAdapter, "firewall", s.ctx, {
@@ -1224,6 +1223,7 @@ describe("firewalls", () => {
       method: "DELETE",
       path: "/networking/firewalls/123",
     });
+    expect(tagCalls(s.calls)).toEqual(TOKEN_TAG_ONLY);
     s.done();
   });
 });
@@ -1355,8 +1355,6 @@ describe("images", () => {
       { json: {} },
       emptyTag,
       { json: {} },
-      emptyTag,
-      { json: {} },
       { json: getImage },
       { json: putImage },
     ]);
@@ -1371,14 +1369,12 @@ describe("images", () => {
       "GET /images/private/15",
       "GET /images/private/15",
       "DELETE /images/private/15",
-      "GET /tags/convex-fleet-fleet:dev",
-      "DELETE /tags/convex-fleet-fleet:dev",
       "GET /tags/convex-fleet-token:abcdefgh234567qz",
       "DELETE /tags/convex-fleet-token:abcdefgh234567qz",
       "GET /images/private/15",
       "PUT /images/private/15",
     ]);
-    expect(s.calls[8]?.body).toEqual({ tags: OURS });
+    expect(s.calls[6]?.body).toEqual({ tags: OURS });
     s.done();
   });
 });

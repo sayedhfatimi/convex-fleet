@@ -210,7 +210,7 @@ Not proven:
 
 Found:
 
-- **Tags are account objects on Linode.** A token without the account scope can't read or delete them, so a deleted resource's `convex-fleet-` tags stay behind, empty. Give the token that scope, or have an operator remove empty `convex-fleet-` tags.
+- **Tags are account objects on Linode.** A delete removes its resource's token tag once nothing carries it; the fleet tag is never deleted, since a create could take it up between the check and the delete (an operator may remove an empty one by hand). A token without the account scope can't read or delete tags, so a deleted resource's token tag stays behind, empty. Give the token that scope, or have an operator remove empty `convex-fleet-token:` tags.
 
 #### DigitalOcean results (fra1, s-1vcpu-512mb-10gb)
 
