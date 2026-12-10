@@ -5,11 +5,13 @@ import type { FunctionHandle } from "convex/server";
 import { ConvexError } from "convex/values";
 import {
   accountEndpointProblem,
+  normalEndpoint,
   testEndpointProblem,
 } from "../shared/endpoints.js";
 import { MAX_ERROR_MESSAGE } from "../shared/http.js";
 import { scrub } from "../shared/scrub.js";
 import {
+  type BootScriptArgs,
   type CredentialPurpose,
   type FleetConfig,
   FleetError,
@@ -30,8 +32,11 @@ type HandleCtx = Pick<ActionCtx, "runQuery" | "runAction">;
 /**
  * Calls one of the app's handles the way the app declared it: a query with
  * `runQuery`, an action with `runAction` (as Workpool calls app actions).
+ * Private: the credentials handle is reached only through `forAccount`,
+ * the boot script only through `renderBootScript` (`credentials.test.ts`
+ * holds every other module to that).
  */
-export async function callHandle(
+async function callHandle(
   ctx: HandleCtx,
   ref: HandleRef,
   args: Record<string, unknown>,
@@ -40,6 +45,19 @@ export async function callHandle(
     return await ctx.runAction(ref.handle as FunctionHandle<"action">, args);
   }
   return await ctx.runQuery(ref.handle as FunctionHandle<"query">, args);
+}
+
+/**
+ * The app's `bootScript` handle's answer for one server, unchecked (the
+ * caller checks it is text); `undefined` if the config declares none.
+ */
+export async function renderBootScript(
+  ctx: HandleCtx,
+  config: Pick<FleetConfig, "bootScript">,
+  args: BootScriptArgs,
+): Promise<unknown> {
+  if (config.bootScript === undefined) return undefined;
+  return await callHandle(ctx, config.bootScript, args);
 }
 
 const isText = (x: unknown): x is string => typeof x === "string" && x !== "";
@@ -73,7 +91,8 @@ export type Access = { credentials: ProviderCredentials; endpoint?: string };
  * The client checks endpoints at construction; they are checked again here,
  * before the handle is asked, so a real credential can't go to a public
  * host even when the client's check was skipped: `VALIDATION`, and the
- * handle isn't called.
+ * handle isn't called. The endpoint returned is the URL as parsed for that
+ * check (`normalEndpoint`), so what was checked is what is fetched.
  */
 export async function forAccount(
   ctx: HandleCtx,
@@ -94,7 +113,7 @@ export async function forAccount(
   if (decl?.simulated === true && decl.endpoint !== undefined) {
     return {
       credentials: simulatedCredentials(decl.provider),
-      endpoint: decl.endpoint,
+      endpoint: normalEndpoint(decl.endpoint),
     };
   }
   const endpoint = config.testEndpoints?.[account];
@@ -105,7 +124,9 @@ export async function forAccount(
     }
   }
   const credentials = await fromHandle(ctx, config, account, purpose);
-  return endpoint === undefined ? { credentials } : { credentials, endpoint };
+  return endpoint === undefined
+    ? { credentials }
+    : { credentials, endpoint: normalEndpoint(endpoint) };
 }
 
 /**

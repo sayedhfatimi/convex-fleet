@@ -208,6 +208,13 @@ function unique(what: string, names: string[]): void {
 /** What the booted handler answers for anything it doesn't accept. */
 const notFound = () => new Response(null, { status: 404 });
 
+/**
+ * A key a Convex record holds (`testEndpoints` is stored as one): printable
+ * ASCII, 1 to 1024 characters, not starting with `$` (reserved) or `_`
+ * (system fields).
+ */
+const RECORD_KEY = /^[\x20-\x23\x25-\x5e\x60-\x7e][\x20-\x7e]{0,1023}$/;
+
 /** A type filter entry: a name, or a prefix ending in one `*`. */
 const TYPE_FILTER = /^[^*]+\*?$/;
 
@@ -253,6 +260,11 @@ function validateOptions(o: FleetOptions): void {
     const account = o.accounts.find((a) => a.id === id);
     if (account === undefined) {
       invalid(`testEndpoints: undeclared account "${id}"`);
+    }
+    if (!RECORD_KEY.test(id)) {
+      invalid(
+        `testEndpoints: account id ${JSON.stringify(id)} can't be a key of the stored config (printable ASCII, at most 1024 characters, not starting with "$" or "_")`,
+      );
     }
     if (account.simulated === true) {
       invalid(

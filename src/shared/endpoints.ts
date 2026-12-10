@@ -33,6 +33,17 @@ function baseUrl(url: string): URL | string {
   return u;
 }
 
+/**
+ * A checked endpoint as adapters get it: the URL as parsed (lowercase
+ * scheme and host, numeric hosts as addresses, default port dropped), its
+ * origin and path without a trailing `/`, since adapters append paths that
+ * start with one. Call it only on a URL a check above accepted.
+ */
+export function normalEndpoint(url: string): string {
+  const u = new URL(url);
+  return `${u.origin}${u.pathname}`.replace(/\/+$/, "");
+}
+
 /** Why a simulated account's `endpoint` is refused, or `null`: any http(s) base URL is accepted. */
 export function simulatedEndpointProblem(url: string): string | null {
   const u = baseUrl(url);
@@ -60,11 +71,15 @@ function privateIpv4(host: string): boolean {
   );
 }
 
-/** Loopback `::1` and unique-local `fc00::/7`, as the parser writes them (`[...]`, lowercase, compressed). */
+/**
+ * Loopback `::1` and unique-local `fc00::/7` (RFC 4193: a first group from
+ * `fc00` to `fdff`), as the parser writes them (`[...]`, lowercase,
+ * compressed, leading zeros dropped). `fc::1` is `00fc::1`: not in it.
+ */
 function privateIpv6(host: string): boolean {
   if (!host.startsWith("[") || !host.endsWith("]")) return false;
   const ip = host.slice(1, -1);
-  return ip === "::1" || /^f[cd][0-9a-f]{0,2}:/.test(ip);
+  return ip === "::1" || /^f[cd][0-9a-f]{2}:/.test(ip);
 }
 
 /**

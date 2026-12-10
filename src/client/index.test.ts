@@ -177,6 +177,9 @@ describe("simulated accounts and test endpoints", () => {
       "http://127.0.0.1:4010",
       "http://[::1]:4010",
       "http://[fd12:3456::1]:4010",
+      // fc00::/7 (RFC 4193): a first group from fc00 to fdff.
+      "http://[fc00::1]:4010",
+      "http://[fdff:1::1]",
       "http://fake-provider:4010",
       "http://localhost:4010",
     ];
@@ -191,6 +194,10 @@ describe("simulated accounts and test endpoints", () => {
       "http://172.32.0.1",
       "http://169.254.169.254",
       "http://[2001:4860:4860::8888]",
+      // Not fc00::/7: the first group is 00fc, 00fd, 0fc1.
+      "http://[fc::1]",
+      "http://[fd::1]",
+      "http://[fc1::1]",
       // An address that only looks private once its userinfo is read.
       "http://10.0.0.1@evil.example.com",
       // A number the URL parser turns into a public address.
@@ -208,6 +215,29 @@ describe("simulated accounts and test endpoints", () => {
         /testEndpoints\.hz/,
       );
     }
+  });
+
+  test("testEndpoints keys are valid Convex field names", () => {
+    // Declared accounts, but no key a Convex record can hold.
+    for (const id of ["$hz", "_hz", "hz\u00e9", "hz\n", "h".repeat(1025)]) {
+      expect(
+        () =>
+          build({
+            accounts: [{ id, provider: "hetzner" }],
+            regions: [],
+            testEndpoints: { [id]: "http://10.0.0.1" },
+          }),
+        JSON.stringify(id),
+      ).toThrow(/testEndpoints: account id .* can't be a key/);
+    }
+    // Plain ids are fine.
+    expect(() =>
+      build({
+        accounts: [{ id: "hz-eu.1", provider: "hetzner" }],
+        regions: [],
+        testEndpoints: { "hz-eu.1": "http://10.0.0.1" },
+      }),
+    ).not.toThrow();
   });
 
   test("testEndpoints names a declared, real account", () => {

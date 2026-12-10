@@ -180,6 +180,41 @@ describe("simulated accounts", () => {
     }
   });
 
+  test("the adapter context gets the endpoint as parsed, not as written", async () => {
+    // What the guard checked (the parsed URL) is what the adapter is given.
+    const sim = setup({
+      options: {
+        accounts: [
+          {
+            id: "main",
+            provider: "hetzner",
+            simulated: true,
+            endpoint: "HTTPS://Sim.Example.COM:443/v1/",
+          },
+        ],
+      },
+    });
+    const simSeen = recordContexts("hetzner", sim.fake);
+    await sim.created();
+    expect(simSeen.length).toBeGreaterThan(0);
+    for (const call of simSeen) {
+      expect(call.endpoint).toBe("https://sim.example.com/v1");
+    }
+    resetAdapters();
+    resetScript();
+
+    // 167772161 is 10.0.0.1: the adapter gets the address that was checked.
+    const real = setup({
+      options: { testEndpoints: { main: "http://167772161:4010/" } },
+    });
+    const realSeen = recordContexts("hetzner", real.fake);
+    await real.created();
+    expect(realSeen.length).toBeGreaterThan(0);
+    for (const call of realSeen) {
+      expect(call.endpoint).toBe("http://10.0.0.1:4010");
+    }
+  });
+
   test("an account without an endpoint gets none", async () => {
     const s = setup();
     const seen = recordContexts("hetzner", s.fake);

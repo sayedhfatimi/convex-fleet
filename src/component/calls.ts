@@ -34,12 +34,12 @@ import {
 } from "./_generated/server.js";
 import {
   type Access,
-  callHandle,
   clean,
   credentialSecrets,
   describeError,
   fleetErrorData,
   forAccount,
+  renderBootScript,
 } from "./credentials.js";
 import { capOf } from "./leases.js";
 import { ensure } from "./materialise.js";
@@ -620,7 +620,7 @@ async function create(
   if (config.bootScript) {
     let rendered: unknown;
     try {
-      rendered = await callHandle(ctx, config.bootScript, {
+      rendered = await renderBootScript(ctx, config, {
         id: row._id,
         tenant: row.tenant ?? null,
         bootedUrl,
