@@ -1312,8 +1312,9 @@ export const ABSENT_CONFIRM_MS = 60 * 60_000;
  * After a complete listing: each deleted or failed row of the run's
  * account and kind whose resource a sweep had listed (`presentAt`), but no
  * listing has since the run started. The first such listing only notes
- * the miss (`absentSince`, its start); one starting `ABSENT_CONFIRM_MS` or
- * more after that clears both, and retention may purge the row. A listing
+ * the miss (`absentSince`, when it completed); one completing
+ * `ABSENT_CONFIRM_MS` or more after that clears both, and retention may
+ * purge the row. A listing
  * that has it again forgets the miss (`decideOne`). `PRUNE_BATCH` rows a
  * step; then `prune`.
  */
@@ -1333,10 +1334,13 @@ export const unlisted = internalMutation({
           .lt("presentAt", run.startedAt),
       )
       .paginate({ numItems: PRUNE_BATCH, cursor: cursor ?? null });
+    // When this listing completed: a run's start says nothing about when
+    // its listing (which may have retried for a long while) last looked.
+    const listedAt = Date.now();
     for (const row of page.page) {
       if (row.absentSince === undefined) {
-        await ctx.db.patch(row._id, { absentSince: run.startedAt });
-      } else if (run.startedAt - row.absentSince >= ABSENT_CONFIRM_MS) {
+        await ctx.db.patch(row._id, { absentSince: listedAt });
+      } else if (listedAt - row.absentSince >= ABSENT_CONFIRM_MS) {
         await ctx.db.patch(row._id, {
           presentAt: undefined,
           absentSince: undefined,

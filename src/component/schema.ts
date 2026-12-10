@@ -135,8 +135,7 @@ export default defineSchema({
      * when retention last had to keep it (protected, its failover chain
      * still live, its resource possibly still there). Retention looks at it
      * once `retention.rows` has passed since. Unset on live rows; on a row
-     * that ended before 0.1.1, set by retention's first look (from its
-     * `deletedAt`, or for a `failed` row, from then).
+     * that ended before 0.1.1, set by retention's first look (to then).
      */
     retainedSince: v.optional(v.number()),
     /**
@@ -149,7 +148,7 @@ export default defineSchema({
     presentAt: v.optional(v.number()),
     /**
      * With `presentAt`: when the first complete listing that no longer had
-     * the resource started. Cleared when a listing has it again.
+     * the resource completed. Cleared when a listing has it again.
      */
     absentSince: v.optional(v.number()),
     /** Scrubbed. */
@@ -302,8 +301,8 @@ export default defineSchema({
      */
     pending: v.optional(v.number()),
   })
-    // Retention: finished runs by when they finished.
-    .index("by_finished", ["finishedAt"]),
+    // Retention: finished runs with nothing pending, by when they finished.
+    .index("by_pending_finished", ["pending", "finishedAt"]),
 
   /** What a sweep run deleted, would have deleted (dry run) or reported, and why. */
   sweepFindings: defineTable({
@@ -354,8 +353,8 @@ export default defineSchema({
     incomplete: v.optional(v.string()),
     failure: v.optional(v.string()),
   })
-    // Retention: finished runs by when they finished.
-    .index("by_finished", ["finishedAt"]),
+    // Retention: finished runs with nothing pending, by when they finished.
+    .index("by_pending_finished", ["pending", "finishedAt"]),
 
   /** What an adoption did with each resource it matched, and why. */
   adoptFindings: defineTable({
