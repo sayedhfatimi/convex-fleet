@@ -1,0 +1,411 @@
+import type { FunctionReference } from "convex/server";
+import { ConvexError, type Value } from "convex/values";
+
+// ---------------------------------------------------------------------------
+// Names and statuses
+// ---------------------------------------------------------------------------
+
+export type ProviderName =
+  | "hetzner"
+  | "aws"
+  | "vultr"
+  | "linode"
+  | "digitalocean";
+
+export type ResourceKind =
+  | "server"
+  | "reservedIp"
+  | "firewall"
+  | "sshKey"
+  | "image";
+
+/**
+ * Where a resource carries the fleet id and the row's token: k/v `labels`
+ * (Hetzner) or key/value `tags` (AWS) or bare-string `tags` (DigitalOcean,
+ * Vultr, Linode); the carrier token (`cf-<fleetId>-<token>`) at the end of
+ * its `name` or in its `description`; or `none`, where the provider has
+ * nowhere to put it (the sweep only reports such a kind, and a direct delete
+ * needs the row's stored fleet id to equal the deployment's).
+ */
+export type IdCarrier = "labels" | "tags" | "name" | "description" | "none";
+
+/**
+ * A row's lifecycle. `unknown`: a create whose outcome is ambiguous (the
+ * provider may have made it); reconciliation finds it by token. `booted`:
+ * the server called its booted URL.
+ */
+export type ResourceStatus =
+  | "requested"
+  | "creating"
+  | "unknown"
+  | "created"
+  | "booted"
+  | "deleting"
+  | "deleted"
+  | "failed";
+
+// ---------------------------------------------------------------------------
+// Capabilities
+// ---------------------------------------------------------------------------
+
+/**
+ * What a provider's adapter declares it can do. Asking for what it doesn't
+ * declare throws `CAPABILITY`, naming the capability; nothing is flattened.
+ */
+export type Capabilities = {
+  /** Reserved IPs pin a create to their account and location. */
+  reservedIps:
+    | false
+    | { attach: "atCreate" | "afterReady"; pinsLocation: true };
+  /** `selectorTag`: the firewall applies to servers carrying a tag. */
+  firewalls: false | { attach: "atCreate" | "afterCreate" | "selectorTag" };
+  /**
+   * `object`: keys are provider objects, registered once and referenced by
+   * id. `inline`: the key text goes in the create call (Linode), so a key
+   * set materialises as no provider object and no row.
+   */
+  sshKeys: false | "object" | "inline";
+  /**
+   * `regional`: an image lives in one location (AWS AMIs, DigitalOcean
+   * snapshots), so it pins a create's location too. `copy`: it can be
+   * copied to another location. `snapshotReboots`: taking one reboots the
+   * server unless asked not to.
+   */
+  images:
+    | false
+    | { regional: boolean; copy: boolean; snapshotReboots: boolean };
+  /** Power on, off and reboot. */
+  power: boolean;
+  /** The catalog has a stock signal (advisory: a create stays authoritative). */
+  stock: boolean;
+  /** Account limits (AWS Service Quotas). */
+  quotas: boolean;
+  /** `bestEffort`: prices may be missing (AWS's Price List API). */
+  prices: false | "complete" | "bestEffort";
+  /**
+   * How the adapter sends a boot script: its encoding, its size limit in
+   * bytes before encoding, and whether only some locations accept one
+   * (`locationCapability`: the catalog's `bootScript` per location).
+   */
+  bootScript: {
+    encoding: "base64" | "plain";
+    maxBytes: number;
+    gate: "none" | "locationCapability";
+  };
+  /**
+   * Where each kind carries the fleet id. Linode SSH keys are `none` with
+   * `sshKeys: "inline"`: keys go inline, with no provider object and no row.
+   */
+  carriers: Record<ResourceKind, IdCarrier>;
+  /**
+   * Whether this adapter's `capacity` and `quota` classes are proven against
+   * the live provider; a region fails over on a class only where it is.
+   */
+  failover: { capacity: boolean; quota: boolean };
+};
+
+// ---------------------------------------------------------------------------
+// Declarations (the app's, all plain data)
+// ---------------------------------------------------------------------------
+
+/**
+ * A provider account, declared in code. `catalog` limits what the catalog
+ * syncs (not what can be created): `types` entries may end in `*`
+ * (`"c7i.*"`). `concurrency` caps concurrent provider calls for the account.
+ */
+export type AccountDecl = {
+  id: string;
+  provider: ProviderName;
+  catalog?: { types?: string[]; locations?: string[] };
+  concurrency?: number;
+};
+
+/** A region candidate: tried in order, the next only on capacity or quota. */
+export type RegionCandidate = {
+  account: string;
+  location: string;
+  serverType: string;
+  image?: string;
+};
+
+export type RegionDecl = { name: string; candidates: RegionCandidate[] };
+
+/**
+ * One firewall rule. `ports` is a port or a range (`"22"`, `"8000-8100"`);
+ * absent, every port. `sources` are CIDRs; on an outbound rule they are the
+ * destinations.
+ */
+export type FirewallRule = {
+  protocol: "tcp" | "udp" | "icmp";
+  ports?: string;
+  sources: string[];
+};
+
+export type FirewallDecl = {
+  name: string;
+  inbound: FirewallRule[];
+  outbound?: FirewallRule[];
+};
+
+export type KeySetDecl = { name: string; publicKeys: string[] };
+
+// ---------------------------------------------------------------------------
+// Credentials and the app's handles
+// ---------------------------------------------------------------------------
+
+export type CredentialPurpose =
+  | "create"
+  | "read"
+  | "delete"
+  | "list"
+  | "catalog"
+  | "quota"
+  | "price";
+
+/** An API token (Hetzner, Vultr, Linode, DigitalOcean) or AWS keys. */
+export type ProviderCredentials =
+  | { token: string }
+  | { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+
+/** What the app's `credentials` handle receives. */
+export type CredentialsArgs = { account: string; purpose: CredentialPurpose };
+
+/**
+ * What the app's `bootScript` handle receives, inside the create action just
+ * before the provider call: the row's id and tenant, the single-use URL the
+ * server calls once booted, and the row's `bootParams` (plain, non-secret).
+ */
+export type BootScriptArgs = {
+  id: string;
+  tenant: string | null;
+  bootedUrl: string;
+  params: Record<string, Value>;
+};
+
+/**
+ * A function handle carries no kind at runtime, so the app says which it
+ * gave: exactly one of `query` or `action`.
+ */
+export type QueryOrAction<Args extends Record<string, unknown>, Returns> =
+  | {
+      query: FunctionReference<"query", "internal", Args, Returns>;
+      action?: never;
+    }
+  | {
+      action: FunctionReference<"action", "internal", Args, Returns>;
+      query?: never;
+    };
+
+/** The default `sweep.grace`: nothing younger is swept. */
+export const DEFAULT_SWEEP_GRACE = "1h";
+/** The default `bootDeadline`, from `created`. */
+export const DEFAULT_BOOT_DEADLINE = "15m";
+
+export type FleetOptions = {
+  /**
+   * This deployment's fleet id, `[a-z0-9]{1,16}`; dev and prod must differ.
+   * The component refuses to create or delete without one.
+   */
+  fleetId: string;
+  accounts: AccountDecl[];
+  regions?: RegionDecl[];
+  firewalls?: FirewallDecl[];
+  keySets?: KeySetDecl[];
+  /** The app's credentials per account and purpose, or `null`. Never stored. */
+  credentials: QueryOrAction<CredentialsArgs, ProviderCredentials | null>;
+  /** Renders a server's boot script. Its result is never stored. */
+  bootScript?: QueryOrAction<BootScriptArgs, string>;
+  /**
+   * Called through the `callbacks` pool with each event, as `{ event }`
+   * (Convex refuses a union as a function's top-level args).
+   */
+  onEvent?: FunctionReference<"mutation", "internal", OnEventArgs, null>;
+  /** `dryRun` defaults to `false`, `grace` to `DEFAULT_SWEEP_GRACE`. */
+  sweep?: { dryRun?: boolean; grace?: string };
+  /** Defaults to `DEFAULT_BOOT_DEADLINE`. */
+  bootDeadline?: string;
+  /** The URL the app mounts the booted handler at; the token is appended. */
+  bootUrlBase: string;
+};
+
+/** A handle as the component stores it: the kind the app declared, and the handle string. */
+export type HandleRef = { kind: "query" | "action"; handle: string };
+
+/**
+ * `FleetOptions` as the component receives and stores it: plain data, with
+ * each function reference turned into a handle string, and `hash` (of the
+ * canonical JSON of the rest) naming it.
+ */
+export type FleetConfig = {
+  fleetId: string;
+  accounts: AccountDecl[];
+  regions?: RegionDecl[];
+  firewalls?: FirewallDecl[];
+  keySets?: KeySetDecl[];
+  credentials: HandleRef;
+  bootScript?: HandleRef;
+  onEvent?: string;
+  sweep?: { dryRun?: boolean; grace?: string };
+  bootDeadline?: string;
+  bootUrlBase: string;
+  hash: string;
+};
+
+// ---------------------------------------------------------------------------
+// What callers see
+// ---------------------------------------------------------------------------
+
+/**
+ * A provider cost, in decimal strings (never floats) in `currency`.
+ * `source`: the synced catalog, the app's own figure, or unknown.
+ */
+export type Cost = {
+  hourly?: string;
+  monthly?: string;
+  currency: string;
+  source: "catalog" | "app" | "unknown";
+};
+
+/** What the provider last reported, and when. `missing`: it no longer lists it. */
+export type Observed = { state: string; at: number; missing?: true };
+
+export type ResourceInfo = {
+  id: string;
+  kind: ResourceKind;
+  account: string;
+  provider: ProviderName;
+  location?: string;
+  tenant?: string;
+  name: string;
+  status: ResourceStatus;
+  protected: boolean;
+  adopted: boolean;
+  providerId?: string;
+  group?: string;
+  region?: string;
+  serverType?: string;
+  image?: string;
+  /** The reserved IP's row id. */
+  reservedIp?: string;
+  ip?: string;
+  expiresAt?: number;
+  costAtCreation?: Cost;
+  createdAt: number;
+  bootedAt?: number;
+  deletedAt?: number;
+  failure?: string;
+  observed?: Observed;
+};
+
+// ---------------------------------------------------------------------------
+// Events: ids and reasons only (no credential, script, token or URL)
+// ---------------------------------------------------------------------------
+
+export type FleetEvent =
+  /** A row changed status. */
+  | {
+      type: "status";
+      id: string;
+      status: ResourceStatus;
+      previous: ResourceStatus;
+    }
+  /** A server called its booted URL. */
+  | { type: "booted"; id: string }
+  /** A server didn't call its booted URL by the deadline. */
+  | { type: "bootMissed"; id: string }
+  /** A reserved IP (`reservedIp`, its row id) failed to attach to a created server. */
+  | { type: "attachFailed"; id: string; reservedIp: string; reason: string }
+  /** A delete was refused (another fleet's resource, say); the row is back to its previous status. */
+  | { type: "deleteRefused"; id: string; reason: string }
+  /** A delete ran out of retries; it is rechecked slowly. */
+  | { type: "deleteStuck"; id: string; reason: string }
+  /** The sweep deleted a provider resource (`id`: its row, if it had one). */
+  | {
+      type: "sweepDeleted";
+      account: string;
+      kind: ResourceKind;
+      providerId: string;
+      runId: string;
+      id?: string;
+    }
+  /** The sweep found something it may not delete, and why. */
+  | {
+      type: "sweepReported";
+      account: string;
+      kind: ResourceKind;
+      providerId: string;
+      runId: string;
+      reason: string;
+      id?: string;
+    }
+  /**
+   * The catalog changed: a price (`hourly`, `monthly`, at `location`), a new
+   * deprecation (`new` is `unavailableAfter`, ISO 8601), or a type no longer
+   * offered (`removed`; at `location`, or anywhere when absent). Prices are
+   * decimal strings in the account's currency.
+   */
+  | {
+      type: "catalogChanged";
+      account: string;
+      serverType: string;
+      location?: string;
+      field: "hourly" | "monthly" | "deprecation" | "removed";
+      old?: string;
+      new?: string;
+    };
+
+/** What the app's `onEvent` handle receives. */
+export type OnEventArgs = { event: FleetEvent };
+
+// ---------------------------------------------------------------------------
+// Limits and errors
+// ---------------------------------------------------------------------------
+
+/** The most rows one transactional batch writes (convex-objects' measured share of the 1 s limit). */
+export const MAX_BATCH = 500;
+
+export type ErrorCode =
+  | "NO_FLEET_ID"
+  | "CAPABILITY"
+  | "FOREIGN"
+  | "PROTECTED"
+  | "NOT_FOUND"
+  | "PINNED"
+  | "CAPACITY"
+  | "QUOTA"
+  | "CREDENTIALS"
+  | "VALIDATION"
+  | "BOOT_SCRIPT_TOO_LARGE"
+  | "PROVIDER";
+
+export type FleetErrorData = {
+  code: ErrorCode;
+  message: string;
+  /** The capability asked for, when `code` is `CAPABILITY`. */
+  capability?: string;
+  /** The provider's own error code, when the provider refused. */
+  providerCode?: string;
+  /** The provider's HTTP status, when the provider refused. */
+  status?: number;
+};
+
+/** The one error type the component throws; `data.code` says which. */
+export class FleetError extends ConvexError<FleetErrorData> {
+  override readonly name = "FleetError";
+
+  constructor(
+    code: ErrorCode,
+    message: string,
+    capability?: string,
+    provider?: { providerCode?: string; status?: number },
+  ) {
+    const data: FleetErrorData = { code, message };
+    if (capability !== undefined) data.capability = capability;
+    if (provider?.providerCode !== undefined) {
+      data.providerCode = provider.providerCode;
+    }
+    if (provider?.status !== undefined) data.status = provider.status;
+    super(data);
+    this.message = message;
+  }
+}

@@ -1,3 +1,173 @@
-import { defineSchema } from "convex/server";
+import { defineSchema, defineTable } from "convex/server";
+import { v } from "convex/values";
+import {
+  catalogLocationFields,
+  catalogTypeFields,
+  vBootParams,
+  vCost,
+  vFleetConfig,
+  vObserved,
+  vProviderName,
+  vResourceKind,
+  vResourceStatus,
+} from "../shared/validators.js";
 
-export default defineSchema({});
+export default defineSchema({
+  /**
+   * The register: one row per provider resource, written before the call
+   * that creates it. Credentials, boot scripts, booted tokens and URLs are
+   * never stored here (only the booted token's hash).
+   */
+  resources: defineTable({
+    kind: vResourceKind,
+    account: v.string(),
+    provider: vProviderName,
+    /** The config the row was created under, read through `configForRow`. */
+    configHash: v.string(),
+    location: v.optional(v.string()),
+    tenant: v.optional(v.string()),
+    /** The fleet id the row was created under (a carrier-`none` delete checks it). */
+    fleetId: v.string(),
+    /** The row's token, carried by the resource so it can always be found. */
+    token: v.string(),
+    name: v.string(),
+    /** A firewall's or key set's declared name; an image's copies share one. */
+    group: v.optional(v.string()),
+    /** The hash of the declaration a firewall row was materialised from. */
+    declHash: v.optional(v.string()),
+    region: v.optional(v.string()),
+    providerId: v.optional(v.string()),
+    ip: v.optional(v.string()),
+    status: vResourceStatus,
+    /** Where a refused delete returns the row to. */
+    statusBeforeDelete: v.optional(vResourceStatus),
+    /** What the app asked for. */
+    desired: v.object({
+      present: v.boolean(),
+      power: v.optional(v.union(v.literal("on"), v.literal("off"))),
+    }),
+    /** What the provider last reported. */
+    observed: v.optional(vObserved),
+    /** The sweep never deletes a protected row's resource. */
+    protected: v.boolean(),
+    adopted: v.boolean(),
+    expiresAt: v.optional(v.number()),
+    serverType: v.optional(v.string()),
+    image: v.optional(v.string()),
+    reservedIp: v.optional(v.id("resources")),
+    firewalls: v.optional(v.array(v.id("resources"))),
+    keyRows: v.optional(v.array(v.id("resources"))),
+    costAtCreation: v.optional(vCost),
+    bootParams: v.optional(vBootParams),
+    /** The booted signal: the token's SHA-256 (cleared once used) and the deadline. */
+    boot: v.optional(
+      v.object({
+        tokenHash: v.string(),
+        deadline: v.optional(v.number()),
+        bootedAt: v.optional(v.number()),
+      }),
+    ),
+    /** This row's place in a region's failover chain. */
+    attempt: v.optional(v.object({ index: v.number(), of: v.number() })),
+    /** The first row of the failover chain, on every later attempt. */
+    attemptOf: v.optional(v.id("resources")),
+    createdAt: v.number(),
+    deletedAt: v.optional(v.number()),
+    /** Scrubbed. */
+    failure: v.optional(v.string()),
+    nextCheckAt: v.optional(v.number()),
+  })
+    .index("by_token", ["token"])
+    .index("by_provider_id", ["account", "kind", "providerId"])
+    .index("by_account_kind_status", ["account", "kind", "status"])
+    .index("by_status_next", ["status", "nextCheckAt"])
+    .index("by_tenant", ["tenant", "kind", "createdAt"])
+    // Usage without a tenant.
+    .index("by_kind_created", ["kind", "createdAt"])
+    .index("by_region", ["kind", "region", "status"])
+    .index("by_group", ["kind", "group", "account", "location"])
+    .index("by_expires", ["expiresAt"])
+    .index("by_boot_token", ["boot.tokenHash"])
+    .index("by_attempt_of", ["attemptOf"]),
+
+  /** Synced locations per account. `baseImages`: resolved base images by reference (the per-region AMI cache). */
+  catalogLocations: defineTable({
+    account: v.string(),
+    ...catalogLocationFields,
+    baseImages: v.optional(
+      v.record(
+        v.string(),
+        v.object({ id: v.string(), resolvedAt: v.number() }),
+      ),
+    ),
+    syncedAt: v.number(),
+  }).index("by_account_code", ["account", "code"]),
+
+  /** Synced account limits, where the provider has them. */
+  catalogQuotas: defineTable({
+    account: v.string(),
+    location: v.optional(v.string()),
+    name: v.string(),
+    limit: v.number(),
+    used: v.optional(v.number()),
+    syncedAt: v.number(),
+  }).index("by_account_location", ["account", "location"]),
+
+  /** Synced server types per account, inside the account's catalog filter. */
+  catalogTypes: defineTable({
+    account: v.string(),
+    ...catalogTypeFields,
+    syncedAt: v.number(),
+  }).index("by_account_type", ["account", "type"]),
+
+  /** When the sweep first saw a provider resource that gives no creation time. */
+  sightings: defineTable({
+    account: v.string(),
+    kind: vResourceKind,
+    providerId: v.string(),
+    firstSeen: v.number(),
+  }).index("by_provider_id", ["account", "kind", "providerId"]),
+
+  /** One sweep run per account and kind; `cursor` is the next provider page. */
+  sweepRuns: defineTable({
+    account: v.string(),
+    kind: vResourceKind,
+    dryRun: v.boolean(),
+    startedAt: v.number(),
+    finishedAt: v.optional(v.number()),
+    cursor: v.optional(v.string()),
+    deleted: v.number(),
+    reported: v.number(),
+  }),
+
+  /** What a sweep run deleted, would have deleted (dry run) or reported, and why. */
+  sweepFindings: defineTable({
+    runId: v.id("sweepRuns"),
+    account: v.string(),
+    kind: vResourceKind,
+    providerId: v.string(),
+    reason: v.string(),
+    action: v.union(
+      v.literal("deleted"),
+      v.literal("wouldDelete"),
+      v.literal("reported"),
+    ),
+    at: v.number(),
+  }).index("by_run", ["runId"]),
+
+  /** Provider-call slots held per account, up to its concurrency cap. */
+  leases: defineTable({
+    account: v.string(),
+    holder: v.string(),
+    until: v.number(),
+  }).index("by_account", ["account"]),
+
+  /** Every distinct config the app has passed; the newest is the current one. */
+  config: defineTable({
+    hash: v.string(),
+    config: vFleetConfig,
+    updatedAt: v.number(),
+  })
+    .index("by_hash", ["hash"])
+    .index("by_updatedAt", ["updatedAt"]),
+});
