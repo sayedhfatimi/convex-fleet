@@ -37,3 +37,48 @@ jobs:
           node-version: 24
       - name: Import the packed package under Node ESM
         run: scripts/pack-check.sh
+
+  # The self-hosted runtime check: a real self-hosted Convex backend
+  # (scripts/convex-up.sh, pinned by digest) and a fake Hetzner
+  # (scripts/fake-provider-up.sh) on one docker network, the example app
+  # deployed with hetzner-main's calls sent to the fake through
+  # `testEndpoints` and a dummy token, and example/scripts/backend-probes.ts
+  # run against it. No real provider is called: aws-main has no
+  # credentials, so its calls stop before any request.
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      FL_NETWORK: fl-net
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Start the Convex backend
+        run: |
+          scripts/convex-up.sh > "$RUNNER_TEMP/convex.env"
+          while IFS='=' read -r name value; do
+            if [ "$name" = CONVEX_SELF_HOSTED_ADMIN_KEY ]; then
+              echo "::add-mask::$value"
+            fi
+            echo "$name=$value" >> "$GITHUB_ENV"
+          done < "$RUNNER_TEMP/convex.env"
+          rm "$RUNNER_TEMP/convex.env"
+      - name: Start the fake provider
+        run: scripts/fake-provider-up.sh > "$RUNNER_TEMP/fake.env"
+      - name: Deploy the example app
+        run: |
+          while IFS='=' read -r name value; do
+            bunx --bun convex env set "$name" "$value" < /dev/null
+          done < "$RUNNER_TEMP/fake.env"
+          bunx --bun convex env set FLEET_ID ci < /dev/null
+          bunx --bun convex deploy -y
+      - name: Backend probes
+        run: bun example/scripts/backend-probes.ts
+      - name: Backend and fake logs
+        if: failure()
+        run: |
+          docker logs --tail 200 fl-convex
+          docker logs --tail 200 fl-fake

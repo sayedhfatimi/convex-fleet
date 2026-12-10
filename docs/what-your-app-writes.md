@@ -73,6 +73,10 @@ export const fleet = new Fleet(components.fleet, {
   bootScript: { query: internal.bootScript.render },
   onEvent: internal.fleet.onEvent,
   bootUrlBase: `${process.env.CONVEX_SITE_URL}/fleet/booted`,
+  // In CI, a fake Hetzner on the job's network stands in for hetzner-main.
+  testEndpoints: process.env.HETZNER_TEST_ENDPOINT
+    ? { "hetzner-main": process.env.HETZNER_TEST_ENDPOINT }
+    : undefined,
 });
 ```
 
