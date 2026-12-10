@@ -161,6 +161,13 @@ export const vCost = v.object({
   source: v.union(v.literal("catalog"), v.literal("app"), v.literal("unknown")),
 });
 
+/** An app-supplied cost (for gaps in the catalog); recorded with `source: "app"`. */
+export const vAppCost = v.object({
+  hourly: v.optional(v.string()),
+  monthly: v.optional(v.string()),
+  currency: v.string(),
+});
+
 export const vObserved = v.object({
   state: v.string(),
   at: v.number(),
@@ -222,6 +229,44 @@ export const vSweepReport = v.object({
   incomplete: v.optional(v.string()),
   failure: v.optional(v.string()),
   findings: v.array(vSweepFinding),
+  more: v.boolean(),
+});
+
+/** `AdoptMatch`; `label` is a `[key, value]` pair (checked to be two strings). */
+export const vAdoptMatch = v.object({
+  ids: v.optional(v.array(v.string())),
+  namePrefix: v.optional(v.string()),
+  label: v.optional(v.array(v.string())),
+});
+
+export const vAdoptAction = v.union(
+  v.literal("adopted"),
+  v.literal("noCarrier"),
+  v.literal("skipped"),
+);
+
+export const vAdoptFinding = v.object({
+  providerId: v.string(),
+  location: v.optional(v.string()),
+  id: v.optional(v.string()),
+  action: vAdoptAction,
+  reason: v.string(),
+  at: v.number(),
+});
+
+export const vAdoptReport = v.object({
+  runId: v.string(),
+  account: v.string(),
+  kind: vResourceKind,
+  startedAt: v.number(),
+  finishedAt: v.optional(v.number()),
+  adopted: v.number(),
+  noCarrier: v.number(),
+  skipped: v.number(),
+  pending: v.number(),
+  incomplete: v.optional(v.string()),
+  failure: v.optional(v.string()),
+  findings: v.array(vAdoptFinding),
   more: v.boolean(),
 });
 

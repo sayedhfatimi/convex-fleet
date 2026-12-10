@@ -8,6 +8,7 @@
  * @module
  */
 
+import type * as adopt from "../adopt.js";
 import type * as boot from "../boot.js";
 import type * as calls from "../calls.js";
 import type * as config from "../config.js";
@@ -30,6 +31,7 @@ import type {
 import { anyApi, componentsGeneric } from "convex/server";
 
 const fullApi: ApiFromModules<{
+  adopt: typeof adopt;
   boot: typeof boot;
   calls: typeof calls;
   config: typeof config;

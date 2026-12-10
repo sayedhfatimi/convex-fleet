@@ -19,6 +19,7 @@ describe("the credentials handle's one route", () => {
   test("the modules are all read", () => {
     const names = Object.keys(sources);
     for (const name of [
+      "./adopt.ts",
       "./calls.ts",
       "./credentials.ts",
       "./reconcile.ts",

@@ -650,17 +650,19 @@ export const decide = internalMutation({
   },
 });
 
-const isLive = (row: Row) => (LIVE as readonly string[]).includes(row.status);
+export const isLive = (row: Row) =>
+  (LIVE as readonly string[]).includes(row.status);
 
 /**
  * Every row that may register a listed resource: the row its carrier's
  * token names, in any account and kind (tokens are unique), and the rows
  * registering its provider id in any declared account of the run's
- * provider (two account ids can reach one provider project).
+ * provider (two account ids can reach one provider project). Adoption
+ * reads the same rows before it writes one.
  */
-async function matchedRows(
+export async function matchedRows(
   ctx: Pick<QueryCtx, "db">,
-  run: Run,
+  run: Pick<Run, "account" | "provider" | "kind">,
   config: Pick<FleetConfig, "accounts">,
   providerId: string,
   token: string | undefined,

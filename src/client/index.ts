@@ -17,6 +17,8 @@ import {
 import { canonical, sha256Hex } from "../shared/hash.js";
 import { assertFleetId, BOOT_TOKEN } from "../shared/tokens.js";
 import {
+  type AdoptMatch,
+  type AdoptReport,
   type Cost,
   type CredentialsArgs,
   type FleetConfig,
@@ -34,6 +36,9 @@ import { parseDuration } from "../shared/units.js";
 
 export type {
   AccountDecl,
+  AdoptFinding,
+  AdoptMatch,
+  AdoptReport,
   BootScriptArgs,
   Capabilities,
   Cost,
@@ -64,6 +69,7 @@ export {
   bootScriptArgs,
   credentialsArgs,
   onEventArgs,
+  vAdoptReport,
   vFleetEvent,
   vResourceInfo,
   vSweepReport,
@@ -157,6 +163,20 @@ export type SnapshotInput = {
   /** Defaults to the server's. */
   tenant?: string;
   protected?: boolean;
+};
+
+/** What `adopt` takes. */
+export type AdoptInput = {
+  /** A declared account's id. */
+  account: string;
+  kind: ResourceKind;
+  /** Every criterion given must hold; at least one is needed. */
+  match: AdoptMatch;
+  tenant?: string;
+  /** Stored on each adopted row (a firewall's declared name, say). */
+  group?: string;
+  /** The app's own cost figure (recorded with source `"app"`); absent, the cost is unknown. */
+  cost?: Omit<Cost, "source">;
 };
 
 export type ListInput = {
@@ -542,6 +562,50 @@ export class Fleet {
     return await asMutation(ctx).runMutation(this.component.sweep.start, {
       config: await this.config(),
     });
+  }
+
+  /**
+   * Brings an account's existing resources of one kind into the register
+   * without replacing them; returns the run's id, for `adoptReport`. The
+   * provider's listing is paged as scheduled steps, and each resource
+   * matching `match` gets a row, `adopted` and `protected`: `created`, or
+   * `booted` for a running server. Where the provider allows it, the fleet
+   * id and the row's token are then put on the resource in place (a label
+   * or tag write, never a replace or rebuild); where it doesn't, the report
+   * says so (`noCarrier`), and a delete is refused until the owner tags it.
+   * A resource carrying another fleet's id is never touched, and one a live
+   * row registers is skipped. Throws `NO_FLEET_ID` without a fleet id,
+   * `VALIDATION` for an undeclared account or an empty match.
+   */
+  async adopt(ctx: RunMutationCtx, input: AdoptInput): Promise<string> {
+    return await asMutation(ctx).runMutation(this.component.adopt.adopt, {
+      config: await this.config(),
+      ...input,
+    });
+  }
+
+  /** An adoption run and what it did (its first findings); `null` for no such run. */
+  async adoptReport(
+    ctx: RunQueryCtx,
+    runId: string,
+  ): Promise<AdoptReport | null> {
+    return await asQuery(ctx).runQuery(this.component.adopt.report, {
+      runId,
+    });
+  }
+
+  /**
+   * Protects a row: its `delete` throws `PROTECTED` until `unprotect`, and
+   * the sweep never deletes its resource. For the id a region create
+   * returned, its latest attempt.
+   */
+  async protect(ctx: RunMutationCtx, id: string): Promise<void> {
+    await asMutation(ctx).runMutation(this.component.adopt.protect, { id });
+  }
+
+  /** Lifts a row's protection; a delete is then a separate call. */
+  async unprotect(ctx: RunMutationCtx, id: string): Promise<void> {
+    await asMutation(ctx).runMutation(this.component.adopt.unprotect, { id });
   }
 
   /** A sweep run and what it found (its first findings); `null` for no such run. */

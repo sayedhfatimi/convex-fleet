@@ -20,6 +20,8 @@ import type {
   ProviderSshKey,
 } from "../providers/types.js";
 import type {
+  AdoptMatch,
+  AdoptReport,
   Capabilities,
   Cost,
   FleetConfig,
@@ -36,6 +38,9 @@ import {
   bootScriptArgs,
   credentialsArgs,
   onEventArgs,
+  type vAdoptMatch,
+  type vAdoptReport,
+  type vAppCost,
   type vCatalogLocation,
   type vCatalogType,
   type vCost,
@@ -247,6 +252,12 @@ describe("validators mirror the types", () => {
     expectTypeOf<Infer<typeof vFleetEvent>>().toEqualTypeOf<FleetEvent>();
     expectTypeOf<Infer<typeof vResourceInfo>>().toEqualTypeOf<ResourceInfo>();
     expectTypeOf<Infer<typeof vSweepReport>>().toEqualTypeOf<SweepReport>();
+    expectTypeOf<Infer<typeof vAdoptReport>>().toEqualTypeOf<AdoptReport>();
+    expectTypeOf<Infer<typeof vAppCost>>().toEqualTypeOf<
+      Omit<Cost, "source">
+    >();
+    // `label` is a pair in the type; the validator takes an array (checked to be two).
+    expectTypeOf<AdoptMatch>().toExtend<Infer<typeof vAdoptMatch>>();
     expectTypeOf<Infer<typeof vCost>>().toEqualTypeOf<Cost>();
     expectTypeOf<Infer<typeof vFleetConfig>>().toEqualTypeOf<FleetConfig>();
     expectTypeOf<

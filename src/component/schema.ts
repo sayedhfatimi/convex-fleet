@@ -3,6 +3,8 @@ import { v } from "convex/values";
 import {
   catalogLocationFields,
   catalogTypeFields,
+  vAdoptAction,
+  vAdoptMatch,
   vBootParams,
   vCost,
   vFleetConfig,
@@ -231,6 +233,49 @@ export default defineSchema({
     ),
     at: v.number(),
   }).index("by_run", ["runId"]),
+
+  /**
+   * One adoption: an account and kind's listing, matched against `match`,
+   * paged as the sweep's is (`locations`, `at`, `cursor`, `pages`,
+   * `decided`). `remaining`: the ids not yet listed (the listing stops once
+   * none is left). `listedAt`: the listing is done; the run finishes once
+   * no carrier write is `pending`.
+   */
+  adoptRuns: defineTable({
+    account: v.string(),
+    provider: vProviderName,
+    kind: vResourceKind,
+    match: vAdoptMatch,
+    tenant: v.optional(v.string()),
+    group: v.optional(v.string()),
+    cost: v.optional(vCost),
+    startedAt: v.number(),
+    finishedAt: v.optional(v.number()),
+    locations: v.optional(v.array(v.string())),
+    at: v.optional(v.number()),
+    cursor: v.optional(v.string()),
+    pages: v.optional(v.number()),
+    decided: v.optional(v.number()),
+    remaining: v.optional(v.array(v.string())),
+    listedAt: v.optional(v.number()),
+    adopted: v.number(),
+    noCarrier: v.number(),
+    skipped: v.number(),
+    pending: v.number(),
+    incomplete: v.optional(v.string()),
+    failure: v.optional(v.string()),
+  }),
+
+  /** What an adoption did with each resource it matched, and why. */
+  adoptFindings: defineTable({
+    runId: v.id("adoptRuns"),
+    providerId: v.string(),
+    location: v.optional(v.string()),
+    id: v.optional(v.id("resources")),
+    action: vAdoptAction,
+    reason: v.string(),
+    at: v.number(),
+  }).index("by_run", ["runId", "providerId"]),
 
   /** Provider-call slots held per account, up to its concurrency cap. */
   leases: defineTable({

@@ -23,6 +23,110 @@ import type { FunctionReference } from "convex/server";
  */
 export type ComponentApi<Name extends string | undefined = string | undefined> =
   {
+    adopt: {
+      adopt: FunctionReference<
+        "mutation",
+        "internal",
+        {
+          account: string;
+          config: {
+            accounts: Array<{
+              catalog?: { locations?: Array<string>; types?: Array<string> };
+              concurrency?: number;
+              endpoint?: string;
+              id: string;
+              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
+            }>;
+            bootDeadline?: string;
+            bootScript?: { handle: string; kind: "query" | "action" };
+            bootUrlBase: string;
+            credentials: { handle: string; kind: "query" | "action" };
+            firewalls?: Array<{
+              inbound: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+              name: string;
+              outbound?: Array<{
+                ports?: string;
+                protocol: "tcp" | "udp" | "icmp";
+                sources: Array<string>;
+              }>;
+            }>;
+            fleetId: string;
+            hash: string;
+            keySets?: Array<{ name: string; publicKeys: Array<string> }>;
+            onEvent?: string;
+            regions?: Array<{
+              candidates: Array<{
+                account: string;
+                image?: string;
+                location: string;
+                serverType: string;
+              }>;
+              name: string;
+            }>;
+            sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
+          };
+          cost?: { currency: string; hourly?: string; monthly?: string };
+          group?: string;
+          kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+          match: {
+            ids?: Array<string>;
+            label?: Array<string>;
+            namePrefix?: string;
+          };
+          tenant?: string;
+        },
+        string,
+        Name
+      >;
+      protect: FunctionReference<
+        "mutation",
+        "internal",
+        { id: string },
+        null,
+        Name
+      >;
+      report: FunctionReference<
+        "query",
+        "internal",
+        { runId: string },
+        null | {
+          account: string;
+          adopted: number;
+          failure?: string;
+          findings: Array<{
+            action: "adopted" | "noCarrier" | "skipped";
+            at: number;
+            id?: string;
+            location?: string;
+            providerId: string;
+            reason: string;
+          }>;
+          finishedAt?: number;
+          incomplete?: string;
+          kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
+          more: boolean;
+          noCarrier: number;
+          pending: number;
+          runId: string;
+          skipped: number;
+          startedAt: number;
+        },
+        Name
+      >;
+      unprotect: FunctionReference<
+        "mutation",
+        "internal",
+        { id: string },
+        null,
+        Name
+      >;
+    };
     boot: {
       booted: FunctionReference<
         "mutation",

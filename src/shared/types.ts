@@ -422,6 +422,69 @@ export type SweepReport = {
 /** The most findings one `sweepReport` returns. */
 export const MAX_REPORT_FINDINGS = 1000;
 
+/**
+ * Which provider resources `adopt` brings in: every criterion given must
+ * hold, and at least one must be given. `ids`: provider ids. `namePrefix`:
+ * the start of the resource's name. `label`: a key and value, matched
+ * against k/v labels, or as the bare tag `key:value` where the provider's
+ * tags are bare strings.
+ */
+export type AdoptMatch = {
+  ids?: string[];
+  namePrefix?: string;
+  label?: [string, string];
+};
+
+/** The most provider ids one `adopt` names. */
+export const MAX_ADOPT_IDS = 500;
+
+/**
+ * What an adoption did with one listed resource (`reason` starts with a
+ * word naming the case):
+ * - `adopted`: its row is written (`id`), adopted and protected, and the
+ *   resource carries this fleet's id, or will once its in-place label or
+ *   tag write lands (`carrierQueued`, then `carrierSet`); or it already did
+ *   (`carrierKept`); or its kind carries none, so the row's stored fleet id
+ *   decides a direct delete (`carrierNone`);
+ * - `noCarrier`: its row is written, but the resource carries no fleet id
+ *   of this fleet's (the adapter can't write one in place, or the write was
+ *   refused), so a delete is refused (`FOREIGN`) until the owner tags it;
+ * - `skipped`: no row is written (`otherFleet`, `registered`, `notFound`),
+ *   or the row written was failed before the carrier went on (`gone`,
+ *   `otherFleet`).
+ */
+export type AdoptFinding = {
+  providerId: string;
+  location?: string;
+  id?: string;
+  action: "adopted" | "noCarrier" | "skipped";
+  reason: string;
+  at: number;
+};
+
+/** One adoption run (an account and a kind) and what it did. */
+export type AdoptReport = {
+  runId: string;
+  account: string;
+  kind: ResourceKind;
+  startedAt: number;
+  /** Absent while it is still listing, or still writing carriers. */
+  finishedAt?: number;
+  adopted: number;
+  noCarrier: number;
+  skipped: number;
+  /** In-place carrier writes not yet landed or refused. */
+  pending: number;
+  /** Why the listing stopped early; resources beyond it weren't adopted. */
+  incomplete?: string;
+  /** Why the run stopped (the credentials, or the provider, refused the listing). */
+  failure?: string;
+  /** The first `MAX_REPORT_FINDINGS` findings. */
+  findings: AdoptFinding[];
+  /** The run has more findings than `findings` holds. */
+  more: boolean;
+};
+
 // ---------------------------------------------------------------------------
 // Events: ids and reasons only (no credential, script, token or URL)
 //

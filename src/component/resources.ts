@@ -22,6 +22,7 @@ import {
   type ResourceInfo,
 } from "../shared/types.js";
 import {
+  vAppCost,
   vBootParams,
   vFleetConfig,
   vImageArg,
@@ -156,7 +157,10 @@ async function latestAttempt(
  * A row by an app-supplied id (a region create's latest attempt, for the
  * id `createServer` returned); `NOT_FOUND` if there is none.
  */
-async function rowOf(ctx: Pick<QueryCtx, "db">, id: string): Promise<Row> {
+export async function rowOf(
+  ctx: Pick<QueryCtx, "db">,
+  id: string,
+): Promise<Row> {
   const rowId = ctx.db.normalizeId("resources", id);
   const row = rowId === null ? null : await ctx.db.get(rowId);
   if (row === null) throw new FleetError("NOT_FOUND", `no resource ${id}`);
@@ -208,12 +212,20 @@ export function toInfo(row: Row): ResourceInfo {
 
 const DECIMAL = /^\d+(\.\d+)?$/;
 
-/** An app-supplied cost (for gaps in the catalog); its `source` is `"app"`. */
-const vAppCost = v.object({
-  hourly: v.optional(v.string()),
-  monthly: v.optional(v.string()),
-  currency: v.string(),
-});
+/** An app-supplied cost as recorded (`source: "app"`); `VALIDATION` unless its figures are decimal strings. */
+export function appCost(
+  cost: Omit<Cost, "source"> | undefined,
+): Cost | undefined {
+  if (cost === undefined) return undefined;
+  if (
+    ![cost.hourly, cost.monthly].every(
+      (x) => x === undefined || DECIMAL.test(x),
+    )
+  ) {
+    throw new FleetError("VALIDATION", "a cost is a decimal string");
+  }
+  return { ...cost, source: "app" };
+}
 
 /**
  * The live statuses: a server in one of these holds its reserved IP, and a
@@ -466,14 +478,7 @@ export const createServer = mutation({
     if (a.name === "") {
       throw new FleetError("VALIDATION", "a server needs a name");
     }
-    if (
-      a.cost !== undefined &&
-      ![a.cost.hourly, a.cost.monthly].every(
-        (x) => x === undefined || DECIMAL.test(x),
-      )
-    ) {
-      throw new FleetError("VALIDATION", "a cost is a decimal string");
-    }
+    const costAtCreation = appCost(a.cost);
     const request: ServerRequest = {
       name: a.name,
       tenant: a.tenant,
@@ -482,10 +487,7 @@ export const createServer = mutation({
       keySets: declared("key set", config.keySets, a.keySets),
       expiresAt: a.expiresAt,
       protected: a.protected,
-      costAtCreation:
-        a.cost === undefined
-          ? undefined
-          : { ...a.cost, source: "app" as const },
+      costAtCreation,
     };
     const pins = await pinsFor(ctx, {
       ...(a.reservedIp === undefined ? {} : { reservedIp: a.reservedIp }),
