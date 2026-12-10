@@ -66,7 +66,7 @@ Every run's findings and every sighting stay unless you turn on [`retention.swee
 
 [`sweepReport`](reference/background.md#sweepreport) of a purged run returns `null`. An orphan's delete that lands after its run was purged is not recorded on any run. Purging a resource's sighting only restarts its grace if it is listed again.
 
-A row whose resource a sweep still lists after the row ended carries that on the row itself, so purging the findings never lets [`retention.rows`](the-register.md#retention) purge it: it is kept until the sweep deletes the resource or two complete listings at least an hour apart no longer have it. One listing that leaves it out only notes the miss, since a provider's listing can briefly lag (DigitalOcean's lagged about 70 seconds live); a listing that has it again forgets the miss.
+A row whose resource a sweep still lists once the row has ended (or failed: deleting a `failed` row through the client makes no provider call, so its resource may outlive the delete) carries that on the row itself, so purging the findings never lets [`retention.rows`](the-register.md#retention) purge it: it is kept until the sweep deletes the resource or two complete listings at least an hour apart no longer have it. One listing that leaves it out only notes the miss, since a provider's listing can briefly lag (DigitalOcean's lagged about 70 seconds live); a listing that has it again forgets the miss.
 
 ## Reading a run
 
