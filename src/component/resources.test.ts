@@ -131,6 +131,71 @@ describe("create", () => {
     expect(listed.page[0]?.costAtCreation).toEqual({ source: "unknown" });
   });
 
+  test("a direct create in a location the synced catalog lacks is VALIDATION before any write", async () => {
+    const { fake, inComponent, create, settle, rows, t, fleet } = setup();
+    await inComponent((ctx) =>
+      ctx.db.insert("catalogLocations", {
+        account: "main",
+        code: "loc-a",
+        bootScript: true,
+        syncedAt: NOW,
+      }),
+    );
+    await expect(create({ location: "evil.example/x?" })).rejects.toMatchObject(
+      { data: { code: "VALIDATION" } },
+    );
+    await expect(
+      t.run((ctx) =>
+        fleet.createReservedIp(ctx, { account: "main", location: "loc-z" }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
+    expect(await rows("resources")).toEqual([]);
+    expect(await rows("config")).toEqual([]);
+    // A location the catalog holds is created as before.
+    await create();
+    await settle();
+    expect(callsOf(fake, "servers.create")).toHaveLength(1);
+  });
+
+  test("another account's catalog does not vouch for a location", async () => {
+    const { inComponent, create, rows } = setup({
+      options: {
+        accounts: [
+          { id: "main", provider: "hetzner" },
+          { id: "other", provider: "hetzner" },
+        ],
+      },
+    });
+    await inComponent((ctx) =>
+      ctx.db.insert("catalogLocations", {
+        account: "main",
+        code: "loc-z",
+        bootScript: true,
+        syncedAt: NOW,
+      }),
+    );
+    await inComponent((ctx) =>
+      ctx.db.insert("catalogLocations", {
+        account: "other",
+        code: "loc-a",
+        bootScript: true,
+        syncedAt: NOW,
+      }),
+    );
+    await expect(
+      create({ account: "other", location: "loc-z" }),
+    ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
+    expect(await rows("resources")).toEqual([]);
+  });
+
+  test("with no catalog synced, a direct create's location is the provider's to validate", async () => {
+    const { fake, create, settle, row } = setup();
+    const id = await create({ location: "loc-z" });
+    await settle();
+    expect(callsOf(fake, "servers.create")).toHaveLength(1);
+    expect((await row(id))?.location).toBe("loc-z");
+  });
+
   test("a row inserted under another fleet id shows that id", async () => {
     const { t, fleet, makeFleet, created } = setup();
     // A prod row in dev's register, as a data import leaves it.

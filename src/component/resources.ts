@@ -73,6 +73,7 @@ import {
 } from "./pinning.js";
 import {
   type Ask,
+  assertCatalogLocation,
   type Choice,
   candidateName,
   candidates,
@@ -617,6 +618,7 @@ export const createServer = mutation({
       );
     }
     assertAllowed(pins, { account: account.id, location: a.location });
+    await assertCatalogLocation(ctx, account.id, a.location);
     await assertIpFree(ctx, pins);
     checkNames(adapter.capabilities, config.fleetId, token, request);
     await record(ctx, config);
@@ -1415,6 +1417,7 @@ export const createReservedIp = mutation({
         "reservedIps",
       );
     }
+    await assertCatalogLocation(ctx, account.id, a.location);
     const name = a.name ?? "reserved-ip";
     const token = newRowToken();
     checkName(account.provider, "reservedIp", name, config.fleetId, token);
@@ -1535,6 +1538,7 @@ export const copy = mutation({
         "images.copy",
       );
     }
+    await assertCatalogLocation(ctx, account.id, location);
     await record(ctx, config);
     if (images.copy === "sameObject") {
       const held = row.imageLocations ?? [];

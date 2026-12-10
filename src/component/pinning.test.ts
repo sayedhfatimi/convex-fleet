@@ -176,6 +176,32 @@ describe("image pinning", () => {
     expect(callsOf(s.fake, "images.snapshot")).toHaveLength(1);
   });
 
+  test("a copy to a location the synced catalog lacks is VALIDATION before any write", async () => {
+    const s = setup({
+      provider: "aws",
+      capabilities: {
+        images: { regional: true, copy: "newObject", snapshotReboots: true },
+      },
+    });
+    const imageId = await snapshotted(s);
+    await s.inComponent((ctx) =>
+      ctx.db.insert("catalogLocations", {
+        account: "main",
+        code: "loc-a",
+        bootScript: true,
+        syncedAt: NOW,
+      }),
+    );
+    const before = await s.rows("resources");
+    await expect(
+      s.t.run((ctx) =>
+        s.fleet.copy(ctx, { image: imageId, location: "evil.example/x?" }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "VALIDATION" } });
+    expect(await s.rows("resources")).toEqual(before);
+    expect(callsOf(s.fake, "images.copy")).toEqual([]);
+  });
+
   test("a pending image is not usable where it is pending, and pinned elsewhere", async () => {
     const s = setup({
       provider: "aws",

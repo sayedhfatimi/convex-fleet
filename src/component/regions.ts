@@ -132,6 +132,37 @@ async function takesNoBootScript(
 }
 
 /**
+ * A direct create's location, checked against the account's synced
+ * catalog: once the catalog holds any location for the account, one it
+ * doesn't hold is `VALIDATION`, before any write. With no catalog yet, the
+ * provider validates, as before. The location is otherwise only ever
+ * checked by the provider, and some adapters build hosts and paths from it.
+ */
+export async function assertCatalogLocation(
+  ctx: Pick<QueryCtx, "db">,
+  account: string,
+  location: string,
+): Promise<void> {
+  const synced = await ctx.db
+    .query("catalogLocations")
+    .withIndex("by_account_code", (q) => q.eq("account", account))
+    .first();
+  if (synced === null) return;
+  const known = await ctx.db
+    .query("catalogLocations")
+    .withIndex("by_account_code", (q) =>
+      q.eq("account", account).eq("code", location),
+    )
+    .first();
+  if (known === null) {
+    throw new FleetError(
+      "VALIDATION",
+      `${JSON.stringify(location.slice(0, 64))} is not a location in account ${account}'s catalog`,
+    );
+  }
+}
+
+/**
  * The candidates from `from` on that can take this create, in order, with
  * the ones passed over. A candidate the pins rule out is filtered
  * (`pinned` counts them); one that can't take the create is skipped: a
