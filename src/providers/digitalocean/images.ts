@@ -194,9 +194,9 @@ export const images: NonNullable<FleetAdapter["images"]> = {
    * Deletes the whole image (`DELETE /v2/images/{id}`). With a location,
    * only where the image is held there: a region it isn't held in has
    * nothing of this row's to delete. Never a region-only delete: the
-   * snapshot's original region refuses one with a 422.
+   * snapshot's original region refuses one with a 422. Then its token tag
+   * goes, once nothing carries it.
    */
-  /** Deletes the image, then its token tag once nothing carries it. */
   async delete(ctx: AdapterContext, id: string, location?: string) {
     const n = numericId(id, "image");
     const got = await orNull(getRaw(ctx, String(n)));

@@ -27,14 +27,6 @@ const CODES: Record<string, ErrorClass> = {
 export const SNAPSHOT_PENDING = "snapshot_pending";
 
 /**
- * By code first, then: a 422 whose message mentions a lock is `busy` (a
- * locked droplet fails new actions with 422, per the audit; the exact
- * message is unverified, so the match is the word "lock" or "locked",
- * case-insensitive, never "block", "unlock" or "clock");
- * otherwise the common status classes (401/403 credentials, 404 notFound,
- * 409/423 busy, 429 rateLimited, 0/5xx transient, other 4xx validation).
- */
-/**
  * Field evidence (Task 19, `createDroplet.subnetUnavailable.json`): a
  * region's first droplet create on a new account was refused with this
  * message, as `not_found`, and the same create succeeded minutes later. A
@@ -51,6 +43,15 @@ const SUBNET_UNAVAILABLE = /^subnet status is not available\.?$/i;
  */
 const SIZE_UNAVAILABLE = /^size is not available in this region\.?$/i;
 
+/**
+ * The recorded messages above first, then by code, then: a 422 whose
+ * message mentions a lock is `busy` (a locked droplet fails new actions
+ * with 422, per the audit; the exact message is unverified, so the match
+ * is the word "lock" or "locked", case-insensitive, never "block",
+ * "unlock" or "clock");
+ * otherwise the common status classes (401/403 credentials, 404 notFound,
+ * 409/423 busy, 429 rateLimited, 0/5xx transient, other 4xx validation).
+ */
 export function classify(e: ProviderHttpError): ErrorClass {
   if (SUBNET_UNAVAILABLE.test(e.message.trim())) return "transient";
   if (e.status === 422 && SIZE_UNAVAILABLE.test(e.message.trim())) {
