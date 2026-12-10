@@ -34,7 +34,17 @@ export const SNAPSHOT_PENDING = "snapshot_pending";
  * otherwise the common status classes (401/403 credentials, 404 notFound,
  * 409/423 busy, 429 rateLimited, 0/5xx transient, other 4xx validation).
  */
+/**
+ * Field evidence (Task 19, `createDroplet.subnetUnavailable.json`): a
+ * region's first droplet create on a new account was refused with this
+ * message, as `not_found`, and the same create succeeded minutes later. A
+ * passing state of DigitalOcean's network, so `transient`: a create it
+ * refuses is left ambiguous (`unknown`) for reconciliation, never failed.
+ */
+const SUBNET_UNAVAILABLE = /^subnet status is not available\.?$/i;
+
 export function classify(e: ProviderHttpError): ErrorClass {
+  if (SUBNET_UNAVAILABLE.test(e.message.trim())) return "transient";
   return classifyByCode(CODES, e, (e) =>
     e.status === 422 && /\block(ed)?\b/i.test(e.message)
       ? "busy"

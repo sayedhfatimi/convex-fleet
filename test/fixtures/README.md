@@ -65,11 +65,12 @@ stay, with the fleet id and token of the test run.
 | --- | --- |
 | `aws/describeInstances.xml` | Documented: adapted from the EC2 API Reference example for `DescribeInstances`. Extended with a second reservation holding a stopped instance, written unindented with its elements in a different order (a `stateReason` before its `instanceState`); the fleet's carrier tags in the first instance's `tagSet`; and a `groupSet` per instance and per reservation. |
 
-### Recorded live (Task 19, 2026-12-10)
+### From the live run (Task 19, 2026-12-10)
 
-| File | Recorded |
+| File | Source |
 | --- | --- |
-| `linode/postShutdownLinodeInstance.busy.json` | `POST /v4/linode/instances/{id}/shutdown` sent right after a reboot: status 400, this body byte for byte. Linode kept answering it for about 50 s. |
+| `digitalocean/createDroplet.subnetUnavailable.json` | Field evidence, not byte for byte: the run kept only the classified failure, `notFound: subnet status is not available`, from `POST /v2/droplets` (a first create in fra1 on a new account). The body is DigitalOcean's documented error shape (`id`, `message`) with that `id` and message; the status, 404, follows from the class. |
+| `linode/postShutdownLinodeInstance.busy.json` | Recorded, byte for byte: `POST /v4/linode/instances/{id}/shutdown` sent right after a reboot: status 400, this body byte for byte. Linode kept answering it for about 50 s. |
 
 ### Sources by provider
 
@@ -79,4 +80,4 @@ stay, with the fleet id and token of the test run.
 | `aws` | EC2 API Reference (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/) examples; Service Quotas and Price List API References for the JSON replies. Replies the reference gives no example for are built from the documented response elements; the instance-type and Canonical image replies are marked UNVERIFIED in the test header until proven live. | none |
 | `vultr` | Vultr API v2 OpenAPI spec embedded in https://www.vultr.com/api/ (read 2026-12-10), the response example of the operation named. Error replies document only that a 4xx body is JSON with an `error` attribute. | `vultr/deleteInstance.locked`, `vultr/getInstance.unauthorizedIp`, `vultr/createInstance.invalidPlan` |
 | `linode` | `linode-api-openapi` 4.229.1 (github.com/linode/linode-api-openapi, `openapi.json`), the example reply of the named operation, adapted as the test header's table lists. | none |
-| `digitalocean` | `digitalocean/openapi` at main `f2177fe` (2026-12-09), files under `specification/`: the operation's response example, or the schema's per-field examples where the reply documents none. | none |
+| `digitalocean` | `digitalocean/openapi` at main `f2177fe` (2026-12-09), files under `specification/`: the operation's response example, or the schema's per-field examples where the reply documents none. | `digitalocean/createDroplet.subnetUnavailable` (live run, above) |

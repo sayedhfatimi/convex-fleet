@@ -306,6 +306,25 @@ describe("classify", () => {
     expect(err.retryAfter).toBe(7);
     expect(adapter.classify(err)).toBe(cls);
   });
+
+  // Field evidence (Task 19): a region's first droplet create on a new
+  // account was refused "subnet status is not available", classed
+  // notFound; the same create minutes later succeeded. A passing state of
+  // DigitalOcean's network is transient, so a create it refuses goes
+  // `unknown` (reconciliation settles it), never `failed`.
+  test("subnet status is not available is transient", () => {
+    const body = fx("createDroplet.subnetUnavailable") as {
+      id: string;
+      message: string;
+    };
+    expect(
+      adapter.classify({ status: 404, code: body.id, message: body.message }),
+    ).toBe("transient");
+    // Only that message: any other not_found stays notFound.
+    expect(
+      adapter.classify({ status: 404, code: "not_found", message: "gone" }),
+    ).toBe("notFound");
+  });
 });
 
 // ---------------------------------------------------------------------------
