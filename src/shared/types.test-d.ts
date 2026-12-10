@@ -33,6 +33,7 @@ import type {
   ResourceKind,
   ResourceStatus,
   SweepReport,
+  UsagePage,
   UsageReport,
 } from "./types.js";
 import {
@@ -49,6 +50,7 @@ import {
   type vFleetEvent,
   type vResourceInfo,
   type vSweepReport,
+  type vUsagePage,
   type vUsageReport,
 } from "./validators.js";
 
@@ -256,6 +258,7 @@ describe("validators mirror the types", () => {
     expectTypeOf<Infer<typeof vSweepReport>>().toEqualTypeOf<SweepReport>();
     expectTypeOf<Infer<typeof vAdoptReport>>().toEqualTypeOf<AdoptReport>();
     expectTypeOf<Infer<typeof vUsageReport>>().toEqualTypeOf<UsageReport>();
+    expectTypeOf<Infer<typeof vUsagePage>>().toEqualTypeOf<UsagePage>();
     expectTypeOf<Infer<typeof vAppCost>>().toEqualTypeOf<
       Omit<Cost, "source">
     >();

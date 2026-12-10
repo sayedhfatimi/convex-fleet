@@ -1,34 +1,22 @@
 import { v } from "convex/values";
 import { defined } from "../shared/defined.js";
-import { FleetError, MAX_BATCH, type ResourceKind } from "../shared/types.js";
+import {
+  FleetError,
+  MAX_BATCH,
+  type ResourceKind,
+  type UsagePage,
+} from "../shared/types.js";
 import { costUnits } from "../shared/units.js";
-import { vResourceKind } from "../shared/validators.js";
+import {
+  vResourceKind,
+  vUsageCursor,
+  vUsagePage,
+} from "../shared/validators.js";
 import type { Doc } from "./_generated/dataModel.js";
 import { query } from "./_generated/server.js";
 
 /** The kinds, in the order a read without `kind` goes through them. */
 const KINDS = vResourceKind.members.map((m) => m.value) as ResourceKind[];
-
-/** Where a read goes on: a kind and its page cursor (`null`: its start). */
-const vUsageCursor = v.object({
-  kind: vResourceKind,
-  page: v.union(v.string(), v.null()),
-});
-
-/**
- * One page's partial sums, by tenant, account, kind and currency (none for
- * an unknown cost): `ms` of running time and, priced, `units` of cost
- * (exact; `formatCostUnits` turns their sum into a decimal string).
- */
-const vUsagePart = v.object({
-  tenant: v.optional(v.string()),
-  account: v.string(),
-  kind: vResourceKind,
-  currency: v.optional(v.string()),
-  resources: v.number(),
-  ms: v.number(),
-  units: v.optional(v.string()),
-});
 
 type Row = Doc<"resources">;
 
@@ -52,20 +40,42 @@ function made(row: Row): boolean {
 }
 
 /**
- * Resource-hours and cost, one page at a time (the client's `usage` reads
- * every page and sums them).
+ * When a row stopped running, as far as the register knows: deleted, or
+ * first found missing (deleted behind the fleet's back; at most one sweep
+ * late); `undefined` while it runs.
+ */
+function endOf(row: Row): number | undefined {
+  const missing = row.observed?.missing
+    ? (row.observed.missingSince ?? row.observed.at)
+    : undefined;
+  if (row.deletedAt === undefined) return missing;
+  return missing === undefined
+    ? row.deletedAt
+    : Math.min(row.deletedAt, missing);
+}
+
+/**
+ * Resource-hours and cost, one page at a time (`fleet.usagePage`; the
+ * client's `usage` and `mergeUsage` sum the pages).
  *
- * A row counts from its `createdAt` to its `deletedAt` (or the period's end
- * while it lives), inside `[from, to)`, at its `costAtCreation`: `hourly`
- * where given, else `monthly / 730` per hour, with no monthly cap. Rows the
- * provider never made (no provider id: refused, failed, still requested)
- * count nothing; neither does a `failed` row.
+ * A row counts from `startedAt` (when the provider was first asked to make
+ * it, or it was adopted; `createdAt` on rows from before that field) to
+ * its `deletedAt`, or to when it was first found missing, or to the
+ * period's end while it runs, inside `[from, to)`, at its `costAtCreation`:
+ * `hourly` where given, else `monthly / 730` per hour, with no monthly cap.
+ * Rows the provider never made (no provider id: refused, failed, still
+ * requested) count nothing; neither does a `failed` row. A part's cost is
+ * exact (`units`); nothing is rounded here.
  *
  * Reads are indexed and bounded: per kind, `by_tenant` (`tenant`, `kind`,
  * `createdAt ≤ to`), or `by_kind_created` (`kind`, `createdAt ≤ to`) with no
- * tenant, `MAX_BATCH` rows a page. A row deleted before `from` is still
- * read, then skipped, because a row created long before `from` may still be
+ * tenant, `MAX_BATCH` rows a page (`startedAt ≥ createdAt`, so the range
+ * holds every row that ran). A row deleted before `from` is still read,
+ * then skipped, because a row created long before `from` may still be
  * running: a full read costs O(rows created before `to`) in its scope.
+ *
+ * The first page fixes the period's end (`to`, or now if earlier; never
+ * projected) and every later page takes it from the cursor.
  */
 export const page = query({
   args: {
@@ -73,41 +83,43 @@ export const page = query({
     kind: v.optional(vResourceKind),
     from: v.number(),
     to: v.number(),
-    cursor: v.union(vUsageCursor, v.null()),
+    cursor: v.optional(vUsageCursor),
   },
-  returns: v.object({
-    parts: v.array(vUsagePart),
-    /** Rows counted in hours whose cost is unknown. */
-    unpriced: v.array(v.string()),
-    /** `null` once every row has been read. */
-    next: v.union(vUsageCursor, v.null()),
-  }),
-  handler: async (ctx, a) => {
-    if (!(Number.isFinite(a.from) && Number.isFinite(a.to) && a.from <= a.to)) {
+  returns: vUsagePage,
+  handler: async (ctx, a): Promise<UsagePage> => {
+    const { from, tenant } = a;
+    if (
+      !(
+        Number.isSafeInteger(from) &&
+        Number.isSafeInteger(a.to) &&
+        from <= a.to
+      )
+    ) {
       throw new FleetError(
         "VALIDATION",
-        "a usage period needs finite times, from no later than to",
+        "a usage period needs whole-millisecond times, from no later than to",
       );
     }
-    // Never projected: a period ending later is counted up to now.
-    const to = Math.min(a.to, Date.now());
+    const to = a.cursor?.to ?? Math.max(from, Math.min(a.to, Date.now()));
     const kinds = a.kind === undefined ? KINDS : [a.kind];
-    const at = a.cursor ?? { kind: kinds[0] as ResourceKind, page: null };
-    const place = kinds.indexOf(at.kind);
-    if (place < 0) {
+    const kind = a.cursor?.kind ?? (kinds[0] as ResourceKind);
+    const place = kinds.indexOf(kind);
+    if (place < 0 || to < from) {
       throw new FleetError("VALIDATION", "a usage cursor from another read");
     }
-    const { tenant } = a;
     const table = ctx.db.query("resources");
     const range =
       tenant === undefined
         ? table.withIndex("by_kind_created", (q) =>
-            q.eq("kind", at.kind).lte("createdAt", to),
+            q.eq("kind", kind).lte("createdAt", to),
           )
         : table.withIndex("by_tenant", (q) =>
-            q.eq("tenant", tenant).eq("kind", at.kind).lte("createdAt", to),
+            q.eq("tenant", tenant).eq("kind", kind).lte("createdAt", to),
           );
-    const read = await range.paginate({ cursor: at.page, numItems: MAX_BATCH });
+    const read = await range.paginate({
+      cursor: a.cursor?.page ?? null,
+      numItems: MAX_BATCH,
+    });
 
     const parts = new Map<
       string,
@@ -125,7 +137,8 @@ export const page = query({
     for (const row of read.page) {
       if (!made(row)) continue;
       const ms =
-        Math.min(row.deletedAt ?? to, to) - Math.max(row.createdAt, a.from);
+        Math.min(endOf(row) ?? to, to) -
+        Math.max(row.startedAt ?? row.createdAt, from);
       if (ms <= 0) continue;
       const price = priceOf(row);
       if (price === null) unpriced.push(row._id);
@@ -152,17 +165,20 @@ export const page = query({
     }
 
     const following = kinds[place + 1];
-    const next = !read.isDone
-      ? { kind: at.kind, page: read.continueCursor }
+    const cursor = !read.isDone
+      ? { kind, page: read.continueCursor, to }
       : following === undefined
-        ? null
-        : { kind: following, page: null };
-    return {
+        ? undefined
+        : { kind: following, page: null, to };
+    return defined({
+      from,
+      to,
       parts: [...parts.values()].map(({ units, ...part }) =>
         units === undefined ? part : { ...part, units: units.toString() },
       ),
       unpriced,
-      next,
-    };
+      cursor,
+      done: cursor === undefined,
+    });
   },
 });

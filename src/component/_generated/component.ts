@@ -612,7 +612,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
           location?: string;
           name: string;
-          observed?: { at: number; missing?: true; state: string };
+          observed?: {
+            at: number;
+            missing?: true;
+            missingSince?: number;
+            state: string;
+          };
           pendingLocations?: Array<string>;
           protected: boolean;
           provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
@@ -620,6 +625,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           region?: string;
           reservedIp?: string;
           serverType?: string;
+          startedAt?: number;
           status:
             | "requested"
             | "creating"
@@ -687,7 +693,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
             location?: string;
             name: string;
-            observed?: { at: number; missing?: true; state: string };
+            observed?: {
+              at: number;
+              missing?: true;
+              missingSince?: number;
+              state: string;
+            };
             pendingLocations?: Array<string>;
             protected: boolean;
             provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
@@ -695,6 +706,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             region?: string;
             reservedIp?: string;
             serverType?: string;
+            startedAt?: number;
             status:
               | "requested"
               | "creating"
@@ -902,20 +914,24 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "query",
         "internal",
         {
-          cursor: {
+          cursor?: {
             kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
             page: string | null;
-          } | null;
+            to: number;
+          };
           from: number;
           kind?: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
           tenant?: string;
           to: number;
         },
         {
-          next: {
+          cursor?: {
             kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
             page: string | null;
-          } | null;
+            to: number;
+          };
+          done: boolean;
+          from: number;
           parts: Array<{
             account: string;
             currency?: string;
@@ -925,6 +941,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             tenant?: string;
             units?: string;
           }>;
+          to: number;
           unpriced: Array<string>;
         },
         Name

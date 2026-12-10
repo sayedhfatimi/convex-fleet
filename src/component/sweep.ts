@@ -46,7 +46,13 @@ import {
   pageKey,
   undecided,
 } from "./listing.js";
-import { holderOf, LIVE, recordCreated, startDelete } from "./resources.js";
+import {
+  holderOf,
+  LIVE,
+  missingNow,
+  recordCreated,
+  startDelete,
+} from "./resources.js";
 
 /**
  * The sweep: per declared account and kind, the provider's listing is
@@ -1171,7 +1177,7 @@ export const missing = internalMutation({
       }
       const reason = "missing: the provider no longer lists it";
       await ctx.db.patch(row._id, {
-        observed: { state: "missing", at: now, missing: true },
+        observed: missingNow(row.observed, now),
       });
       await ctx.db.insert(
         "sweepFindings",

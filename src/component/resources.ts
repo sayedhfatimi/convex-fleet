@@ -168,6 +168,20 @@ export async function rowOf(
   return await latestAttempt(ctx, row);
 }
 
+/**
+ * A row's `observed` once its resource is found missing: `missingSince`
+ * stays the first time it was missed while later reads still miss it.
+ */
+export function missingNow(
+  observed: Row["observed"],
+  now: number,
+): NonNullable<Row["observed"]> {
+  const since = observed?.missing
+    ? (observed.missingSince ?? observed.at)
+    : now;
+  return { state: "missing", at: now, missing: true, missingSince: since };
+}
+
 /** A row as callers see it. */
 export function toInfo(row: Row): ResourceInfo {
   return defined({
@@ -195,6 +209,7 @@ export function toInfo(row: Row): ResourceInfo {
     pendingLocations: row.pendingLocations,
     costAtCreation: row.costAtCreation,
     createdAt: row.createdAt,
+    startedAt: row.startedAt,
     bootedAt: row.boot?.bootedAt,
     deletedAt: row.deletedAt,
     failure: row.failure,
@@ -747,6 +762,7 @@ export const markCreating = internalMutation({
         boot: tokenHash === undefined ? undefined : { ...row.boot, tokenHash },
         nextCheckAt: now + CREATING_STUCK_MS,
         madeAt: now,
+        startedAt: row.startedAt ?? now,
         firewalls: firewalls?.length ? firewalls : undefined,
         keyRows: keyRows?.length ? keyRows : undefined,
         image,
@@ -1596,9 +1612,7 @@ export const imageRefreshed = internalMutation({
     const locations = row.imageLocations ?? [];
     await ctx.db.patch(rowId, {
       observed:
-        state === null
-          ? { state: "missing", at: now, missing: true }
-          : { state, at: now },
+        state === null ? missingNow(row.observed, now) : { state, at: now },
       ...(held.length > 0
         ? {
             imageLocations: [

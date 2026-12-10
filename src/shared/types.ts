@@ -344,8 +344,17 @@ export type Cost = {
   source: "catalog" | "app" | "unknown";
 };
 
-/** What the provider last reported, and when. `missing`: it no longer lists it. */
-export type Observed = { state: string; at: number; missing?: true };
+/**
+ * What the provider last reported, and when. `missing`: it no longer lists
+ * it; `missingSince`: when it was first found missing (kept while later
+ * reads still miss it; usage stops counting there).
+ */
+export type Observed = {
+  state: string;
+  at: number;
+  missing?: true;
+  missingSince?: number;
+};
 
 export type ResourceInfo = {
   id: string;
@@ -380,6 +389,8 @@ export type ResourceInfo = {
   pendingLocations?: string[];
   costAtCreation?: Cost;
   createdAt: number;
+  /** When the provider was first asked to make it (or it was adopted); usage counts from here. */
+  startedAt?: number;
   bootedAt?: number;
   deletedAt?: number;
   failure?: string;
@@ -432,8 +443,9 @@ export const MAX_REPORT_FINDINGS = 1000;
 // ---------------------------------------------------------------------------
 
 /**
- * What `usage` counts: rows that overlap `[from, to)` (ms since the epoch),
- * of one tenant (absent: every tenant) and one kind (absent: every kind).
+ * What `usage` counts: rows that overlap `[from, to)` (whole ms since the
+ * epoch), of one tenant (absent: every tenant) and one kind (absent: every
+ * kind).
  */
 export type UsageQuery = {
   tenant?: string;
@@ -463,14 +475,59 @@ export type UsageLine = {
 /**
  * What `usage` returns: the lines, ordered by tenant (rows with none
  * first), account, kind and currency (unpriced first), and the ids of the
- * rows counted in hours with an unknown cost. `to` is the period's end as
- * counted: the one asked for, or the time of the read if that is earlier.
+ * rows counted in hours with an unknown cost (the first
+ * `MAX_USAGE_UNPRICED`; `moreUnpriced` when there were more). `to` is the
+ * period's end as counted: the one asked for, or the time of the first
+ * page's read if that is earlier.
  */
 export type UsageReport = {
   from: number;
   to: number;
   lines: UsageLine[];
   unpriced: string[];
+  moreUnpriced: boolean;
+};
+
+/** The most unpriced row ids one usage report lists. */
+export const MAX_USAGE_UNPRICED = 1000;
+
+/**
+ * Where a usage read goes on: pass it back as is. It carries the period's
+ * end as the first page counted it, so every page of one read agrees.
+ */
+export type UsageCursor = {
+  kind: ResourceKind;
+  page: string | null;
+  to: number;
+};
+
+/**
+ * One page's partial sums for one line's key: `ms` of running time and,
+ * priced, `units`, the exact cost as an integer string (in units of
+ * 10^-20 / (3 600 000 × 730) of the currency). Pages are merged by
+ * `mergeUsage`, which sums them exactly and rounds each line once.
+ */
+export type UsagePart = {
+  tenant?: string;
+  account: string;
+  kind: ResourceKind;
+  currency?: string;
+  resources: number;
+  ms: number;
+  units?: string;
+};
+
+/**
+ * One page of a usage read (`usagePage`): its partial sums, the unpriced
+ * row ids it read, and the `cursor` for the next page (absent once `done`).
+ */
+export type UsagePage = {
+  from: number;
+  to: number;
+  parts: UsagePart[];
+  unpriced: string[];
+  cursor?: UsageCursor;
+  done: boolean;
 };
 
 // ---------------------------------------------------------------------------

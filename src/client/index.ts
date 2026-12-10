@@ -31,6 +31,7 @@ import {
   FleetError,
   type FleetOptions,
   type HandleRef,
+  MAX_USAGE_UNPRICED,
   type ProviderCredentials,
   type ProviderName,
   type QueryOrAction,
@@ -38,7 +39,9 @@ import {
   type ResourceKind,
   type ResourceStatus,
   type SweepReport,
+  type UsageCursor,
   type UsageLine,
+  type UsagePage,
   type UsageQuery,
   type UsageReport,
 } from "../shared/types.js";
@@ -82,7 +85,10 @@ export type {
   ResourceStatus,
   SweepFinding,
   SweepReport,
+  UsageCursor,
   UsageLine,
+  UsagePage,
+  UsagePart,
   UsageQuery,
   UsageReport,
 } from "../shared/types.js";
@@ -93,6 +99,7 @@ export {
   MAX_ADOPT_IDS,
   MAX_CATALOG_READ,
   MAX_REPORT_FINDINGS,
+  MAX_USAGE_UNPRICED,
 } from "../shared/types.js";
 export {
   bootScriptArgs,
@@ -104,6 +111,7 @@ export {
   vFleetEvent,
   vResourceInfo,
   vSweepReport,
+  vUsagePage,
   vUsageReport,
 } from "../shared/validators.js";
 
@@ -258,6 +266,11 @@ type ActionCtx = Pick<
 // context, so each method takes either; the calls themselves are the same.
 type RunQueryCtx = QueryCtx | MutationCtx | ActionCtx;
 type RunMutationCtx = MutationCtx | ActionCtx;
+/** An action's ctx only (a query or mutation ctx has no `runAction`). */
+type RunActionCtx = Pick<
+  GenericActionCtx<GenericDataModel>,
+  "runQuery" | "runAction"
+>;
 
 const asQuery = (ctx: RunQueryCtx) => ctx as QueryCtx;
 const asMutation = (ctx: RunMutationCtx) => ctx as MutationCtx;
@@ -562,89 +575,63 @@ export class Fleet {
   }
 
   /**
-   * Resource-hours and cost over `[from, to)` (ms since the epoch), by
-   * tenant, account, kind and currency, for one tenant (or every tenant)
-   * and one kind (or every kind).
+   * Resource-hours and cost over `[from, to)` (whole ms since the epoch),
+   * by tenant, account, kind and currency, for one tenant (or every
+   * tenant) and one kind (or every kind). It takes an **action** ctx: each
+   * page is its own query (its own transaction and read limits), and the
+   * totals are summed here, so a long register history never meets one
+   * transaction's limits. From a query, page with `usagePage` instead.
    *
-   * A row counts from its `createdAt` to its `deletedAt`, or to `to` while
-   * it lives, at its `costAtCreation`: the `hourly` figure where there is
-   * one, else `monthly / 730` per hour, with no monthly cap. Costs are
-   * summed exactly and rounded half up to six places once, per line. A row
-   * whose cost is unknown counts in hours on a line with no cost, and is
-   * listed in `unpriced`, never costed at zero. A row the provider never
-   * made (refused or failed) counts nothing; an `unknown` one counts, from
-   * its `createdAt`, once reconciliation finds its resource; an adopted one
-   * counts from its adoption. A period ending after now is
-   * counted up to now, never projected. `VALIDATION` unless `from` is no
-   * later than `to`.
+   * A row counts from `startedAt` (when the provider was first asked to
+   * make it, so time spent queued is not billed; for an adopted row, its
+   * adoption) to its `deletedAt`, or to when the sweep first found its
+   * resource missing (deleted behind the fleet's back; at most one sweep
+   * late), or to `to` while it runs, at its `costAtCreation`: the `hourly`
+   * figure where there is one, else `monthly / 730` per hour, with no
+   * monthly cap. Each line's cost is summed exactly across every row and
+   * page, then rounded half up to six places once, so paging never changes
+   * a total. A row whose cost is unknown counts in hours on a line with no
+   * cost and is listed in `unpriced` (the first `MAX_USAGE_UNPRICED`;
+   * `moreUnpriced` past that), never costed at zero. A row the provider
+   * never made (refused or failed) counts nothing; an `unknown` one counts
+   * once reconciliation finds its resource. A period ending after now is
+   * counted up to now, never projected. `VALIDATION` unless `from` and `to`
+   * are whole milliseconds with `from` no later than `to`.
    *
-   * It reads every row of its scope created before `to`, a page at a time,
-   * including rows deleted long before `from`: the cost grows with the
-   * register's history. Called from an action, each page is its own
-   * transaction; from a query or mutation, every page counts against that
-   * one function's read limits.
+   * It reads every row of its scope created before `to`, including rows
+   * deleted long before `from`, so its cost grows with the register's
+   * history.
    */
-  async usage(ctx: RunQueryCtx, input: UsageQuery): Promise<UsageReport> {
-    const { tenant, kind, from } = input;
-    if (
-      !(Number.isFinite(from) && Number.isFinite(input.to) && from <= input.to)
-    ) {
-      invalid("a usage period needs finite times, from no later than to");
-    }
-    const to = Math.max(from, Math.min(input.to, Date.now()));
-    type Sum = Omit<UsageLine, "hours" | "cost"> & {
-      ms: number;
-      units?: bigint;
-    };
-    const sums = new Map<string, Sum>();
-    const unpriced: string[] = [];
-    type Cursor = { kind: ResourceKind; page: string | null } | null;
-    let cursor: Cursor = null;
+  async usage(ctx: RunActionCtx, input: UsageQuery): Promise<UsageReport> {
+    const sum = new UsageSum();
+    let cursor: UsageCursor | undefined;
     do {
-      const page: {
-        parts: (Omit<Sum, "units"> & { units?: string })[];
-        unpriced: string[];
-        next: Cursor;
-      } = await asQuery(ctx).runQuery(
-        this.component.usage.page,
-        defined({ tenant, kind, from, to, cursor }),
-      );
-      for (const { units, ...part } of page.parts) {
-        const key = JSON.stringify([
-          part.tenant ?? null,
-          part.account,
-          part.kind,
-          part.currency ?? null,
-        ]);
-        const sum = sums.get(key) ?? { ...part, resources: 0, ms: 0 };
-        sum.resources += part.resources;
-        sum.ms += part.ms;
-        if (units !== undefined) sum.units = (sum.units ?? 0n) + BigInt(units);
-        sums.set(key, sum);
-      }
-      unpriced.push(...page.unpriced);
-      cursor = page.next;
-    } while (cursor !== null);
-    const rank = (l: Sum) => [
-      l.tenant === undefined ? "0" : `1${l.tenant}`,
-      l.account,
-      l.kind,
-      l.currency === undefined ? "0" : `1${l.currency}`,
-    ];
-    const lines = [...sums.values()]
-      .sort((a, b) => {
-        const [x, y] = [rank(a), rank(b)];
-        const i = x.findIndex((part, n) => part !== y[n]);
-        return i < 0 ? 0 : (x[i] as string) < (y[i] as string) ? -1 : 1;
-      })
-      .map(({ ms, units, ...line }) =>
-        defined({
-          ...line,
-          hours: ms / 3_600_000,
-          cost: units === undefined ? undefined : formatCostUnits(units),
-        }),
-      );
-    return { from, to, lines, unpriced };
+      const page = await this.usagePage(ctx as ActionCtx, {
+        ...input,
+        cursor,
+      });
+      sum.add(page);
+      cursor = page.cursor;
+    } while (cursor !== undefined);
+    return sum.report();
+  }
+
+  /**
+   * One page of `usage`, for a query (reactive) or the app's own action:
+   * partial sums (`parts`, exact) and the unpriced rows read, with the
+   * `cursor` for the next page, absent once `done`. Pass the same input
+   * and the cursor back for each next page; the first page fixes the
+   * period's end for all of them. `mergeUsage(pages)` gives what `usage`
+   * would. Each page reads at most 500 rows.
+   */
+  async usagePage(
+    ctx: RunQueryCtx,
+    input: UsageQuery & { cursor?: UsageCursor },
+  ): Promise<UsagePage> {
+    return await asQuery(ctx).runQuery(
+      this.component.usage.page,
+      defined({ ...input }),
+    );
   }
 
   /**
@@ -832,6 +819,83 @@ export class Fleet {
       runId,
     });
   }
+}
+
+/** Sums usage pages exactly, then rounds each line once. */
+class UsageSum {
+  private period?: { from: number; to: number };
+  private sums = new Map<
+    string,
+    Omit<UsageLine, "hours" | "cost"> & { ms: number; units?: bigint }
+  >();
+  private unpriced: string[] = [];
+  private moreUnpriced = false;
+
+  add(page: UsagePage): void {
+    if (this.period === undefined) {
+      this.period = { from: page.from, to: page.to };
+    } else if (page.from !== this.period.from || page.to !== this.period.to) {
+      invalid("usage pages from different reads can't be merged");
+    }
+    for (const { units, ...part } of page.parts) {
+      const key = JSON.stringify([
+        part.tenant ?? null,
+        part.account,
+        part.kind,
+        part.currency ?? null,
+      ]);
+      const sum = this.sums.get(key) ?? { ...part, resources: 0, ms: 0 };
+      sum.resources += part.resources;
+      sum.ms += part.ms;
+      if (units !== undefined) sum.units = (sum.units ?? 0n) + BigInt(units);
+      this.sums.set(key, sum);
+    }
+    for (const id of page.unpriced) {
+      if (this.unpriced.length < MAX_USAGE_UNPRICED) this.unpriced.push(id);
+      else this.moreUnpriced = true;
+    }
+  }
+
+  report(): UsageReport {
+    if (this.period === undefined) invalid("no usage pages to merge");
+    const rank = (l: Omit<UsageLine, "hours" | "cost">) => [
+      l.tenant === undefined ? "0" : `1${l.tenant}`,
+      l.account,
+      l.kind,
+      l.currency === undefined ? "0" : `1${l.currency}`,
+    ];
+    const lines = [...this.sums.values()]
+      .sort((a, b) => {
+        const [x, y] = [rank(a), rank(b)];
+        const i = x.findIndex((part, n) => part !== y[n]);
+        return i < 0 ? 0 : (x[i] as string) < (y[i] as string) ? -1 : 1;
+      })
+      .map(({ ms, units, ...line }) =>
+        defined({
+          ...line,
+          hours: ms / 3_600_000,
+          cost: units === undefined ? undefined : formatCostUnits(units),
+        }),
+      );
+    return {
+      ...this.period,
+      lines,
+      unpriced: this.unpriced,
+      moreUnpriced: this.moreUnpriced,
+    };
+  }
+}
+
+/**
+ * Every page of one usage read (`usagePage`, followed to `done`) as the
+ * report `usage` gives: parts summed exactly, each line's cost rounded
+ * half up to six places once. `VALIDATION` for no pages, or pages of
+ * different reads.
+ */
+export function mergeUsage(pages: UsagePage[]): UsageReport {
+  const sum = new UsageSum();
+  for (const page of pages) sum.add(page);
+  return sum.report();
 }
 
 /** For each account, the **names** of the env vars holding its credentials. */

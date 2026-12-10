@@ -117,6 +117,12 @@ export default defineSchema({
      * never taken as gone.
      */
     madeAt: v.optional(v.number()),
+    /**
+     * When the provider was first asked to make it (the `creating`
+     * transition), or when it was adopted or materialised; never
+     * overwritten. Usage counts from here.
+     */
+    startedAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
     /** Scrubbed. */
     failure: v.optional(v.string()),

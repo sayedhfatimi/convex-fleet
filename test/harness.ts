@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import {
+  type GenericActionCtx,
   type GenericSchema,
   makeFunctionReference,
   type SchemaDefinition,
@@ -16,6 +17,7 @@ import { registerAdapter } from "../src/providers/registry.js";
 import type { ProviderName } from "../src/shared/types.js";
 import { register } from "../src/test.js";
 import appSchema from "./app/schema.js";
+import { script } from "./app/script.js";
 
 const appModules = import.meta.glob("./app/**/*.*s");
 
@@ -41,6 +43,20 @@ export const bootRender = makeFunctionReference<"query">(
 export const onEvent = makeFunctionReference<"mutation">(
   "hooks:onEvent",
 ) as unknown as NonNullable<FleetOptions["onEvent"]>;
+
+const actRun = makeFunctionReference<"action">("act:run");
+
+/**
+ * Runs `fn` inside an app action (`test/app/act.ts`), with a real action
+ * ctx: each `runQuery` there is its own transaction.
+ */
+export async function inAction<T>(
+  t: TestConvex<SchemaDefinition<GenericSchema, boolean>>,
+  fn: (ctx: GenericActionCtx<never>) => Promise<T>,
+): Promise<T> {
+  script.act = fn;
+  return (await t.action(actRun, {})) as T;
+}
 
 export const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
 export const SECOND = 1000;
@@ -218,8 +234,13 @@ export function setup(o: SetupOptions = {}) {
     return id;
   };
 
+  /** Runs `fn` with an app action's ctx. */
+  const act = <T>(fn: (ctx: GenericActionCtx<never>) => Promise<T>) =>
+    inAction(t, fn);
+
   return {
     t,
+    act,
     component,
     fake,
     fleet,

@@ -7,6 +7,7 @@ import {
   BOOT_URL_BASE,
   credentialsQuery,
   HOUR,
+  inAction,
   NOW,
   setup,
 } from "../../test/harness.js";
@@ -408,9 +409,13 @@ describe("the client against the component", () => {
     );
     expect(listed.page.map((r) => r.id)).toEqual([id]);
 
-    vi.setSystemTime(NOW + HOUR);
-    const used = await t.run((ctx) =>
-      fleet.usage(ctx, { tenant: "acme", from: NOW, to: NOW + HOUR }),
+    // Billed from when the provider was asked (the fake's queue ran on
+    // fake time first).
+    const from = info?.startedAt as number;
+    vi.setSystemTime(from + HOUR);
+    // From the app's own action, as `usage` is called.
+    const used = await inAction(t, (ctx) =>
+      fleet.usage(ctx, { tenant: "acme", from, to: from + HOUR }),
     );
     expect(used.lines).toEqual([
       {
@@ -515,9 +520,11 @@ describe("the client's exports", () => {
         "MAX_ADOPT_IDS",
         "MAX_CATALOG_READ",
         "MAX_REPORT_FINDINGS",
+        "MAX_USAGE_UNPRICED",
         "bootScriptArgs",
         "credentialsArgs",
         "envCredentials",
+        "mergeUsage",
         "onEventArgs",
         "vAdoptReport",
         "vAvailability",
@@ -525,6 +532,7 @@ describe("the client's exports", () => {
         "vFleetEvent",
         "vResourceInfo",
         "vSweepReport",
+        "vUsagePage",
         "vUsageReport",
       ].sort(),
     );

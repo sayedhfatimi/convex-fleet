@@ -177,6 +177,7 @@ export const claim = internalMutation({
       adopted: false,
       createdAt: now,
       madeAt: now,
+      startedAt: now,
       nextCheckAt: now + CREATING_STUCK_MS,
     });
     return { status: "claimed" as const, rowId, token };

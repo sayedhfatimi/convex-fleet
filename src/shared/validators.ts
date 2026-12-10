@@ -172,6 +172,7 @@ export const vObserved = v.object({
   state: v.string(),
   at: v.number(),
   missing: v.optional(v.literal(true)),
+  missingSince: v.optional(v.number()),
 });
 
 export const vResourceInfo = v.object({
@@ -199,6 +200,7 @@ export const vResourceInfo = v.object({
   pendingLocations: v.optional(v.array(v.string())),
   costAtCreation: v.optional(vCost),
   createdAt: v.number(),
+  startedAt: v.optional(v.number()),
   bootedAt: v.optional(v.number()),
   deletedAt: v.optional(v.number()),
   failure: v.optional(v.string()),
@@ -220,6 +222,32 @@ export const vUsageReport = v.object({
   to: v.number(),
   lines: v.array(vUsageLine),
   unpriced: v.array(v.string()),
+  moreUnpriced: v.boolean(),
+});
+
+export const vUsageCursor = v.object({
+  kind: vResourceKind,
+  page: v.union(v.string(), v.null()),
+  to: v.number(),
+});
+
+export const vUsagePart = v.object({
+  tenant: v.optional(v.string()),
+  account: v.string(),
+  kind: vResourceKind,
+  currency: v.optional(v.string()),
+  resources: v.number(),
+  ms: v.number(),
+  units: v.optional(v.string()),
+});
+
+export const vUsagePage = v.object({
+  from: v.number(),
+  to: v.number(),
+  parts: v.array(vUsagePart),
+  unpriced: v.array(v.string()),
+  cursor: v.optional(vUsageCursor),
+  done: v.boolean(),
 });
 
 export const vSweepFinding = v.object({

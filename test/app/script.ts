@@ -1,3 +1,4 @@
+import type { GenericActionCtx } from "convex/server";
 import type { Value } from "convex/values";
 import type { FleetEvent } from "../../src/shared/types.js";
 
@@ -34,6 +35,8 @@ export const script: {
   events: FleetEvent[];
   /** What `hooks:onEventOther` received. */
   otherEvents: FleetEvent[];
+  /** What `act:run` does with its action ctx. */
+  act: (ctx: GenericActionCtx<never>) => Promise<unknown>;
 } = {
   calls: [],
   respond: () => ({ token: TEST_TOKEN }),
@@ -42,6 +45,7 @@ export const script: {
     `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST '${call.bootedUrl}'\n`,
   events: [],
   otherEvents: [],
+  act: async () => null,
 };
 
 export function resetScript(): void {
@@ -52,4 +56,5 @@ export function resetScript(): void {
     `#!/bin/sh\n# ${SCRIPT_MARKER}\ncurl -X POST '${call.bootedUrl}'\n`;
   script.events = [];
   script.otherEvents = [];
+  script.act = async () => null;
 }

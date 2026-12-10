@@ -921,6 +921,7 @@ async function decideOne(
       costAtCreation: run.cost ?? { currency: "", source: "unknown" as const },
       createdAt: now,
       madeAt: now,
+      startedAt: now,
     }),
   );
 
