@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 (unreleased)
+## 0.1.1 (2026-12-10)
 
 - **Retention**, opt in: `retention: { rows?, sweep? }` in the options, each a duration ([The register](https://convex-fleet.dev/the-register/#retention), [The sweep](https://convex-fleet.dev/the-sweep/#retention)). Without it, nothing is purged, as in 0.1.0.
   - `rows`, at least `1d` (shorter is refused with `VALIDATION`): `tick` purges register rows that became `deleted` or `failed` longer ago, in bounded batches scheduled after its reconciliation, each in its own transaction (at most 50 writes a tick). It never purges a protected row, a live row, a row whose resource may still exist (an `unverifiable` create, or a row whose resource a sweep listed once it had ended, even if it was `failed` then and deleted since, until the sweep deletes it or two complete listings at least an hour apart no longer have it; this needs the sweep to run over every account and kind you retain), or a failover chain while any attempt in it is live; a chain goes only whole, and one longer than 50 rows is kept. A row that ended before 0.1.1 is counted from when retention first sees it. Purged rows drop out of `usage`.
