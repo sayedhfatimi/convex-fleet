@@ -1,6 +1,7 @@
 import { AwsClient } from "aws4fetch";
 import { ProviderCallError } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
+import { malformedReply } from "../../shared/paging.js";
 import { FleetError } from "../../shared/types.js";
 import { xmlChild, xmlChildText, xmlItems } from "../../shared/xml.js";
 import type { AdapterContext } from "../types.js";
@@ -133,7 +134,8 @@ export function tagSpecParams(
  * An EC2 Query call in `region`: `Action`, `Version` and `params` as a
  * form-encoded POST body. Returns the reply's root element's inner XML
  * (`<ActionResponse>`), whose children the caller reads with
- * `xmlChild`/`xmlItems`. `secrets` are scrubbed from any error besides the
+ * `xmlChild`/`xmlItems`; a 2xx without that root throws a transient
+ * `malformed_reply`. `secrets` are scrubbed from any error besides the
  * credentials (say, the encoded boot script).
  */
 export async function ec2(
@@ -159,7 +161,11 @@ export async function ec2(
     ...(secrets ? { secrets } : {}),
   });
   const text = await res.text();
-  return xmlChild(text, `${action}Response`) ?? "";
+  const root = xmlChild(text, `${action}Response`);
+  // A 2xx without its root (a proxy's page, a changed shape) is not an
+  // empty reply: read as one, a Describe would list nothing.
+  if (root === undefined) throw malformedReply(`EC2 ${action}`);
+  return root;
 }
 
 /** One page of an EC2 `Describe*` listing: its items under `setTag`, and `nextToken`. */

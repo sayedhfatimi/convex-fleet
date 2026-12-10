@@ -1074,6 +1074,61 @@ describe("firewalls", () => {
 
 // ---------------------------------------------------------------------------
 
+describe("firewalls: outbound omitted vs empty", () => {
+  const input = {
+    name: "web",
+    inbound: [
+      { protocol: "tcp" as const, ports: "22", sources: ["0.0.0.0/0"] },
+    ],
+    fleetId: FLEET,
+    token: TOKEN,
+  };
+  const inRule = {
+    direction: "in",
+    protocol: "tcp",
+    port: "22",
+    source_ips: ["0.0.0.0/0"],
+  };
+
+  test("omitted: no out rules, which Hetzner reads as all outbound allowed", async () => {
+    const { ctx, left } = stub([
+      {
+        method: "POST",
+        path: "/firewalls",
+        body: {
+          name: `web-cf-${FLEET}-${TOKEN}`,
+          labels: CARRIER,
+          rules: [inRule],
+        },
+        status: 201,
+        reply: fx("createFirewall"),
+      },
+      {
+        method: "POST",
+        path: "/firewalls/38/actions/set_rules",
+        body: { rules: [inRule] },
+        status: 201,
+        reply: fx("setFirewallRules"),
+      },
+    ]);
+    await firewalls.create(ctx, input);
+    await firewalls.update(ctx, "38", { inbound: input.inbound });
+    expect(left()).toBe(0);
+  });
+
+  test("[] (deny all) can't be expressed: CAPABILITY before any request", async () => {
+    const { ctx } = stub([]);
+    for (const p of [
+      firewalls.create(ctx, { ...input, outbound: [] }),
+      firewalls.update(ctx, "38", { inbound: input.inbound, outbound: [] }),
+    ]) {
+      expect(await thrown(p)).toMatchObject({
+        data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+      });
+    }
+  });
+});
+
 describe("SSH keys", () => {
   test("create carries the carrier in labels and name", async () => {
     const { ctx, left } = stub([
@@ -1534,5 +1589,105 @@ describe("catalog", () => {
     expect(left()).toBe(0);
     expect(warn).toHaveBeenCalledOnce();
     expect(warn.mock.calls[0]?.[0]).toMatch(/20-page cap/);
+  });
+});
+
+describe("listings that are cut or malformed", () => {
+  const lookups: [
+    string,
+    string,
+    string,
+    Record<string, string>,
+    (ctx: AdapterContext) => Promise<unknown>,
+  ][] = [
+    [
+      "servers",
+      "/servers",
+      "servers",
+      {},
+      (ctx) => servers.findByToken(ctx, TOKEN),
+    ],
+    [
+      "reserved IPs",
+      "/primary_ips",
+      "primary_ips",
+      {},
+      (ctx) => ips.findByToken(ctx, TOKEN),
+    ],
+    [
+      "firewalls",
+      "/firewalls",
+      "firewalls",
+      {},
+      (ctx) => firewalls.findByToken(ctx, TOKEN),
+    ],
+    [
+      "SSH keys",
+      "/ssh_keys",
+      "ssh_keys",
+      {},
+      (ctx) => keys.findByToken(ctx, TOKEN),
+    ],
+    [
+      "images",
+      "/images",
+      "images",
+      { type: "snapshot" },
+      (ctx) => images.findByToken(ctx, TOKEN),
+    ],
+  ];
+
+  test.each(lookups)(
+    "%s: a token lookup whose page says more follow, with no match, throws a transient incomplete_listing error",
+    async (_kind, path, key, query, find) => {
+      const { ctx, left } = stub([
+        {
+          method: "GET",
+          path,
+          query: { ...query, ...BY_TOKEN },
+          reply: {
+            [key]: [],
+            meta: { pagination: { page: 1, per_page: 50, next_page: 2 } },
+          },
+        },
+      ]);
+      const e = (await thrown(find(ctx))) as ProviderCallError;
+      expect(e).toBeInstanceOf(ProviderCallError);
+      expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+      expect(hz.classify(e)).toBe("transient");
+      expect(left()).toBe(0);
+    },
+  );
+
+  test.each(lookups)(
+    "%s: a 2xx listing without its items throws a transient malformed_reply error",
+    async (_kind, path, _key, query, find) => {
+      const { ctx, left } = stub([
+        {
+          method: "GET",
+          path,
+          query: { ...query, ...BY_TOKEN },
+          reply: { meta: { pagination: { page: 1, next_page: null } } },
+        },
+      ]);
+      const e = (await thrown(find(ctx))) as ProviderCallError;
+      expect(e).toBeInstanceOf(ProviderCallError);
+      expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
+      expect(hz.classify(e)).toBe("transient");
+      expect(left()).toBe(0);
+    },
+  );
+
+  test("a catalog listing whose reply has no items is malformed, not empty", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "/locations",
+        query: { page: "1", per_page: "50" },
+        reply: { meta: { pagination: { page: 1, next_page: null } } },
+      },
+    ]);
+    const e = await thrown(hz.catalog.locations(ctx));
+    expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
   });
 });

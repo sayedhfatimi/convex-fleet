@@ -25,15 +25,17 @@ export type Needs = {
 /**
  * The capability a provider lacks for a create, by name, or `null` when it
  * has them all: `firewalls`, `firewalls.outbound` (a declared firewall with
- * outbound rules), `sshKeys`, `reservedIps`, `images`.
+ * an `outbound`: rules, or `[]` to deny all), `sshKeys`, `reservedIps`,
+ * `images`.
  */
 export function unsupported(caps: Capabilities, need: Needs): string | null {
   const firewalls = need.firewalls ?? [];
   if (firewalls.length > 0) {
     if (!caps.firewalls) return "firewalls";
+    // `outbound: []` denies all outbound: a rule set too.
     if (
       !caps.firewalls.outbound &&
-      firewalls.some((f) => (f.outbound?.length ?? 0) > 0)
+      firewalls.some((f) => f.outbound !== undefined)
     ) {
       return "firewalls.outbound";
     }

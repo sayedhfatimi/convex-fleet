@@ -289,14 +289,17 @@ describe("declared firewalls and key sets", () => {
         rows.find((r) => r.account === server.account)?._id,
       ]);
     }
+    // By server name: the two accounts' creates may run in either order.
     const creates = callsOf(s.fake, "servers.create").map((c) =>
-      argOf<{ firewallIds: string[]; location: string }>(c),
+      argOf<{ firewallIds: string[]; name: string }>(c),
     );
-    expect(creates.map((c) => c.firewallIds)).toEqual([
-      [byAccount.get("main")],
-      [byAccount.get("main")],
-      [byAccount.get("other")],
-    ]);
+    expect(
+      Object.fromEntries(creates.map((c) => [c.name, c.firewallIds])),
+    ).toEqual({
+      "web-1": [byAccount.get("main")],
+      "web-2": [byAccount.get("main")],
+      "web-3": [byAccount.get("other")],
+    });
     resetAdapters();
 
     // Location scope (AWS: a security group per region).
@@ -495,6 +498,27 @@ describe("declared firewalls and key sets", () => {
     });
     expect(await s.rows("resources")).toEqual([]);
     expect(s.fake.calls).toEqual([]);
+  });
+
+  test("outbound [] (deny all) on a provider without outbound rules throws CAPABILITY", async () => {
+    const s = setup({
+      provider: "vultr",
+      capabilities: { firewalls: { attach: "atCreate", outbound: false } },
+      options: { firewalls: [{ ...WEB, outbound: [] }] },
+    });
+    await expect(s.create({ firewalls: ["web"] })).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+    });
+    expect(await s.rows("resources")).toEqual([]);
+    expect(s.fake.calls).toEqual([]);
+  });
+
+  test("outbound [] reaches the provider as deny all, not as omitted", async () => {
+    const s = setup({ options: { firewalls: [{ ...WEB, outbound: [] }] } });
+    await s.created({ firewalls: ["web"] });
+    const made = s.fake.calls.filter((c) => c.method === "firewalls.create");
+    expect(made).toHaveLength(1);
+    expect(made[0]?.args[0]).toMatchObject({ outbound: [] });
   });
 
   test("an undeclared firewall or key set is refused", async () => {

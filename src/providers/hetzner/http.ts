@@ -3,7 +3,7 @@ import {
   ProviderCallError,
 } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
-import { MAY_BE_INCOMPLETE } from "../../shared/paging.js";
+import { itemsAt, MAY_BE_INCOMPLETE } from "../../shared/paging.js";
 import { LABEL_FLEET, LABEL_TOKEN } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext } from "../types.js";
@@ -127,8 +127,7 @@ export async function listPage(
   const body = await call(ctx, "GET", path, {
     query: { ...query, page, per_page: String(PER_PAGE) },
   });
-  const listed = body?.[key];
-  const items = Array.isArray(listed) ? listed.filter(isObject) : [];
+  const items = itemsAt(body, key, `GET ${path}`).filter(isObject);
   const meta = body?.meta;
   const pagination = isObject(meta) ? meta.pagination : undefined;
   if (!isObject(pagination)) {

@@ -84,3 +84,30 @@ export function completeItems<T>(
     message: `${what}: the listing was cut short, so it is not used`,
   });
 }
+
+/** The code of the error a 2xx reply without the shape it must have throws. */
+export const MALFORMED_REPLY = "malformed_reply";
+
+/**
+ * A 2xx reply that lacks what it must carry (a listing's items key, an
+ * XML root): a transient `ProviderCallError` (status 0, code
+ * `malformed_reply`), so it is retried rather than read as an empty
+ * listing (which a catalog sync would take as every type withdrawn).
+ */
+export function malformedReply(what: string): ProviderCallError {
+  return new ProviderCallError({
+    status: 0,
+    code: MALFORMED_REPLY,
+    message: `${what}: the reply lacks what it must carry`,
+  });
+}
+
+/** `body[key]` when it is an array; otherwise `malformedReply(what)` is thrown. */
+export function itemsAt(body: unknown, key: string, what: string): unknown[] {
+  const items =
+    typeof body === "object" && body !== null
+      ? (body as Record<string, unknown>)[key]
+      : undefined;
+  if (!Array.isArray(items)) throw malformedReply(`${what}: no ${key} array`);
+  return items;
+}

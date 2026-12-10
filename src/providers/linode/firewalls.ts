@@ -155,7 +155,9 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
     },
 
     async findByToken(ctx, token) {
-      const all = await listAll<Firewall>(ctx, PATH, tokenFilter(token));
+      const all = await listAll<Firewall>(ctx, PATH, tokenFilter(token), {
+        complete: true,
+      });
       return (
         all.map(toFirewall).find((f) => f.carrier?.token === token) ?? null
       );

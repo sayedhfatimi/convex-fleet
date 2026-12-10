@@ -967,6 +967,40 @@ describe("firewalls (carrier name, selector tag)", () => {
     s.done();
   });
 
+  test("outbound [] (deny all) is a firewall with no outbound rules; omitted allows all", async () => {
+    const s = stub([
+      {
+        method: "POST",
+        path: "/tags",
+        status: 201,
+        body: { name: selector },
+        reply: "createTag",
+      },
+      {
+        method: "POST",
+        path: "/firewalls",
+        status: 202,
+        body: {
+          name: `web-cf-${FLEET}-${T_FW}`,
+          inbound_rules: [],
+          outbound_rules: [],
+          tags: [selector],
+        },
+        reply: "createFirewall",
+      },
+    ]);
+    await fws.create(s.ctx, {
+      name: "web",
+      inbound: [],
+      outbound: [],
+      fleetId: FLEET,
+      token: T_FW,
+    });
+    s.done();
+    // Omitted: the allow-all outbound rules (the create test above).
+    expect(allOut.length).toBeGreaterThan(0);
+  });
+
   test("list returns the page of firewalls", async () => {
     const s = stub([
       {
@@ -1030,7 +1064,7 @@ describe("firewalls (carrier name, selector tag)", () => {
     expect(adapter.classify(e as ProviderHttpError)).toBe("transient");
   });
 
-  test("findByToken stops at its page cap with one warning", async () => {
+  test("findByToken stops at its page cap with one warning, and throws", async () => {
     let page = 0;
     const script: Expected[] = Array.from({ length: 10 }, () => {
       page += 1;
@@ -1049,7 +1083,9 @@ describe("firewalls (carrier name, selector tag)", () => {
       };
     });
     const s = stub(script);
-    expect(await fws.findByToken(s.ctx, T_FW)).toBeNull();
+    // It throws rather than answer "not found" from part of the list.
+    const e = await caught(fws.findByToken(s.ctx, T_FW));
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
     s.done();
     expect(s.warnings).toHaveLength(1);
     expect(s.warnings[0]).toMatch(/cap/);
@@ -1670,5 +1706,110 @@ describe("catalog", () => {
       { name: "reservedIps", limit: 5 },
     ]);
     s.done();
+  });
+});
+
+describe("listings that are cut or malformed", () => {
+  const group = <T>(g: T | undefined): T => {
+    if (g === undefined) throw new Error("group missing");
+    return g;
+  };
+  // kind, path, items key, extra query, page cap, the lookup
+  const lookups: [
+    string,
+    string,
+    string,
+    Record<string, string>,
+    number,
+    (ctx: AdapterContext) => Promise<unknown>,
+  ][] = [
+    [
+      "servers",
+      "/droplets",
+      "droplets",
+      { tag_name: tokenTag(T_SRV) },
+      3,
+      (ctx) => adapter.servers.findByToken(ctx, T_SRV),
+    ],
+    [
+      "firewalls",
+      "/firewalls",
+      "firewalls",
+      {},
+      10,
+      (ctx) => group(adapter.firewalls).findByToken(ctx, T_FW),
+    ],
+    [
+      "SSH keys",
+      "/account/keys",
+      "ssh_keys",
+      {},
+      5,
+      (ctx) => group(adapter.sshKeys).findByToken(ctx, T_KEY),
+    ],
+    [
+      "images",
+      "/images",
+      "images",
+      { private: "true" },
+      10,
+      (ctx) => group(adapter.images).findByToken(ctx, T_IMG),
+    ],
+  ];
+
+  test.each(lookups)(
+    "%s: a token lookup over a cut listing throws a transient incomplete_listing error",
+    async (_kind, path, key, query, cap, find) => {
+      const script: Expected[] = Array.from({ length: cap }, (_, n) => ({
+        method: "GET",
+        path,
+        query: { ...query, page: String(n + 1), per_page: "200" },
+        reply: {
+          [key]: [],
+          links: {
+            pages: { next: `${BASE}${path}?page=${n + 2}&per_page=200` },
+          },
+        },
+      }));
+      const s = stub(script);
+      const e = await caught(find(s.ctx));
+      s.done();
+      expect(isProviderCallError(e)).toBe(true);
+      expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+      expect(adapter.classify(e as ProviderHttpError)).toBe("transient");
+    },
+  );
+
+  test.each(lookups)(
+    "%s: a 2xx listing without its items throws a transient malformed_reply error",
+    async (_kind, path, _key, query, _cap, find) => {
+      const s = stub([
+        {
+          method: "GET",
+          path,
+          query: { ...query, page: "1", per_page: "200" },
+          reply: { links: {}, meta: { total: 0 } },
+        },
+      ]);
+      const e = await caught(find(s.ctx));
+      s.done();
+      expect(isProviderCallError(e)).toBe(true);
+      expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
+      expect(adapter.classify(e as ProviderHttpError)).toBe("transient");
+    },
+  );
+
+  test("a catalog listing whose reply has no items is malformed, not empty", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/regions",
+        query: { page: "1", per_page: "200" },
+        reply: {},
+      },
+    ]);
+    const e = await caught(adapter.catalog.locations(s.ctx));
+    s.done();
+    expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
   });
 });

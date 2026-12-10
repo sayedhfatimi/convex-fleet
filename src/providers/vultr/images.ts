@@ -79,7 +79,13 @@ export function images(): NonNullable<FleetAdapter["images"]> {
      * description, and a token alone does not give it.
      */
     async findByToken(ctx, token) {
-      const all = await listAll<VultrSnapshot>(ctx, "/snapshots", "snapshots");
+      const all = await listAll<VultrSnapshot>(
+        ctx,
+        "/snapshots",
+        "snapshots",
+        {},
+        { complete: true },
+      );
       for (const s of all) {
         const image = toImage(s);
         if (image.carrier?.token === token) return image;

@@ -91,6 +91,8 @@ export function reservedIps(
         ctx,
         "/reserved-ips",
         "reserved_ips",
+        {},
+        { complete: true },
       );
       for (const r of all) {
         const ip = toReservedIp(r);

@@ -98,7 +98,9 @@ export function images(): NonNullable<FleetAdapter["images"]> {
     },
 
     async findByToken(ctx, token) {
-      const all = await listAll<Image>(ctx, PATH, tokenFilter(token));
+      const all = await listAll<Image>(ctx, PATH, tokenFilter(token), {
+        complete: true,
+      });
       return (
         all
           .filter((i) => i.is_public !== true)

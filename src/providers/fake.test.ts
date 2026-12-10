@@ -592,7 +592,7 @@ describe("locations and pinning", () => {
     expect(fake.resources("image")).toHaveLength(0);
   });
 
-  test("outbound rules are CAPABILITY where firewalls.outbound is not declared; an empty list is not", async () => {
+  test("outbound rules, and [] (deny all), are CAPABILITY where firewalls.outbound is not declared", async () => {
     const fake = createFakeAdapter({
       capabilities: { firewalls: { attach: "atCreate", outbound: false } },
     });
@@ -608,21 +608,40 @@ describe("locations and pinning", () => {
       ports: "443",
       sources: ["0.0.0.0/0"],
     };
-    const e = await fw
-      .create(ctx, { ...input, outbound: [rule] })
-      .catch((x: unknown) => x);
-    expect(e).toMatchObject({
-      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
-    });
-    // As Vultr: only a non-empty list is refused.
-    const made = await fw.create(ctx, { ...input, outbound: [] });
-    await fw.update(ctx, made.providerId, { inbound: [], outbound: [] });
-    await expect(
-      fw.update(ctx, made.providerId, { inbound: [], outbound: [rule] }),
-    ).rejects.toMatchObject({ data: { code: "CAPABILITY" } });
+    for (const outbound of [[rule], []]) {
+      const e = await fw
+        .create(ctx, { ...input, outbound })
+        .catch((x: unknown) => x);
+      expect(e).toMatchObject({
+        data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+      });
+    }
+    // Omitted: the provider's default, all outbound allowed.
+    const made = await fw.create(ctx, input);
+    await fw.update(ctx, made.providerId, { inbound: [] });
+    for (const outbound of [[rule], []]) {
+      await expect(
+        fw.update(ctx, made.providerId, { inbound: [], outbound }),
+      ).rejects.toMatchObject({ data: { code: "CAPABILITY" } });
+    }
     expect(
       fake.calls.filter((c) => c.method === "firewalls.update"),
     ).toHaveLength(1);
+  });
+
+  test("where firewalls.outbound is declared, [] is kept as deny all", async () => {
+    const fake = createFakeAdapter();
+    const fw = must(fake.firewalls);
+    const made = await fw.create(ctx, {
+      name: "fw",
+      inbound: [],
+      outbound: [],
+      fleetId: "dev",
+      token: "jjjjjjjjjjjjjjjj",
+    });
+    expect(fake.resources("firewall")[0]?.outbound).toEqual([]);
+    await fw.update(ctx, made.providerId, { inbound: [] });
+    expect(fake.resources("firewall")[0]?.outbound).toBeUndefined();
   });
 
   test("copy false declares no copy", () => {

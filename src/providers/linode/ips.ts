@@ -75,7 +75,9 @@ export function reservedIps(): NonNullable<FleetAdapter["reservedIps"]> {
 
     async findByToken(ctx, token, location) {
       const tag = tokenTag(token);
-      const all = await listAll<ReservedIp>(ctx, PATH, tokenFilter(token));
+      const all = await listAll<ReservedIp>(ctx, PATH, tokenFilter(token), {
+        complete: true,
+      });
       const hit = all.find(
         (r) =>
           (r.tags ?? []).includes(tag) &&

@@ -207,6 +207,7 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
         ctx,
         "/linode/instances",
         tokenFilter(token),
+        { complete: true },
       );
       return (
         all

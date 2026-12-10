@@ -141,8 +141,11 @@ export const images: NonNullable<FleetAdapter["images"]> = {
   },
 
   async findByToken(ctx: AdapterContext, token: string, location?: string) {
-    const all = await allPages(ctx, FIND_CAP, (cursor) =>
-      privatePage(ctx, cursor),
+    const all = await allPages(
+      ctx,
+      FIND_CAP,
+      (cursor) => privatePage(ctx, cursor),
+      { complete: "GET /images by token" },
     );
     const hit = all.find(
       (i) =>

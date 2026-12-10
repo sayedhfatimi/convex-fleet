@@ -1593,6 +1593,75 @@ describe("firewalls", () => {
     expect(s.left()).toBe(0);
   });
 
+  test("outbound [] (deny all) revokes the fresh group's default egress and adds none", async () => {
+    const s = stub([
+      {
+        action: "CreateSecurityGroup",
+        region: "eu-west-1",
+        reply: ok(createSecurityGroup),
+      },
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        params: { "GroupId.1": "sg-0a42d66a" },
+        reply: ok(describeSecurityGroupsNew),
+      },
+      {
+        action: "RevokeSecurityGroupEgress",
+        region: "eu-west-1",
+        params: {
+          GroupId: "sg-0a42d66a",
+          "IpPermissions.1.IpProtocol": "-1",
+          "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
+          "IpPermissions.2.IpProtocol": "-1",
+          "IpPermissions.2.Ipv6Ranges.1.CidrIpv6": "::/0",
+        },
+        reply: ok(revokeEgress),
+      },
+    ]);
+    await firewalls.create(s.ctx(), {
+      name: "web",
+      location: "eu-west-1",
+      inbound: [],
+      outbound: [],
+      ...OURS,
+    });
+    expect(s.left()).toBe(0);
+  });
+
+  test("outbound omitted on update puts the default allow-all egress back where it is gone", async () => {
+    const denied = describeSecurityGroups.replace(
+      /<ipPermissionsEgress>[\s\S]*?<\/ipPermissionsEgress>/,
+      "<ipPermissionsEgress/>",
+    );
+    expect(denied).not.toBe(describeSecurityGroups);
+    const s = stub([
+      {
+        action: "DescribeSecurityGroups",
+        region: "eu-west-1",
+        reply: ok(denied),
+      },
+      {
+        action: "AuthorizeSecurityGroupEgress",
+        region: "eu-west-1",
+        params: {
+          GroupId: "sg-1a2b3c4d",
+          "IpPermissions.1.IpProtocol": "-1",
+          "IpPermissions.1.IpRanges.1.CidrIp": "0.0.0.0/0",
+        },
+        absent: ["IpPermissions.1.FromPort", "IpPermissions.2.IpProtocol"],
+        reply: ok(authorizeEgress),
+      },
+    ]);
+    await firewalls.update(
+      s.ctx(),
+      "sg-1a2b3c4d",
+      { inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }] },
+      "eu-west-1",
+    );
+    expect(s.left()).toBe(0);
+  });
+
   test("update revokes a stale rule", async () => {
     const s = stub([
       {
@@ -2109,6 +2178,60 @@ describe("images", () => {
 // ---------------------------------------------------------------------------
 // Catalog
 // ---------------------------------------------------------------------------
+
+describe("malformed replies", () => {
+  const lookups: [string, string, (ctx: AdapterContext) => Promise<unknown>][] =
+    [
+      [
+        "servers",
+        "DescribeInstances",
+        (ctx) => servers.findByToken(ctx, OURS.token, "eu-west-1"),
+      ],
+      [
+        "reserved IPs",
+        "DescribeAddresses",
+        (ctx) => ips.findByToken(ctx, OURS.token, "eu-west-1"),
+      ],
+      [
+        "firewalls",
+        "DescribeSecurityGroups",
+        (ctx) => firewalls.findByToken(ctx, OURS.token, "eu-west-1"),
+      ],
+      [
+        "ssh keys",
+        "DescribeKeyPairs",
+        (ctx) => keys.findByToken(ctx, OURS.token, "eu-west-1"),
+      ],
+      [
+        "images",
+        "DescribeImages",
+        (ctx) => images.findByToken(ctx, OURS.token, "eu-west-1"),
+      ],
+      [
+        "a list page",
+        "DescribeInstances",
+        (ctx) => servers.list(ctx, { location: "eu-west-1" }),
+      ],
+    ];
+
+  test.each(lookups)(
+    "%s: a 2xx reply without its response root throws a transient malformed_reply error, never an empty listing",
+    async (_what, action, call) => {
+      const s = stub([
+        {
+          action,
+          region: "eu-west-1",
+          reply: ok("<html><body>a proxy page</body></html>"),
+        },
+      ]);
+      const e = await caught(call(s.ctx()));
+      expect(isProviderCallError(e)).toBe(true);
+      expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
+      expect(awsAdapter.classify(e as ProviderHttpError)).toBe("transient");
+      expect(s.left()).toBe(0);
+    },
+  );
+});
 
 describe("catalog", () => {
   test("locations are the enabled regions, each taking a boot script", async () => {

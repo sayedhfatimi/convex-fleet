@@ -441,10 +441,10 @@ describe("candidateSupports", () => {
     expect(unsupported(noOutbound, { firewalls: [egress] })).toBe(
       "firewalls.outbound",
     );
-    // An empty outbound list is no outbound rule.
+    // An empty outbound list denies all outbound: an outbound rule too.
     expect(
-      candidateSupports(noOutbound, { firewalls: [{ ...web, outbound: [] }] }),
-    ).toBe(true);
+      unsupported(noOutbound, { firewalls: [{ ...web, outbound: [] }] }),
+    ).toBe("firewalls.outbound");
     const bare = {
       ...FAKE_CAPABILITIES,
       firewalls: false as const,

@@ -62,8 +62,11 @@ export const sshKeys: NonNullable<FleetAdapter["sshKeys"]> = {
   },
 
   async findByToken(ctx: AdapterContext, token: string) {
-    const all = await allPages(ctx, FIND_CAP, (cursor) =>
-      listPage<RawKey>(ctx, "/account/keys", "ssh_keys", cursor),
+    const all = await allPages(
+      ctx,
+      FIND_CAP,
+      (cursor) => listPage<RawKey>(ctx, "/account/keys", "ssh_keys", cursor),
+      { complete: "GET /account/keys by token" },
     );
     const hit = all.find((k) => parseCarrier(k.name)?.token === token);
     return hit === undefined ? null : toKey(hit);

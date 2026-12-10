@@ -178,8 +178,11 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   },
 
   async findByToken(ctx: AdapterContext, token: string) {
-    const all = await allPages(ctx, FIND_CAP, (cursor) =>
-      listPage<RawFirewall>(ctx, "/firewalls", "firewalls", cursor),
+    const all = await allPages(
+      ctx,
+      FIND_CAP,
+      (cursor) => listPage<RawFirewall>(ctx, "/firewalls", "firewalls", cursor),
+      { complete: "GET /firewalls by token" },
     );
     const hit = all.find((f) => parseCarrier(f.name)?.token === token);
     return hit === undefined ? null : toFirewall(hit);

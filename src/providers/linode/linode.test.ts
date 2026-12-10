@@ -570,10 +570,12 @@ describe("servers", () => {
     s.done();
   });
 
-  test("findByToken stops at its page cap with a warning", async () => {
+  test("findByToken stops at its page cap with a warning, and throws", async () => {
     const endless = { data: [], page: 1, pages: 1000, results: 0 };
     const s = stub(Array.from({ length: PAGE_CAP }, () => ({ json: endless })));
-    expect(await linodeAdapter.servers.findByToken(s.ctx, ROW)).toBeNull();
+    // It throws rather than answer "not found" from part of the list.
+    const e = await rejection(linodeAdapter.servers.findByToken(s.ctx, ROW));
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
     expect(s.calls).toHaveLength(PAGE_CAP);
     expect(s.calls.at(-1)?.query).toEqual({
       page: String(PAGE_CAP),
@@ -897,6 +899,26 @@ describe("firewalls", () => {
         auth: `Bearer ${TOKEN}`,
       },
     ]);
+    s.done();
+  });
+
+  test("outbound omitted allows all (ACCEPT); [] denies all (DROP, no rules)", async () => {
+    const s = stub([{ json: putFirewallRules }, { json: putFirewallRules }]);
+    await linodeAdapter.firewalls?.update(s.ctx, "123", { inbound: [] });
+    await linodeAdapter.firewalls?.update(s.ctx, "123", {
+      inbound: [],
+      outbound: [],
+    });
+    const policy = (i: number) =>
+      (bodyAt(s.calls, i) as { outbound: unknown; outbound_policy: string })
+        .outbound_policy;
+    expect(policy(0)).toBe("ACCEPT");
+    expect(bodyAt(s.calls, 1)).toEqual({
+      inbound: [],
+      inbound_policy: "DROP",
+      outbound: [],
+      outbound_policy: "DROP",
+    });
     s.done();
   });
 
@@ -1243,6 +1265,60 @@ describe("catalog", () => {
     expect(
       await linodeAdapter.catalog.types(s.ctx, { types: ["g7-*"] }),
     ).toEqual([]);
+    s.done();
+  });
+});
+
+describe("listings that are cut or malformed", () => {
+  const group = <T>(g: T | undefined): T => {
+    if (g === undefined) throw new Error("group missing");
+    return g;
+  };
+  const lookups: [string, (ctx: AdapterContext) => Promise<unknown>][] = [
+    ["servers", (ctx) => linodeAdapter.servers.findByToken(ctx, ROW)],
+    [
+      "reserved IPs",
+      (ctx) => group(linodeAdapter.reservedIps).findByToken(ctx, ROW),
+    ],
+    [
+      "firewalls",
+      (ctx) => group(linodeAdapter.firewalls).findByToken(ctx, ROW),
+    ],
+    ["images", (ctx) => group(linodeAdapter.images).findByToken(ctx, ROW)],
+  ];
+
+  test.each(lookups)(
+    "%s: a token lookup over a cut listing throws a transient incomplete_listing error",
+    async (_kind, find) => {
+      const endless = { data: [], page: 1, pages: 1000, results: 0 };
+      const s = stub(
+        Array.from({ length: PAGE_CAP }, () => ({ json: endless })),
+      );
+      const e = await rejection(find(s.ctx));
+      expect(isProviderCallError(e)).toBe(true);
+      expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+      expect(linodeAdapter.classify(e as ProviderHttpError)).toBe("transient");
+      expect(s.calls).toHaveLength(PAGE_CAP);
+      s.done();
+    },
+  );
+
+  test.each(lookups)(
+    "%s: a 2xx listing without its items throws a transient malformed_reply error",
+    async (_kind, find) => {
+      const s = stub([{ json: { page: 1, pages: 1, results: 0 } }]);
+      const e = await rejection(find(s.ctx));
+      expect(isProviderCallError(e)).toBe(true);
+      expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
+      expect(linodeAdapter.classify(e as ProviderHttpError)).toBe("transient");
+      s.done();
+    },
+  );
+
+  test("a catalog listing whose reply has no items is malformed, not empty", async () => {
+    const s = stub([{ json: {} }]);
+    const e = await rejection(linodeAdapter.catalog.locations(s.ctx));
+    expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
     s.done();
   });
 });

@@ -1,4 +1,5 @@
 import { isProviderCallError } from "../../shared/classify.js";
+import { completeItems } from "../../shared/paging.js";
 import { carrierToken } from "../../shared/tokens.js";
 import type { AdapterContext, Carrier, ListFilter, Page } from "../types.js";
 import {
@@ -53,6 +54,14 @@ export function labelledKind<T extends Mapped>(spec: KindSpec<T>) {
     for (const raw of page.items) {
       const r = spec.map(raw);
       if (r.carrier?.token === token && inLocation(r, location)) return r;
+    }
+    // A token is unique, so one page holds it; a page that says more follow
+    // is not a whole answer, and "not found" from it would be a guess.
+    if (page.cursor !== undefined) {
+      completeItems(
+        { items: page.items, complete: false },
+        `GET ${spec.path} by token`,
+      );
     }
     return null;
   }

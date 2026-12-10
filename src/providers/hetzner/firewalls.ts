@@ -49,7 +49,20 @@ function toRule(rule: FirewallRule, direction: "in" | "out"): Json {
   return out;
 }
 
+/**
+ * The rules as Hetzner takes them. Without out rules Hetzner allows all
+ * outbound traffic, so `outbound: []` (deny all) has no form here: it is
+ * `CAPABILITY`, before any request. (A rule to a destination that matches
+ * nothing would block the rest, but Hetzner documents no deny-all.)
+ */
 function toRules(r: FirewallRules): Json[] {
+  if (r.outbound !== undefined && r.outbound.length === 0) {
+    throw new FleetError(
+      "CAPABILITY",
+      "Hetzner firewalls can't deny all outbound traffic: with no outbound rules, all outbound is allowed",
+      "firewalls.outbound",
+    );
+  }
   return [
     ...r.inbound.map((rule) => toRule(rule, "in")),
     ...(r.outbound ?? []).map((rule) => toRule(rule, "out")),

@@ -184,10 +184,14 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
      */
     async findByToken(ctx: AdapterContext, token: string, location?: string) {
       const tag = tokenTag(token);
-      const all = await allPages(ctx, FIND_CAP, (cursor) =>
-        listPage<RawDroplet>(ctx, "/droplets", "droplets", cursor, {
-          tag_name: tag,
-        }),
+      const all = await allPages(
+        ctx,
+        FIND_CAP,
+        (cursor) =>
+          listPage<RawDroplet>(ctx, "/droplets", "droplets", cursor, {
+            tag_name: tag,
+          }),
+        { complete: "GET /droplets by token" },
       );
       const hit = all
         .map(toServer)

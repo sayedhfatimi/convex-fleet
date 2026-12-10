@@ -51,7 +51,13 @@ export function sshKeys(): NonNullable<FleetAdapter["sshKeys"]> {
     },
 
     async findByToken(ctx, token) {
-      const all = await listAll<VultrSshKey>(ctx, "/ssh-keys", "ssh_keys");
+      const all = await listAll<VultrSshKey>(
+        ctx,
+        "/ssh-keys",
+        "ssh_keys",
+        {},
+        { complete: true },
+      );
       for (const k of all) {
         const key = toKey(k);
         if (key.carrier?.token === token) return key;

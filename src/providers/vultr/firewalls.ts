@@ -119,11 +119,15 @@ const keyOf = (r: {
     `${r.subnet}/${r.subnet_size}`,
   ].join("|");
 
+/**
+ * Any declared `outbound`, rules or `[]` (deny all), is `CAPABILITY`: a
+ * group has inbound rules only and always allows all outbound traffic.
+ */
 function refuseOutbound(outbound: readonly FirewallRule[] | undefined): void {
-  if (outbound !== undefined && outbound.length > 0) {
+  if (outbound !== undefined) {
     throw new FleetError(
       "CAPABILITY",
-      "this provider's firewall groups have inbound rules only",
+      "this provider's firewall groups have inbound rules only and allow all outbound traffic",
       "firewalls.outbound",
     );
   }
@@ -234,6 +238,8 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
         ctx,
         "/firewalls",
         "firewall_groups",
+        {},
+        { complete: true },
       );
       for (const g of all) {
         const fw = toFirewall(g);

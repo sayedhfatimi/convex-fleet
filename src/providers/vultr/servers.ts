@@ -175,6 +175,7 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
           tag: tokenTag(token),
           region: location,
         },
+        { complete: true },
       );
       for (const i of found) {
         const s = toServer(i);

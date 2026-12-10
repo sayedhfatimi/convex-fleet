@@ -46,6 +46,9 @@ type Atom = {
   v6: boolean;
 };
 
+/** EC2's default egress rule: every protocol to every IPv4 address. */
+const ALLOW_ALL_OUT: Atom = { protocol: "-1", cidr: "0.0.0.0/0", v6: false };
+
 const keyOf = (a: Atom) =>
   `${a.protocol}|${a.from ?? ""}|${a.to ?? ""}|${a.cidr}`;
 
@@ -279,24 +282,30 @@ async function applyRules(
   rules: FirewallRules,
 ): Promise<void> {
   // Every source and port is checked before any request.
-  const sides: [string, string, Atom[]][] = [
-    ["ipPermissions", "Ingress", rules.inbound.flatMap(atomsOf)],
+  const sides: [string, string, Atom[], boolean][] = [
+    ["ipPermissions", "Ingress", rules.inbound.flatMap(atomsOf), true],
   ];
   if (rules.outbound !== undefined) {
+    // Exactly these (`[]`: none, so all outbound is denied).
     sides.push([
       "ipPermissionsEgress",
       "Egress",
       rules.outbound.flatMap(atomsOf),
+      true,
     ]);
+  } else {
+    // Omitted: the default, all outbound allowed. A fresh group has it; a
+    // group whose egress was narrowed gets it back. Nothing is revoked.
+    sides.push(["ipPermissionsEgress", "Egress", [ALLOW_ALL_OUT], false]);
   }
   const item = await groupItem(ctx, region, id);
   if (item === undefined) {
     throw new FleetError("NOT_FOUND", "the security group does not exist");
   }
-  for (const [set, side, want] of sides) {
+  for (const [set, side, want, exact] of sides) {
     const have = storedAtoms(item, set);
     const add = missing(want, have);
-    const stale = missing(have, want);
+    const stale = exact ? missing(have, want) : [];
     if (add.length > 0) {
       await ec2(ctx, region, `AuthorizeSecurityGroup${side}`, [
         ["GroupId", id],

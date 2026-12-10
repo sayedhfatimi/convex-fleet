@@ -825,23 +825,12 @@ describe("reserved IPs", () => {
   });
 
   test("a listing stops at its page cap, with one warning", async () => {
-    const steps: Step[] = [];
-    for (let n = 0; n < 20; n++) {
-      steps.push({
-        method: "GET",
-        path: "/reserved-ips",
-        query:
-          n === 0 ? { per_page: "500" } : { per_page: "500", cursor: `c${n}` },
-        json: {
-          reserved_ips: [],
-          meta: { total: 99999, links: { next: `c${n + 1}`, prev: "" } },
-        },
-      });
-    }
-    const s = stub(steps);
+    const s = stub(endless("/reserved-ips", "reserved_ips"));
     const warn = vi.fn();
-    expect(await ips.findByToken(context(s, warn), ROW)).toBeNull();
+    // A token lookup over a cut listing throws rather than answer "not found".
+    const e = await caught(ips.findByToken(context(s, warn), ROW));
     s.done();
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
     expect(s.requests).toHaveLength(20);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toMatch(/20-page cap/);
@@ -1102,6 +1091,27 @@ describe("firewalls", () => {
       carrier: { fleetId: FLEET, token: ROW },
       createdAt: Date.parse("2020-10-10T01:56:20+00:00"),
     });
+    s.done();
+  });
+
+  test("outbound [] (deny all) can't be expressed: CAPABILITY before any request", async () => {
+    const s = stub([]);
+    const ctx = context(s);
+    for (const p of [
+      firewalls.create(ctx, {
+        name: "web-fw",
+        fleetId: FLEET,
+        token: ROW,
+        inbound: [],
+        outbound: [],
+      }),
+      firewalls.update(ctx, "fw-1", { inbound: [], outbound: [] }),
+    ]) {
+      expect(((await caught(p)) as FleetError).data).toMatchObject({
+        code: "CAPABILITY",
+        capability: "firewalls.outbound",
+      });
+    }
     s.done();
   });
 
@@ -1880,6 +1890,130 @@ describe("catalog", () => {
       await vultrAdapter.catalog.types(ctx, { locations: ["ams"] }),
     ).toEqual([]);
     s.done();
+  });
+});
+
+/** A listing of `path` that never ends: 20 empty pages, each with a next cursor. */
+function endless(
+  path: string,
+  key: string,
+  query: Record<string, string> = {},
+): Step[] {
+  return Array.from({ length: 20 }, (_, n) => ({
+    method: "GET" as const,
+    path,
+    query:
+      n === 0
+        ? { per_page: "500", ...query }
+        : { per_page: "500", ...query, cursor: `c${n}` },
+    json: {
+      [key]: [],
+      meta: { total: 99999, links: { next: `c${n + 1}`, prev: "" } },
+    },
+  }));
+}
+
+describe("listings that are cut or malformed", () => {
+  const servers = vultrAdapter.servers;
+  const lookups: [
+    string,
+    string,
+    string,
+    Record<string, string>,
+    (ctx: AdapterContext) => Promise<unknown>,
+  ][] = [
+    [
+      "servers",
+      "/instances",
+      "instances",
+      { tag: "convex-fleet-token:abcdefgh234567qz" },
+      (ctx) => servers.findByToken(ctx, ROW),
+    ],
+    [
+      "reserved IPs",
+      "/reserved-ips",
+      "reserved_ips",
+      {},
+      (ctx) => ips.findByToken(ctx, ROW),
+    ],
+    [
+      "firewalls",
+      "/firewalls",
+      "firewall_groups",
+      {},
+      (ctx) => firewalls.findByToken(ctx, ROW),
+    ],
+    [
+      "SSH keys",
+      "/ssh-keys",
+      "ssh_keys",
+      {},
+      (ctx) => keys.findByToken(ctx, ROW),
+    ],
+    [
+      "images",
+      "/snapshots",
+      "snapshots",
+      {},
+      (ctx) => images.findByToken(ctx, ROW),
+    ],
+  ];
+
+  test.each(lookups)(
+    "%s: a token lookup over a cut listing throws a transient incomplete_listing error",
+    async (_kind, path, key, query, find) => {
+      const s = stub(endless(path, key, query));
+      const e = await caught(find(context(s, vi.fn())));
+      s.done();
+      expect(isProviderCallError(e)).toBe(true);
+      expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+      expect(vultrAdapter.classify(e as ProviderHttpError)).toBe("transient");
+    },
+  );
+
+  test.each(lookups)(
+    "%s: a 2xx listing without its items throws a transient malformed_reply error",
+    async (_kind, path, _key, query, find) => {
+      const s = stub([
+        {
+          method: "GET",
+          path,
+          query: { per_page: "500", ...query },
+          json: { meta: { total: 0, links: { next: "", prev: "" } } },
+        },
+      ]);
+      const e = await caught(find(context(s)));
+      s.done();
+      expect(isProviderCallError(e)).toBe(true);
+      expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
+      expect(vultrAdapter.classify(e as ProviderHttpError)).toBe("transient");
+    },
+  );
+
+  test("a catalog listing whose reply has no items is malformed, not empty", async () => {
+    const s = stub([
+      { method: "GET", path: "/regions", query: { per_page: "500" }, json: {} },
+    ]);
+    const e = await caught(vultrAdapter.catalog.locations(context(s)));
+    s.done();
+    expect(e).toMatchObject({ status: 0, code: "malformed_reply" });
+  });
+
+  test("types: a cut /regions listing throws a transient incomplete_listing error", async () => {
+    const s = stub([
+      {
+        method: "GET",
+        path: "/plans",
+        query: { per_page: "500", type: "all" },
+        fixture: "listPlans",
+      },
+      ...endless("/regions", "regions"),
+    ]);
+    const e = await caught(vultrAdapter.catalog.types(context(s, vi.fn()), {}));
+    s.done();
+    expect(isProviderCallError(e)).toBe(true);
+    expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+    expect(vultrAdapter.classify(e as ProviderHttpError)).toBe("transient");
   });
 });
 

@@ -1,6 +1,6 @@
 import { isProviderCallError } from "../../shared/classify.js";
 import { providerFetch } from "../../shared/http.js";
-import { boundedPages, completeItems } from "../../shared/paging.js";
+import { boundedPages, completeItems, itemsAt } from "../../shared/paging.js";
 import {
   type Carrier,
   carrierFromTags,
@@ -126,7 +126,7 @@ export async function listPage<T>(
     query: { page: String(page), page_size: String(PAGE_SIZE) },
     ...(filter === undefined ? {} : { filter }),
   });
-  const items = reply.data ?? [];
+  const items = itemsAt(reply, "data", `GET ${path}`) as T[];
   const pages = reply.pages;
   return typeof pages === "number" && page < pages
     ? { items, cursor: String(page + 1) }
@@ -135,7 +135,8 @@ export async function listPage<T>(
 
 /**
  * Every item of a listing, at most `PAGE_CAP` pages, warning when cut;
- * with `complete` (a catalog listing), a cut listing throws as well.
+ * with `complete` (a catalog listing, or a token lookup, which must not
+ * answer "not found" from part of a list), a cut listing throws as well.
  */
 export async function listAll<T>(
   ctx: AdapterContext,
