@@ -4,7 +4,11 @@ import {
   isProviderCallError,
   ProviderCallError,
 } from "./classify.js";
-import { credentialSecrets, providerFetch } from "./http.js";
+import {
+  credentialSecrets,
+  PROVIDER_REQUEST_TIMEOUT_MS,
+  providerFetch,
+} from "./http.js";
 
 const TOKEN = "tok_0123456789abcdef";
 const NOW = Date.UTC(2026, 11, 10, 12, 0, 0);
@@ -137,6 +141,42 @@ describe("providerFetch", () => {
     expect(new Headers(got?.init?.headers).get("authorization")).toBe(
       "Bearer x",
     );
+  });
+
+  // Found live (Task 19): a Vultr create job waited about 5 minutes on a
+  // reply that never came, holding its slot, before the pool failed it.
+  // Every request now carries a timeout; one that runs out is a status-0
+  // error (transient), so a create left without a reply is ambiguous and
+  // its row goes `unknown`, never `failed`.
+  test("a request with no reply inside its timeout is a status-0 error", async () => {
+    const fetch = ((_input: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((resolve, reject) => {
+        // With no signal the request never ends: the stub answers late
+        // instead, and the test fails on the reply it should not get.
+        const signal = init?.signal;
+        if (!signal) {
+          setTimeout(() => resolve(new Response("late")), 50);
+          return;
+        }
+        signal.addEventListener("abort", () => reject(signal.reason));
+      })) as typeof globalThis.fetch;
+    const ctx = { fetch, credentials: { token: TOKEN }, now: NOW };
+    const e = await thrown(providerFetch(ctx, req(), { timeoutMs: 20 }));
+    expect(e.status).toBe(0);
+    expect(defaultClassify(e)).toBe("transient");
+  });
+
+  test("every request carries the default timeout unless the adapter names its own", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const { ctx } = ctxFor(new Response("ok"));
+    await providerFetch(ctx, req(), {});
+    await providerFetch(ctx, req(), { timeoutMs: 120_000 });
+    expect(timeout.mock.calls).toEqual([
+      [PROVIDER_REQUEST_TIMEOUT_MS],
+      [120_000],
+    ]);
+    expect(PROVIDER_REQUEST_TIMEOUT_MS).toBe(60_000);
+    timeout.mockRestore();
   });
 
   test("a 429 with Retry-After: 3 is rateLimited, retryAfter 3", async () => {

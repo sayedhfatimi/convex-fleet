@@ -23,6 +23,18 @@ export function pathSegment(id: string, what = "id"): string {
 /** The longest error message kept, after scrubbing. */
 export const MAX_ERROR_MESSAGE = 1000;
 
+/**
+ * How long one provider request may take, reply body included, unless its
+ * adapter names its own (`ProviderFetchOptions.timeoutMs`). A Vultr create
+ * once waited about 5 minutes on a reply that never came (Task 19); every
+ * reply seen live came back within seconds (the slowest a few seconds, a
+ * Hetzner or Linode create), so a minute is ample for one request, and a
+ * hang costs one minute of the action's ten, not most of them. A request
+ * that runs out is a status-0 error: `transient`, so a create is left
+ * ambiguous (`unknown`, found by its token), never failed.
+ */
+export const PROVIDER_REQUEST_TIMEOUT_MS = 60_000;
+
 /** What `providerFetch` needs of an adapter's context. */
 export type FetchContext = {
   fetch: typeof fetch;
@@ -48,6 +60,11 @@ export type ProviderFetchOptions = {
     body: string,
     status: number,
   ) => { code?: string; message?: string } | undefined;
+  /**
+   * The adapter's own timeout for this request, where its provider is
+   * known to be slower than `PROVIDER_REQUEST_TIMEOUT_MS` allows for.
+   */
+  timeoutMs?: number;
 };
 
 /** Every string in a set of credentials. */
@@ -75,16 +92,18 @@ export function endpointSecrets(endpoint: string | undefined): string[] {
 }
 
 /**
- * `req` as `fetch`'s init, its body read into memory. Convex's runtime
+ * `req` as `fetch`'s init, its body read into memory, with the request's
+ * timeout as its signal. Convex's runtime
  * sends a `Request` object's body chunked, with no `Content-Length`, and
  * EC2's Query API reads such a body as empty ("No action was supplied with
  * this request", found live in Task 19); a buffered body goes out sized.
  */
-async function sized(req: Request): Promise<RequestInit> {
+async function sized(req: Request, timeoutMs: number): Promise<RequestInit> {
   const init: RequestInit = {
     method: req.method,
     headers: req.headers,
     redirect: req.redirect,
+    signal: AbortSignal.timeout(timeoutMs),
   };
   if (req.body !== null) init.body = await req.arrayBuffer();
   return init;
@@ -112,7 +131,10 @@ export async function providerFetch(
 
   let res: Response;
   try {
-    res = await ctx.fetch(req.url, await sized(req));
+    res = await ctx.fetch(
+      req.url,
+      await sized(req, opts.timeoutMs ?? PROVIDER_REQUEST_TIMEOUT_MS),
+    );
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     throw new ProviderCallError({

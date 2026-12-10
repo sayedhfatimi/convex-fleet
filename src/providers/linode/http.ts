@@ -26,6 +26,14 @@ export const PAGE_SIZE = 500;
 /** The most pages a bounded listing reads (5000 items at 500 a page). */
 export const PAGE_CAP = 10;
 
+/**
+ * Linode's per-request timeout: twice the shared default. Linode was the
+ * slowest provider live (Task 19: a nanode took about two minutes from
+ * create to booted, and its actions queue behind each other), so its
+ * replies get more room before a request is given up as ambiguous.
+ */
+export const LINODE_REQUEST_TIMEOUT_MS = 120_000;
+
 /** A Linode listing: `{ data, page, pages, results }`. */
 type ListReply<T> = { data?: T[]; page?: number; pages?: number };
 
@@ -91,7 +99,7 @@ export async function call<T>(
       headers,
       ...(body === undefined ? {} : { body }),
     }),
-    { secrets: opts.secrets ?? [] },
+    { secrets: opts.secrets ?? [], timeoutMs: LINODE_REQUEST_TIMEOUT_MS },
   );
   const text = await res.text();
   return (text.trim() === "" ? {} : JSON.parse(text)) as T;

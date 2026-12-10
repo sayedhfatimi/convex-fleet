@@ -32,7 +32,7 @@
  * | `getLinodeTypes.json` | get-linode-types | the second `region_prices` id (`br-gru`) is `us-southeast`, a region of the regions example |
  * | `error.json` | the documented error body (`default` reply) | none |
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 import errorBody from "../../../test/fixtures/linode/error.json";
 import getFirewallForeign from "../../../test/fixtures/linode/getFirewall.foreign.json";
 import getFirewall from "../../../test/fixtures/linode/getFirewall.json";
@@ -65,10 +65,11 @@ import {
   isProviderCallError,
   type ProviderHttpError,
 } from "../../shared/classify.js";
+import { PROVIDER_REQUEST_TIMEOUT_MS } from "../../shared/http.js";
 import { FleetError } from "../../shared/types.js";
 import { deleteOwned } from "../guard.js";
 import type { AdapterContext, CreateServerInput } from "../types.js";
-import { PAGE_CAP } from "./http.js";
+import { LINODE_REQUEST_TIMEOUT_MS, PAGE_CAP } from "./http.js";
 import { linodeAdapter } from "./index.js";
 
 // ---------------------------------------------------------------------------
@@ -288,6 +289,19 @@ describe("classify", () => {
     expect(e.message).toContain("bad token");
     expect(e.message).not.toContain(TOKEN);
     expect(linodeAdapter.classify(e)).toBe("validation");
+  });
+
+  // Linode was the slowest provider live (Task 19), so its requests get a
+  // longer timeout than the shared default.
+  test("every request carries Linode's own, longer timeout", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const s = stub([{ status: 200, json: getLinodeInstance }]);
+    await linodeAdapter.servers.get(s.ctx, "123");
+    expect(timeout.mock.calls).toEqual([[LINODE_REQUEST_TIMEOUT_MS]]);
+    expect(LINODE_REQUEST_TIMEOUT_MS).toBeGreaterThan(
+      PROVIDER_REQUEST_TIMEOUT_MS,
+    );
+    timeout.mockRestore();
   });
 
   test("a 429 carries its Retry-After", async () => {
