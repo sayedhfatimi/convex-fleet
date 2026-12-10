@@ -9,8 +9,11 @@
 # Set them on the deployment with:
 #
 #   scripts/fake-provider-up.sh | while IFS='=' read -r name value; do
-#     bunx convex env set "$name" "$value"
+#     bunx convex env set "$name" "$value" < /dev/null
 #   done
+#
+# (`< /dev/null`: a CLI reading stdin would eat the next line,
+# HETZNER_TEST_ENDPOINT, and the dummy token would go to real Hetzner.)
 #
 # It joins the docker network FL_NETWORK (default fl-net, created if
 # missing), where scripts/convex-up.sh's backend is fl-convex: the fake is

@@ -77,10 +77,13 @@ export const fleet = new Fleet(components.fleet, {
   bootScript: { query: internal.bootScript.render },
   onEvent: internal.fleet.onEvent,
   bootUrlBase: `${process.env.CONVEX_SITE_URL}/fleet/booted`,
-  // In CI, a fake Hetzner on the job's network stands in for hetzner-main.
+  // sample: omit start
+  // This repo's CI only (example/scripts/backend-probes.ts): hetzner-main's
+  // calls go to a fake Hetzner on the job's network. Unset everywhere else.
   testEndpoints: process.env.HETZNER_TEST_ENDPOINT
     ? { "hetzner-main": process.env.HETZNER_TEST_ENDPOINT }
     : undefined,
+  // sample: omit end
 });
 
 /**

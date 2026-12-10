@@ -10,14 +10,20 @@
  * (Workpool included) on a real backend. Exits 1 if any check fails. CI's
  * `backend` job runs it on every PR; locally:
  *
- *   scripts/convex-up.sh > /tmp/fl-convex.env     # the URL and admin key
- *   set -a; . /tmp/fl-convex.env; set +a            # (quote the key: it has a |)
+ *   backend="$(mktemp)"                             # mode 600: the admin key
+ *   scripts/convex-up.sh > "$backend"
+ *   # Read, never sourced: the key holds a `|`.
+ *   while IFS='=' read -r name value; do export "$name=$value"; done < "$backend"
+ *   rm "$backend"
  *   scripts/fake-provider-up.sh | while IFS='=' read -r name value; do
- *     bunx --bun convex env set "$name" "$value"
+ *     bunx --bun convex env set "$name" "$value" < /dev/null
  *   done
- *   bunx --bun convex env set FLEET_ID ci
+ *   bunx --bun convex env set FLEET_ID ci < /dev/null
  *   bunx --bun convex deploy -y
  *   bun example/scripts/backend-probes.ts
+ *
+ * (`< /dev/null`: a CLI reading stdin would eat the loop's next line,
+ * `HETZNER_TEST_ENDPOINT`, and the dummy token would go to real Hetzner.)
  *
  * Env: `CONVEX_SELF_HOSTED_URL` and `CONVEX_SELF_HOSTED_ADMIN_KEY` (the
  * deployment), `FAKE_PROVIDER_URL` (the fake as this script reaches it;
@@ -143,8 +149,15 @@ async function until<T>(
 type Result = { probe: string; ok: boolean; detail: string };
 const results: Result[] = [];
 
-const text = (detail: unknown) =>
-  typeof detail === "string" ? detail : JSON.stringify(detail);
+/** Booted tokens the probes have seen: never printed, even spent. */
+const secrets: string[] = [];
+
+/** `detail` as one line, with every booted token in it redacted. */
+function text(detail: unknown): string {
+  let out = typeof detail === "string" ? detail : JSON.stringify(detail);
+  for (const s of secrets) out = out.split(s).join("<redacted>");
+  return out.replace(/([?&]t=)[A-Za-z0-9_-]{43}/g, "$1<redacted>");
+}
 
 function check(probe: string, ok: boolean, detail: unknown): void {
   results.push({ probe, ok, detail: text(detail) });
@@ -194,6 +207,18 @@ let id = "";
 let providerId = "";
 
 await probe("create", async () => {
+  // Rows of the declared firewall and key set this backend already holds
+  // (a rerun): those are not made again. A fresh backend (CI) holds none.
+  const before = {
+    firewall: await call<number>("probes:declared", {
+      account: ACCOUNT,
+      kind: "firewall",
+    }),
+    sshKey: await call<number>("probes:declared", {
+      account: ACCOUNT,
+      kind: "sshKey",
+    }),
+  };
   id = await call<string>("fleet:launch", { name, role: "probe" });
   const row = await until(
     () => server(id),
@@ -240,16 +265,24 @@ await probe("create", async () => {
   const creates = requests
     .filter((r) => r.method === "POST" && !r.path.includes("/actions/"))
     .map((r) => r.path);
-  // A backend that already holds the declared firewall's and key set's
-  // rows (a rerun) makes neither again; a fresh one (CI) makes both first.
   const serverAt = creates.indexOf("/servers");
+  const needed = [
+    ...(before.firewall === 0 ? ["/firewalls"] : []),
+    ...(before.sshKey === 0 ? ["/ssh_keys"] : []),
+  ];
   check(
-    "create: every call carried the app's token; a firewall or key set made went first",
+    "create: the declared firewall and key set are made first where none is held, every call with the app's token",
     requests.length > 0 &&
       requests.every((r) => r.authorized) &&
       serverAt >= 0 &&
+      needed.every((p) => creates.includes(p)) &&
       creates.every((p, i) => p === "/servers" || i < serverAt),
-    { creates, unauthorized: requests.filter((r) => !r.authorized).length },
+    {
+      held: before,
+      needed,
+      creates,
+      unauthorized: requests.filter((r) => !r.authorized).length,
+    },
   );
 });
 
@@ -260,6 +293,7 @@ await probe("booted", async () => {
     "POST",
     `/_fake/servers/${providerId}/boot`,
   );
+  secrets.push(first.token);
   const row = await until(
     () => server(id),
     (r) => r?.status === "booted",
@@ -301,8 +335,9 @@ await probe("booted", async () => {
     { bytes: streamed.length },
   );
   // The self-hosted backend's access log records every request's URI,
-  // query string and all: a measurement, so the probes stay green while
-  // the token travels in the query string.
+  // query string and all. Known: the token rides in `?t=`, so it is there.
+  // TODO: once the token moves to the request body, make this a check
+  // expecting `holdingTheToken: 0`.
   const logs = spawnSync(
     "docker",
     ["logs", "--since", new Date(since - 1000).toISOString(), container],
@@ -315,7 +350,7 @@ await probe("booted", async () => {
   const lines = `${logs.stdout}${logs.stderr}`
     .split("\n")
     .filter((l) => l.includes("/fleet/booted"));
-  info("booted: the backend container's log", {
+  info("booted: the backend container's log (known: ?t= token logged)", {
     bootedRouteLines: lines.length,
     holdingTheToken: lines.filter((l) => l.includes(first.token)).length,
   });
@@ -352,16 +387,33 @@ await probe("sweep", async () => {
   const orphan = finding(planted.orphan);
   const foreign = finding(planted.foreign);
   const left = new Set((await fakeServers()).map((s) => s.id));
+  // The app's daily sweep cron (03:30 UTC) may run between the reset and
+  // this sweep and delete the orphan first: then this run has no finding
+  // for it, and the fake's log holds that earlier DELETE. Nothing but a
+  // sweep deletes a server no row registers.
+  const { requests } = await fake<{ requests: FakeRequest[] }>(
+    "GET",
+    "/_fake/requests",
+  );
+  const deletedEarlier =
+    orphan === undefined &&
+    requests.some(
+      (r) => r.method === "DELETE" && r.path === `/servers/${planted.orphan}`,
+    );
   check(
     "sweep: the planted orphan is deleted, another fleet's server reported",
     servers?.failure === undefined &&
-      orphan?.action === "deleted" &&
-      orphan.reason.startsWith("orphan") &&
+      ((orphan?.action === "deleted" && orphan.reason.startsWith("orphan")) ||
+        deletedEarlier) &&
       !left.has(planted.orphan) &&
       foreign?.action === "reported" &&
       foreign.reason.startsWith("otherFleet") &&
       left.has(planted.foreign),
-    { orphan, foreign, finished: servers?.finishedAt !== undefined },
+    {
+      orphan: orphan ?? (deletedEarlier ? "deleted by an earlier sweep" : null),
+      foreign,
+      finished: servers?.finishedAt !== undefined,
+    },
   );
   const ours = reports.filter((r) => r?.account === ACCOUNT);
   check(

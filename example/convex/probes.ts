@@ -49,3 +49,25 @@ export const catalog = internalQuery({
     return await fleet.catalog(ctx, { account });
   },
 });
+
+/**
+ * How many created rows of a kind an account holds (at most 100): the
+ * declared firewalls or key sets already made. One kind per call (a query
+ * runs one paginated query).
+ */
+export const declared = internalQuery({
+  args: {
+    account: v.string(),
+    kind: v.union(v.literal("firewall"), v.literal("sshKey")),
+  },
+  returns: v.number(),
+  handler: async (ctx, { account, kind }): Promise<number> => {
+    const { page } = await fleet.list(ctx, {
+      account,
+      kind,
+      status: "created",
+      paginationOpts: { numItems: 100, cursor: null },
+    });
+    return page.length;
+  },
+});

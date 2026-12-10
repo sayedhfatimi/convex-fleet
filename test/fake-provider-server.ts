@@ -271,7 +271,8 @@ export function fakeHetzner(options: FakeOptions) {
         };
         break;
       default:
-        item = { ...common, ...body, id };
+        // Only what the probes read: the name and the normalised labels.
+        item = { ...common, name: body.name };
     }
     items(c).set(id, item);
     return item;

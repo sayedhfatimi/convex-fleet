@@ -15,7 +15,7 @@ const docs = raw(
  * the example app itself, and `readmeExamples.ts` for what the app doesn't
  * need. All of it is type-checked by `tsc -p example/convex`.
  */
-const exampleSources = Object.values(
+const exampleSourceTexts = Object.values(
   raw(
     import.meta.glob(
       [
@@ -32,7 +32,7 @@ const exampleSources = Object.values(
   ),
 );
 /** Every file a reference page's ts blocks may be copied from (a glob of a file not written yet matches nothing). */
-const referenceSources = Object.values(
+const referenceSourceTexts = Object.values(
   raw(
     import.meta.glob(
       [
@@ -56,6 +56,40 @@ const referenceSources = Object.values(
     ),
   ),
 );
+
+const OMIT_START = /^\s*\/\/ sample: omit start\b/;
+const OMIT_END = /^\s*\/\/ sample: omit end\b/;
+
+/**
+ * A source as the docs may copy it: lines from `// sample: omit start` to
+ * `// sample: omit end` (both included) are dropped, so the example app can
+ * keep a line (this repo's CI wiring, say) its published copies leave out.
+ */
+function published(source: string): string {
+  const out: string[] = [];
+  let omitting = false;
+  for (const line of source.split("\n")) {
+    if (OMIT_START.test(line)) omitting = true;
+    else if (OMIT_END.test(line)) omitting = false;
+    else if (!omitting) out.push(line);
+  }
+  return out.join("\n");
+}
+
+/** The lines `published` drops from a source, trimmed and without the markers. */
+function omitted(source: string): string[] {
+  const out: string[] = [];
+  let omitting = false;
+  for (const line of source.split("\n")) {
+    if (OMIT_START.test(line)) omitting = true;
+    else if (OMIT_END.test(line)) omitting = false;
+    else if (omitting && line.trim() !== "") out.push(line.trim());
+  }
+  return out;
+}
+
+const exampleSources = exampleSourceTexts.map(published);
+const referenceSources = referenceSourceTexts.map(published);
 
 const CONDENSED = "<!-- sample: condensed -->";
 /** Condensed blocks across README.md and docs/**; update when one is added or removed. */
@@ -116,6 +150,39 @@ describe("documentation samples", () => {
       )
       .map(([path]) => repoPath(path));
     expect(unmapped).toEqual([]);
+  });
+
+  test("omit markers come in pairs, and what they omit is in no docs block", () => {
+    const sources = [
+      ...new Set([...exampleSourceTexts, ...referenceSourceTexts]),
+    ];
+    const unpaired = sources.filter((s) => {
+      let open = false;
+      for (const line of s.split("\n")) {
+        if (OMIT_START.test(line)) {
+          if (open) return true;
+          open = true;
+        } else if (OMIT_END.test(line)) {
+          if (!open) return true;
+          open = false;
+        }
+      }
+      return open;
+    });
+    expect(unpaired).toEqual([]);
+    const lines = sources.flatMap(omitted);
+    // fleet.ts' CI-only testEndpoints is omitted, at least.
+    expect(lines.some((l) => l.includes("HETZNER_TEST_ENDPOINT"))).toBe(true);
+    const shown: string[] = [];
+    for (const [path, text] of Object.entries(docs)) {
+      for (const block of tsBlocks(text)) {
+        for (const l of lines) {
+          if (block.body.includes(l))
+            shown.push(`${repoPath(path)}:${block.line}: ${l}`);
+        }
+      }
+    }
+    expect(shown).toEqual([]);
   });
 
   test("condensed markers", () => {

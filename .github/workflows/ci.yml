@@ -77,8 +77,11 @@ jobs:
           bunx --bun convex deploy -y
       - name: Backend probes
         run: bun example/scripts/backend-probes.ts
+      # Spent booted tokens are redacted: this log is public.
       - name: Backend and fake logs
         if: failure()
         run: |
-          docker logs --tail 200 fl-convex
-          docker logs --tail 200 fl-fake
+          for c in fl-convex fl-fake; do
+            docker logs --tail 200 "$c" 2>&1 |
+              sed -E 's/([?&]t=)[A-Za-z0-9_-]{43}/\1<redacted>/g'
+          done
