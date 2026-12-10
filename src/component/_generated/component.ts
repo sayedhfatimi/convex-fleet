@@ -310,7 +310,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     queries: {
-      ping: FunctionReference<"query", "internal", {}, any, Name>;
+      ping: FunctionReference<"query", "internal", {}, string, Name>;
     };
     reconcile: {
       tick: FunctionReference<

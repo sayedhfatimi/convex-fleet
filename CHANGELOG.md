@@ -7,6 +7,7 @@
   - `sweep`, at least `1d` (shorter is refused with `VALIDATION`): `tick` purges finished sweep and adoption runs older than that, with their findings, and sightings not listed for that long (at most 50 deletes a tick). A run still going is kept, and so is one whose orphan deletes or carrier writes have not all completed.
   - `retention` is part of the stored configuration, so changing it changes the config hash.
 - **Adoption**: a run stopped by a failed listing now finishes only once its pending carrier writes have landed, so a write that finds its resource gone still fails its row.
+- **The component's `ping` query** declares its return validator (`v.string()`).
 
 ## 0.1.0 (2026-12-10)
 
