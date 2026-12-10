@@ -88,8 +88,8 @@ const RELEASING = new Set(["shutting-down", "terminated"]);
 
 /**
  * Whether an `AssociateAddress` refusal is `Resource.AlreadyAssociated`
- * with the address still held by another instance that is shutting down,
- * terminated or gone: the old association is released about 25 s after a
+ * with the address listing no holder yet, or still held by another
+ * instance that is shutting down, terminated or gone: the old association is released about 25 s after a
  * terminate (recorded live, Task 19), so the attach is worth retrying.
  */
 async function stillReleasing(
@@ -105,7 +105,10 @@ async function stillReleasing(
   const item = await addressItem(ctx, region, id);
   const holder =
     item === undefined ? undefined : xmlChildText(item, "instanceId");
-  if (!holder || holder === serverId) return false;
+  // Listing no holder while AssociateAddress still refuses it: the old
+  // association is being released (re-verified live, Task 19).
+  if (!holder) return true;
+  if (holder === serverId) return false;
   const held = await describeInstance(ctx, region, holder);
   const state =
     held === undefined

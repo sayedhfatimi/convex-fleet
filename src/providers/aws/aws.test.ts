@@ -1371,6 +1371,41 @@ describe("reserved IPs", () => {
     expect(s.left()).toBe(0);
   });
 
+  // Re-verified live: during the release the address may already list no
+  // instance while AssociateAddress still refuses it; that is busy too.
+  test("attach to an address listing no holder yet is busy", async () => {
+    const s = stub([
+      {
+        action: "DescribeInstances",
+        region: "eu-west-1",
+        reply: ok(describeInstances),
+      },
+      {
+        action: "AssociateAddress",
+        region: "eu-west-1",
+        reply: { status: 400, body: associateAddressAlready },
+      },
+      {
+        action: "DescribeAddresses",
+        region: "eu-west-1",
+        params: { "AllocationId.1": "eipalloc-08229861" },
+        reply: ok(describeAddressesEmpty),
+      },
+    ]);
+    const e = await caught(
+      ips.attach?.(
+        s.ctx(),
+        "eipalloc-08229861",
+        "i-1234567890abcdef0",
+        "eu-west-1",
+      ) ?? Promise.resolve(),
+    );
+    expect(
+      isProviderCallError(e) && awsAdapter.classify(e as ProviderHttpError),
+    ).toBe("busy");
+    expect(s.left()).toBe(0);
+  });
+
   test("attach to an address a live instance holds still fails", async () => {
     const s = rebind("running");
     const e = await caught(
