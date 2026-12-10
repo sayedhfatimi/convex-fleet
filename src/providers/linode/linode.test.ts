@@ -311,6 +311,74 @@ describe("classify", () => {
     );
     expect(s.calls).toEqual([]);
   });
+
+  test.each([
+    "..",
+    ".",
+    "../account",
+    "1/../2",
+    "1?x=1",
+    "1#x",
+    "%2e%2e",
+    "1%2F2",
+    "",
+    "1 ",
+  ])(
+    "an id that would bend the path (%j) is VALIDATION before any request",
+    async (bad) => {
+      const s = stub([]);
+      const a = linodeAdapter;
+      const ips = a.reservedIps as NonNullable<typeof a.reservedIps>;
+      const fws = a.firewalls as NonNullable<typeof a.firewalls>;
+      const imgs = a.images as NonNullable<typeof a.images>;
+      const calls: (() => Promise<unknown>)[] = [
+        // Numeric ids where the API takes numbers.
+        () => a.servers.get(s.ctx, bad),
+        () => a.servers.delete(s.ctx, bad),
+        () =>
+          (a.servers.power as NonNullable<typeof a.servers.power>)(
+            s.ctx,
+            bad,
+            "reboot",
+          ),
+        () => fws.get(s.ctx, bad),
+        () => fws.delete(s.ctx, bad),
+        // An address, and an image's `private/15`: no dot segment, no
+        // query, fragment or escape, and a slash only between an image's
+        // two parts.
+        () => ips.get(s.ctx, bad),
+        () => ips.delete(s.ctx, bad),
+        () => imgs.get(s.ctx, bad),
+        () => imgs.delete(s.ctx, bad),
+        () => imgs.get(s.ctx, `private/${bad}`),
+        () => imgs.resolveBase(s.ctx, bad, "us-east"),
+      ];
+      for (const call of calls) {
+        expect(await fleetCode(call())).toBe("VALIDATION");
+      }
+      expect(s.calls).toEqual([]);
+    },
+  );
+
+  test("real ids still reach their paths", async () => {
+    const s = stub([
+      { json: { id: 123, label: "web", tags: [], region: "us-east" } },
+      { json: { address: "192.0.2.1", region: "us-east", tags: [] } },
+      { json: { id: "private/15", label: "img", tags: [] } },
+      { json: { id: "linode/debian13" } },
+    ]);
+    const a = linodeAdapter;
+    await a.servers.get(s.ctx, "123");
+    await a.reservedIps?.get(s.ctx, "192.0.2.1");
+    await a.images?.get(s.ctx, "private/15");
+    await a.images?.resolveBase(s.ctx, "debian13", "us-east");
+    expect(s.calls.map((c) => c.path)).toEqual([
+      "/linode/instances/123",
+      "/networking/reserved/ips/192.0.2.1",
+      "/images/private/15",
+      "/images/linode/debian13",
+    ]);
+  });
 });
 
 // ---------------------------------------------------------------------------

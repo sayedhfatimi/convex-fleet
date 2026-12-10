@@ -4,10 +4,11 @@ import {
   call,
   carrierTags,
   getOrNull,
+  imageSegments,
   listAll,
   listPage,
+  numericId,
   parseTime,
-  segment,
   tagCarrier,
   tokenFilter,
   withCarrier,
@@ -64,7 +65,7 @@ export function images(): NonNullable<FleetAdapter["images"]> {
       const tags = carrierTags(i.fleetId, i.token);
       const disks = await listAll<Disk>(
         ctx,
-        `/linode/instances/${segment(i.serverId)}/disks`,
+        `/linode/instances/${numericId(i.serverId, "server")}/disks`,
       );
       // The boot disk: the first that is not swap.
       const disk = disks.find((d) => d.filesystem !== "swap");
@@ -85,7 +86,7 @@ export function images(): NonNullable<FleetAdapter["images"]> {
     },
 
     async get(ctx, id) {
-      const i = await getOrNull<Image>(ctx, `${PATH}/${segment(id)}`);
+      const i = await getOrNull<Image>(ctx, `${PATH}/${imageSegments(id)}`);
       return i === null ? null : toImage(i);
     },
 
@@ -110,12 +111,12 @@ export function images(): NonNullable<FleetAdapter["images"]> {
     },
 
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `${PATH}/${segment(id)}`);
+      await call(ctx, "DELETE", `${PATH}/${imageSegments(id)}`);
     },
 
     async setCarrier(ctx, id, fleetId, token) {
       withCarrier([], fleetId, token); // validates before any request
-      const path = `${PATH}/${segment(id)}`;
+      const path = `${PATH}/${imageSegments(id)}`;
       const i = await call<Image>(ctx, "GET", path);
       await call(ctx, "PUT", path, {
         body: { tags: withCarrier(i.tags, fleetId, token) },
@@ -125,7 +126,11 @@ export function images(): NonNullable<FleetAdapter["images"]> {
     /** A public image (`linode/<ref>`, or the full id), confirmed to exist. */
     async resolveBase(ctx, ref) {
       const id = ref.includes("/") ? ref : `linode/${ref}`;
-      const image = await call<Image>(ctx, "GET", `${PATH}/${segment(id)}`);
+      const image = await call<Image>(
+        ctx,
+        "GET",
+        `${PATH}/${imageSegments(id)}`,
+      );
       return image.id;
     },
   };

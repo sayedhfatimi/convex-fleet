@@ -18,7 +18,6 @@ import {
   listPage,
   numericId,
   parseTime,
-  segment,
   tagCarrier,
   tokenFilter,
   withCarrier,
@@ -185,7 +184,7 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
     async get(ctx, id, location) {
       const l = await getOrNull<Linode>(
         ctx,
-        `/linode/instances/${segment(id)}`,
+        `/linode/instances/${numericId(id, "server")}`,
       );
       if (l === null) return null;
       const s = toServer(l);
@@ -218,20 +217,20 @@ export function servers(caps: Capabilities): FleetAdapter["servers"] {
     },
 
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `/linode/instances/${segment(id)}`);
+      await call(ctx, "DELETE", `/linode/instances/${numericId(id, "server")}`);
     },
 
     async power(ctx, id, action) {
       await call(
         ctx,
         "POST",
-        `/linode/instances/${segment(id)}/${POWER[action]}`,
+        `/linode/instances/${numericId(id, "server")}/${POWER[action]}`,
       );
     },
 
     async setCarrier(ctx, id, fleetId, token) {
       withCarrier([], fleetId, token); // validates before any request
-      const path = `/linode/instances/${segment(id)}`;
+      const path = `/linode/instances/${numericId(id, "server")}`;
       const l = await call<Linode>(ctx, "GET", path);
       // PUT replaces every tag: the others are kept.
       await call(ctx, "PUT", path, {

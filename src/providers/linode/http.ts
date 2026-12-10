@@ -38,9 +38,27 @@ export type CallOptions = {
   secrets?: string[];
 };
 
-/** One path segment, or a slash-separated id (an image's `private/15`), escaped. */
+/**
+ * One path segment (a reserved IP's address), or `VALIDATION` before any
+ * request: letters, digits, `.`, `_`, `:` and `-` only, never `.` or `..`
+ * alone. A `/`, `?`, `#` or `%` would move the request to another path on
+ * the same authenticated host. Numeric ids go through `numericId` instead.
+ */
 export function segment(id: string): string {
-  return id.split("/").map(encodeURIComponent).join("/");
+  if (!/^[A-Za-z0-9._:-]+$/.test(id) || id === "." || id === "..") {
+    throw new FleetError(
+      "VALIDATION",
+      `${JSON.stringify(id.slice(0, 64))} is not an id this API takes in a path`,
+    );
+  }
+  return id;
+}
+
+/** An image id: one or two `segment`s (`private/15`, `linode/debian13`). */
+export function imageSegments(id: string): string {
+  const parts = id.split("/");
+  if (parts.length > 2) segment("/");
+  return parts.map(segment).join("/");
 }
 
 /**

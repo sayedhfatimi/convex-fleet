@@ -13,7 +13,6 @@ import {
   listPage,
   numericId,
   parseTime,
-  segment,
   tagCarrier,
   tokenFilter,
   withCarrier,
@@ -113,7 +112,7 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
     },
 
     async update(ctx, id, rules) {
-      await call(ctx, "PUT", `${PATH}/${segment(id)}/rules`, {
+      await call(ctx, "PUT", `${PATH}/${numericId(id, "firewall")}/rules`, {
         body: rulesBody(rules),
       });
     },
@@ -121,7 +120,7 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
     async attach(ctx, id, serverId) {
       // A `linode` device. Unverified for Linodes on Linode interfaces, whose
       // firewalls attach per interface (`linode_interface`): Task 19.
-      await call(ctx, "POST", `${PATH}/${segment(id)}/devices`, {
+      await call(ctx, "POST", `${PATH}/${numericId(id, "firewall")}/devices`, {
         body: { id: numericId(serverId, "server"), type: "linode" },
       });
     },
@@ -130,7 +129,7 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
       const linode = numericId(serverId, "server");
       const devices = await listAll<Device>(
         ctx,
-        `${PATH}/${segment(id)}/devices`,
+        `${PATH}/${numericId(id, "firewall")}/devices`,
       );
       // The Linode itself, or one of its Linode interfaces.
       const mine = devices.filter(
@@ -140,12 +139,19 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
             d.entity.parent_entity?.id === linode),
       );
       for (const d of mine) {
-        await call(ctx, "DELETE", `${PATH}/${segment(id)}/devices/${d.id}`);
+        await call(
+          ctx,
+          "DELETE",
+          `${PATH}/${numericId(id, "firewall")}/devices/${d.id}`,
+        );
       }
     },
 
     async get(ctx, id) {
-      const f = await getOrNull<Firewall>(ctx, `${PATH}/${segment(id)}`);
+      const f = await getOrNull<Firewall>(
+        ctx,
+        `${PATH}/${numericId(id, "firewall")}`,
+      );
       return f === null ? null : toFirewall(f);
     },
 
@@ -164,12 +170,12 @@ export function firewalls(): NonNullable<FleetAdapter["firewalls"]> {
     },
 
     async delete(ctx, id) {
-      await call(ctx, "DELETE", `${PATH}/${segment(id)}`);
+      await call(ctx, "DELETE", `${PATH}/${numericId(id, "firewall")}`);
     },
 
     async setCarrier(ctx, id, fleetId, token) {
       withCarrier([], fleetId, token); // validates before any request
-      const path = `${PATH}/${segment(id)}`;
+      const path = `${PATH}/${numericId(id, "firewall")}`;
       const f = await call<Firewall>(ctx, "GET", path);
       await call(ctx, "PUT", path, {
         body: { tags: withCarrier(f.tags, fleetId, token) },
