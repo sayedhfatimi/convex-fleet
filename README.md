@@ -26,7 +26,7 @@ A [Convex](https://convex.dev) component that creates, tracks and deletes cloud 
 - **A booted signal**: a single-use token each server POSTs once its boot script has run (in the body, never the URL), and an event when one never does.
 - **Adoption, usage and protection**: bring existing servers in without replacing them, count resource-hours and cost by tenant, and keep any row out of every delete.
 
-Status: experimental. Every adapter ran its live test against a real account on 2026-12-10, and each stays experimental until every capability it declares has passed. [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) lists what each test proved and what it didn't.
+Status: experimental. Every adapter ran its live test against a real account on 2026-12-10, and each stays experimental until its live test has proven every capability it declares (failover is tracked separately); all five are experimental for now. [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) lists what each test proved and what it didn't.
 
 The component runs in Convex's default runtime: every adapter calls its provider's HTTP API with `fetch`, with no SDK and no Node actions, and AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 

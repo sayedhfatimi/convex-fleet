@@ -1,8 +1,8 @@
 # Verified live, and what is not yet
 
-This page says what has been checked against real providers, which so far is nothing, and lists, adapter by adapter, what each one's live test must prove before it is called supported.
+This page says what has been checked against real providers, and lists, adapter by adapter, what each one's live test had to prove and what it did.
 
-**Every adapter ran its live test on 2026-12-10**, against throwaway accounts on Hetzner, AWS, Vultr, Linode and DigitalOcean: [Results](#results) says what passed, what didn't, and what was fixed. Each adapter stays **experimental** until every capability it declares has passed. [Providers](providers/README.md) marks each one's status.
+**Every adapter ran its live test on 2026-12-10**, against throwaway accounts on Hetzner, AWS, Vultr, Linode and DigitalOcean: [Results](#results) says what passed, what didn't, and what was fixed. All five stay **experimental** for now, by the rule in [How a live test runs](#how-a-live-test-runs); [Providers](providers/README.md#status) gives each one's reason.
 
 ## What is checked today
 
@@ -14,7 +14,7 @@ None of that proves a provider behaves as its reference says. The live tests do.
 
 ## How a live test runs
 
-Each adapter's live test runs against a real, throwaway account of its provider: it creates, reads, powers and deletes each kind of resource the adapter claims, loses a reply on purpose and reconciles it, boots a server that calls its booted URL, runs the sweep and adoption, and syncs the catalog. An adapter is marked supported only once every capability it declares has passed. A capability that fails is fixed, or its declaration is narrowed.
+Each adapter's live test runs against a real, throwaway account of its provider: it creates, reads, powers and deletes each kind of resource the adapter claims, loses a reply on purpose and reconciles it, boots a server that calls its booted URL, runs the sweep and adoption, and syncs the catalog. **An adapter is marked supported only once its live test has proven every capability it declares** (every row of the [capability matrix](providers/README.md#the-capability-matrix)), **except the failover classes** (`failover.capacity` and `failover.quota`), whose proof is tracked separately in the [failover table](#failover-matchers). A capability that fails is fixed, or its declaration is narrowed.
 
 ## What each live test must prove
 
@@ -51,7 +51,7 @@ Each adapter's live test runs against a real, throwaway account of its provider:
 - How firewall rules for every port and for `0.0.0.0/0` are echoed back, so rule updates don't churn.
 - That tags with a colon are accepted, and that the tag filter matches exactly.
 - Snapshot statuses beyond `pending` and `complete`, and plans' architecture (all reported `x86`).
-- The capacity and quota error codes. Until they are recorded, a Vultr refusal never fails over.
+- The capacity and quota error codes. Capacity was recorded live and fails over; quota was not, so a quota refusal doesn't ([Failover matchers](#failover-matchers)).
 - That a plan offered only with a private network counts as out of stock, and that a `409` on delete is a busy resource.
 
 ### Linode
@@ -61,7 +61,7 @@ Each adapter's live test runs against a real, throwaway account of its provider:
 - A firewall named at create on an account using Linode interfaces (the adapter asks for the legacy interface generation), and attaching one later.
 - Server labels starting with a digit, which the reference is unclear about.
 - Images captured with `cloud_init: true` keeping their boot script support.
-- The error replies for capacity, quota, busy and an invalid token. Until they are recorded, a Linode refusal never fails over.
+- The error replies for capacity, quota, busy and an invalid token. Capacity and busy were recorded live, and capacity fails over; quota was not, so a quota refusal doesn't ([Failover matchers](#failover-matchers)).
 - The boot script limit: 65,535 bytes once encoded (49,149 before) is assumed.
 - The region capability names for premium, GPU and accelerated types, and distributed regions.
 
@@ -75,7 +75,7 @@ Each adapter's live test runs against a real, throwaway account of its provider:
 - Whether a pending snapshot is listed, and an image's regions during a transfer.
 - What `?tag_name=` answers for a tag nobody has.
 - Hourly prices rounded to five decimals, and sizes' architecture (all reported `x86`).
-- The capacity and quota error codes. Until they are recorded, a DigitalOcean refusal never fails over.
+- The capacity and quota error codes. Capacity was recorded live and fails over; quota was not, so a quota refusal doesn't ([Failover matchers](#failover-matchers)).
 
 ### The component on a real deployment
 
@@ -95,7 +95,7 @@ Each fix came with a failing test first, and with the recorded reply as its fixt
 - **AWS: a stopping instance.** `stopping` read as `off`, and a snapshot of a stopping instance is refused. Only `stopped` is `off` now.
 - **AWS: an Elastic IP rebound after a terminate.** EC2 refuses the new association with `Resource.AlreadyAssociated` for about 25 s after the terminate. The address may already list no holder in that window. While its holder is shutting down, terminated or not yet listed, the refusal is busy and the attach is retried; a live holder's refusal stands.
 - **DigitalOcean: a reserved IP deleted while its droplet is destroyed.** The unassign ran, the DELETE answered 204, and the IP stayed, while its row went `deleted`. The delete now waits for the unassign to finish, and reads the IP after the DELETE: still listed is busy, and the delete is retried.
-- **DigitalOcean: leftover tags.** Every create left its own tags behind. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, are now removed, but only once DigitalOcean reports nothing carries them. The fleet tag is never removed.
+- **DigitalOcean: leftover tags.** Every create left its own tags behind. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, are now removed, but only once DigitalOcean reports nothing carries them. A droplet's delete never removes its firewalls' selector tags: a firewall isn't counted as a tagged resource, so its tag reads empty while the firewall still exists, and only the firewall's own delete removes it. The fleet tag is never removed.
 - **DigitalOcean: "subnet status is not available".** A region's first droplet on a new account was refused with this, and the same create worked minutes later. It is `transient` now, so the row goes `unknown`, not `failed`.
 - **Linode: "Linode busy."** A shutdown sent just after a reboot is answered 400 "Linode busy." for about 50 s. It is busy now, and power calls are retried.
 - **Vultr: a reserved IP still held after its server's delete.** Vultr answers 400 "IP is already attached to a server" (from the attach) or "Floating IPv4 address is already attached to another server" (from a create) for 30 to 124 s. Both are busy now, and the attach is retried.
@@ -151,6 +151,7 @@ Proven:
 - Reboot, off and on.
 - `CreateImage` from a stopped instance.
 - `CopyImage` to eu-west-1, as a new row grouped with the original.
+- Price List prices that match AWS's public price data ([Price samples](#price-samples)), so a type priced in every location is now `pricesComplete: true`.
 - `DeregisterImage` with `DeleteAssociatedSnapshots` leaving no AMI and no EBS snapshot in either region.
 - An Elastic IP associated once the instance left `pending`, kept through a terminate, and associated again through the release lag (with the fix above).
 - The sweep across the grace for security groups, which carry no creation time: the first run records the sighting, and a run after the grace deletes the orphan.
@@ -160,7 +161,6 @@ Not proven:
 - A create pinned to the copy's location: `RunInstances` is denied in eu-west-1, so this is unit-tested only.
 - `VcpuLimitExceeded`: a t3.2xlarge (8 vCPU) launched even though the account's synced quota is 5 vCPUs. It was terminated at once. The matcher is kept from the docs.
 - The other capacity and quota codes.
-- Whether the Price List sample matches the public pricing page: prices stay `pricesComplete: false`.
 
 Found:
 
@@ -233,6 +233,19 @@ Observed once, cause unclear:
 - **A reserved IP held for about 35 minutes.** After its droplet was destroyed, every unassign errored, and every DELETE was refused 422 or answered 204 without effect, until DigitalOcean released it 34m39s after the destroy. In the same window DigitalOcean's API misbehaved elsewhere too, so this is likely a transient on DigitalOcean's side. With the fix above, such a delete stays `deleting` (busy, then `deleteStuck` and a retry every 15 minutes) until the IP is gone, and the row never says `deleted` over a live IP.
 - **A key still listed about 70 s after its delete.** GET by fingerprint already answered 404, while GET by id and the key listing still showed it. A repeat delete was gone everywhere within 5 s.
 
+### Price samples
+
+A few of the prices the live deployment's catalog synced (2026-12-10 18:58 UTC) were compared with each provider's public pricing, read as a public web page with no credentials. All prices are net, in USD per hour and per month.
+
+| Provider     | Sample (catalog)                                                                                                                       | Public source                                                                                                              | Result                                                                           |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| Hetzner      | `cpx02` hel1 €0.0080/h                                                                                                                 | hetzner.com price page                                                                                                     | **matches**, once the page's included IPv4 (€0.50 a month) is added              |
+| AWS          | eu-central-1: `t4g.nano` 0.0048, `t3a.nano` 0.0054, `t3.nano` 0.006, `t4g.micro` 0.0096, `t3a.micro` 0.0108, `t3.micro` 0.012 (hourly) | the price data AWS's on-demand pricing page loads (EU (Frankfurt), Linux); the page's static text lists no per-type prices | **matches**, all six                                                             |
+| Vultr        | `vc2-1c-1gb` 0.007 / 5, `vc2-1c-2gb` 0.014 / 10, `vc2-2c-4gb` 0.027 / 20 (most locations); `sao` higher                                | vultr.com pricing                                                                                                          | **unproven**: the page refused an automated read (403)                           |
+| Linode       | `g6-nanode-1` 0.0075 / 5, `g6-standard-1` 0.018 / 12, `g6-standard-2` 0.036 / 24 (31 regions)                                          | akamai.com cloud CPU pricing                                                                                               | **matches**, all three                                                           |
+| Linode       | the same types at 0.009–0.05 in `id-cgk` and `br-gru`                                                                                  | akamai.com cloud CPU pricing                                                                                               | **unproven**: the page shows no per-region prices, only that some regions differ |
+| DigitalOcean | `s-1vcpu-512mb-10gb` 0.00595 / 4.00, `s-1vcpu-1gb` 0.00893 / 6.00, `s-2vcpu-2gb` 0.02679 / 18.00 (11 regions)                          | digitalocean.com droplet pricing                                                                                           | **matches**, all three, to the five decimals the page shows                      |
+
 ### Failover matchers
 
 A provider's `failover.capacity` or `failover.quota` is `true` only for a class with at least one matcher proven live in this run. Hetzner's and AWS's flags were already `true` from their documentation and stay so.
@@ -273,7 +286,7 @@ Seconds, one or two runs each, as measured; not service levels.
 - **`bootDeadline` (15 minutes by default)**: the slowest boot callback took about 2 minutes (Linode), so the deadline leaves a wide margin.
 - **`CREATING_STUCK_MS` (15 minutes)**: a create's requests now time out after 60 s, or 120 s on Linode, so a create action ends well inside it.
 - **Vultr's attach poll (36 reads, 5 s apart, about 3 minutes) and DigitalOcean's (12 reads, 5 s apart, about 1 minute)**: both providers had their servers ready within about 30 s.
-- **The retry window for attach, power and delete (8 attempts from 2 s, doubling, about 8.5 minutes)** covers the busy spells and release lags seen: Linode about 50 s, Vultr up to 124 s, EC2 about 27 s. DigitalOcean's 35-minute IP hold was longer, and is covered by `deleteStuck` and its 15-minute recheck, which retries until the resource is gone.
+- **The retry window for attach, power and delete (8 attempts, counting the first, so 7 backoffs from 2 s, doubling: 254 s, about 4.2 minutes)** covers the busy spells and release lags seen: Linode about 50 s, Vultr up to 124 s, EC2 about 27 s. DigitalOcean's 35-minute IP hold was longer, and is covered by `deleteStuck` and its 15-minute recheck, which retries until the resource is gone.
 - **The image miss window (24 hours) and the sweep grace (1 hour)**: no image took more than about 6 minutes to become available, and the grace made AWS's untimed security groups wait for a second sweep, as designed.
 - **Linode's delete while provisioning** went through at once, and a 5-minute `expiresAt` raised no `deleteStuck`.
 
@@ -293,7 +306,11 @@ Everything the live tests did not prove, for the next round. None of these was r
   - a create naming a primary IP before its release.
 - **AWS:**
   - a create pinned to a copied image's location;
-  - Price List prices against the pricing page (`pricesComplete` stays `false`);
+  - outbound rules, and whether `CreateImage` reboots a running instance;
+  - the 16 KB boot script limit;
+  - the `NoSuchResourceException` body and the `GetAWSDefaultServiceQuota` reply;
+  - whether a `RunInstances` reply echoes the tags it was given;
+  - Canonical's image names for Ubuntu 22.04;
   - ICMPv6 and IPv6 rule forms;
   - `ModifyInstanceAttribute` replacing security groups;
   - tags added after create to Elastic IPs and key pairs (adoption);
@@ -305,6 +322,9 @@ Everything the live tests did not prove, for the next round. None of these was r
   - firewall group detach;
   - how firewall rules echo back;
   - a plan offered only with a private network;
+  - the tag filter matching exactly, not by prefix (tags with a colon were accepted and found live, but no case told an exact match from a prefix one);
+  - snapshot statuses beyond `pending` and `complete`, and plans' architecture;
+  - prices against the pricing page ([Price samples](#price-samples): the page refused an automated read);
   - `reserved_ipv4` at create: proven, but not enabled in 0.1.0.
 - **Linode:**
   - reserved IPs carrying the fleet id (their tags are kept and found, but the adapter doesn't read them yet);
@@ -315,6 +335,10 @@ Everything the live tests did not prove, for the next round. None of these was r
   - the boot script limit;
   - region capability names;
   - tag cleanup with a token that has the account scope (unit-tested; the test token lacked the scope);
+  - outbound firewall rules;
+  - reserved-IP list paging;
+  - attaching a firewall after create;
+  - prices in `id-cgk` and `br-gru` against the pricing page ([Price samples](#price-samples));
   - a create naming a reserved IP before its release.
 - **DigitalOcean:**
   - power;
@@ -323,7 +347,10 @@ Everything the live tests did not prove, for the next round. None of these was r
   - the allow-all outbound rules echoed back;
   - a pending snapshot in the listing;
   - `?tag_name=` for an unknown tag;
-  - hourly price rounding;
+  - hourly price rounding beyond the five decimals the pricing page shows;
+  - re-creating a tag that already exists (adoption);
+  - a droplet deleted while its firewall stays: the selector tag is kept (unit-tested only; live, the firewall went first);
+  - the boot script limit;
   - the locked-droplet 422 text;
   - a droplet's keys read back.
 - **The component:**
