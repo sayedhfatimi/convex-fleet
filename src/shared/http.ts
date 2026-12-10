@@ -1,0 +1,160 @@
+import { ProviderCallError, type ProviderHttpError } from "./classify.js";
+import { scrub } from "./scrub.js";
+import type { ProviderCredentials } from "./types.js";
+import { xmlText } from "./xml.js";
+
+/** The longest error message kept, after scrubbing. */
+export const MAX_ERROR_MESSAGE = 1000;
+
+/** What `providerFetch` needs of an adapter's context. */
+export type FetchContext = {
+  fetch: typeof fetch;
+  credentials: ProviderCredentials;
+  now: number;
+};
+
+export type ProviderFetchOptions = {
+  /**
+   * Strings to scrub from an error besides the credentials, which are always
+   * scrubbed: say, a rendered boot script and its encoded form.
+   */
+  secrets?: string[];
+  /**
+   * Refines what the common shapes read from an error body. Fields it
+   * returns win; its output is scrubbed too.
+   */
+  parseError?: (
+    body: string,
+    status: number,
+  ) => { code?: string; message?: string } | undefined;
+};
+
+/** Every string in a set of credentials. */
+export function credentialSecrets(c: ProviderCredentials): string[] {
+  if ("token" in c) return [c.token];
+  return [c.accessKeyId, c.secretAccessKey, c.sessionToken].filter(
+    (s): s is string => typeof s === "string",
+  );
+}
+
+/**
+ * Sends `req` through the context's `fetch` (never the global one) and
+ * returns a 2xx response. Anything else throws a `ProviderCallError`, its
+ * message scrubbed of the credentials and `secrets`, then cut to
+ * `MAX_ERROR_MESSAGE`: a status with the body's code and message, or
+ * status 0 when the request got no reply (classified `transient`).
+ */
+export async function providerFetch(
+  ctx: FetchContext,
+  req: Request,
+  opts: ProviderFetchOptions = {},
+): Promise<Response> {
+  const secrets = [
+    ...credentialSecrets(ctx.credentials),
+    ...(opts.secrets ?? []),
+  ];
+  const clean = (s: string) => scrub(s, secrets).slice(0, MAX_ERROR_MESSAGE);
+
+  let res: Response;
+  try {
+    res = await ctx.fetch(req);
+  } catch (e) {
+    const message = e instanceof Error ? e.message : String(e);
+    throw new ProviderCallError({
+      status: 0,
+      message: clean(message || "the request got no reply"),
+    });
+  }
+  if (res.ok) return res;
+
+  let body = "";
+  try {
+    body = await res.text();
+  } catch {
+    // The body is best effort; the status still classifies.
+  }
+  const parsed = {
+    ...parseErrorBody(body),
+    ...opts.parseError?.(body, res.status),
+  };
+  const text = parsed.message || body.trim() || `HTTP ${res.status}`;
+  const out: ProviderHttpError = { status: res.status, message: clean(text) };
+  if (parsed.code) out.code = clean(parsed.code);
+  const retryAfter = retryAfterOf(res, ctx.now);
+  if (retryAfter !== undefined) out.retryAfter = retryAfter;
+  throw new ProviderCallError(out);
+}
+
+/**
+ * The code and message in common error body shapes: JSON `error.code` and
+ * `error.message`, a bare `error` string, a top-level `message`, or the first
+ * of an `errors` array; XML `<Code>` and `<Message>`.
+ */
+function parseErrorBody(body: string): { code?: string; message?: string } {
+  const trimmed = body.trim();
+  if (trimmed.startsWith("<")) {
+    const code = xmlText(trimmed, "Code");
+    const message = xmlText(trimmed, "Message");
+    return {
+      ...(code ? { code } : {}),
+      ...(message ? { message } : {}),
+    };
+  }
+  let json: unknown;
+  try {
+    json = JSON.parse(trimmed);
+  } catch {
+    return {};
+  }
+  if (typeof json !== "object" || json === null) return {};
+  const o = json as Record<string, unknown>;
+  const str = (v: unknown) =>
+    typeof v === "string" && v !== "" ? v : undefined;
+  const error = o.error;
+  const first = Array.isArray(o.errors) ? o.errors[0] : undefined;
+  const nested =
+    typeof error === "object" && error !== null
+      ? (error as Record<string, unknown>)
+      : typeof first === "object" && first !== null
+        ? (first as Record<string, unknown>)
+        : {};
+  const code = str(nested.code);
+  const message =
+    str(nested.message) ?? str(nested.reason) ?? str(error) ?? str(o.message);
+  return {
+    ...(code ? { code } : {}),
+    ...(message ? { message } : {}),
+  };
+}
+
+/** An epoch in seconds: anything past 2001-09-09 (1e9 s). */
+const EPOCH_SECONDS = 1e9;
+
+/**
+ * Seconds to wait, from the reply's headers, rounded up, never negative.
+ *
+ * - `Retry-After`, on any error: delta seconds, or an HTTP date.
+ * - `RateLimit-Reset` and `X-RateLimit-Reset` (header names are
+ *   case-insensitive, so `ratelimit-reset` is the first), only on a 429 or
+ *   when `RateLimit-Remaining`/`X-RateLimit-Remaining` is 0: some
+ *   providers send them on every reply. A value of 1e9 or more is an epoch
+ *   in seconds, anything smaller delta seconds.
+ */
+function retryAfterOf(res: Response, now: number): number | undefined {
+  const seconds = (s: number) => Math.max(0, Math.ceil(s));
+  const retryAfter = res.headers.get("retry-after")?.trim();
+  if (retryAfter) {
+    if (/^\d+(\.\d+)?$/.test(retryAfter)) return seconds(Number(retryAfter));
+    const at = Date.parse(retryAfter);
+    if (Number.isFinite(at)) return seconds((at - now) / 1000);
+  }
+  const remaining =
+    res.headers.get("ratelimit-remaining") ??
+    res.headers.get("x-ratelimit-remaining");
+  if (res.status !== 429 && remaining?.trim() !== "0") return undefined;
+  const reset =
+    res.headers.get("ratelimit-reset") ?? res.headers.get("x-ratelimit-reset");
+  if (reset === null || !/^\d+(\.\d+)?$/.test(reset.trim())) return undefined;
+  const value = Number(reset);
+  return seconds(value >= EPOCH_SECONDS ? value - now / 1000 : value);
+}
