@@ -234,7 +234,9 @@ describe("retention", () => {
         presentAt: OLD + HOUR,
       }),
       { providerId: "p-present", presentAt: OLD + HOUR },
-      // A stamp from before the row ended says nothing about now.
+      // A stamp from before the row ended still counts: a failed row the
+      // sweep listed becomes `deleted` on `fleet.delete` with no provider
+      // call, so its resource may well still be there.
       { providerId: "p-before", presentAt: OLD - HOUR },
     ]);
 
@@ -249,9 +251,9 @@ describe("retention", () => {
         unverifiableDeleted,
         lateImage,
         present,
+        stampedBefore,
       ]),
     );
-    expect(stampedBefore).toBeDefined();
     expect((await s.row(stray as string))?.retainedSince).toBeUndefined();
     // Kept rows are looked at again a `rows` later, not every tick: their
     // clock is the tick's time.
@@ -601,6 +603,61 @@ describe("retention", () => {
     // Deleted at the provider: once two complete listings an hour apart no
     // longer have it, the stamp goes, and the row is purged once `rows`
     // has passed again.
+    await s.fake.images?.delete({} as AdapterContext, image.providerId);
+    await sweep();
+    expect((await s.row(row as string))?.presentAt).toBeDefined();
+    await s.advance(HOUR);
+    await sweep();
+    expect((await s.row(row as string))?.presentAt).toBeUndefined();
+    await s.advance(8 * DAY);
+    await drain(s, kept);
+    expect(await s.rows("resources")).toHaveLength(0);
+  });
+
+  test("a stamped failed row deleted through the client keeps its stamp until two listings miss it", async () => {
+    const s = setup();
+    const kept = s.makeFleet({ retention: RETAIN });
+    const token = "missedthendel001";
+    const [row] = await insertRows(s, [
+      failedRow({
+        kind: "image",
+        token,
+        failedAt: NOW - 2 * DAY,
+        retainedSince: NOW - 2 * DAY,
+        failedBy: "miss",
+        failure: "not found at the provider by its token within 24 h",
+      }),
+    ]);
+    const image = s.fake.seed("image", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token },
+    });
+    const sweep = async () => {
+      await s.t.run((ctx) => kept.sweep(ctx));
+      await s.settle();
+    };
+    await sweep();
+    expect((await s.row(row as string))?.presentAt).toEqual(expect.any(Number));
+
+    // The app deletes it: a failed row becomes `deleted` at once, with no
+    // provider call, so the image is still there, and the stamp now
+    // predates the row's end.
+    await s.t.run((ctx) => kept.delete(ctx, row as string));
+    await s.settle();
+    const deleted = await s.row(row as string);
+    expect(deleted).toMatchObject({ status: "deleted" });
+    expect(deleted?.presentAt as number).toBeLessThan(
+      deleted?.deletedAt as number,
+    );
+    expect(s.fake.resources("image")).toHaveLength(1);
+
+    // No sweep for longer than `rows`: the row stays.
+    await s.advance(8 * DAY);
+    await drain(s, kept);
+    expect(await ids(s)).toEqual(new Set([row]));
+
+    // Two complete listings an hour apart no longer have it: the stamp
+    // goes, and the row is purged once `rows` has passed again.
     await s.fake.images?.delete({} as AdapterContext, image.providerId);
     await sweep();
     expect((await s.row(row as string))?.presentAt).toBeDefined();

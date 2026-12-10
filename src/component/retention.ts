@@ -174,9 +174,9 @@ async function chainOf(ctx: MutationCtx, row: Row): Promise<Row[] | null> {
  * `cutoff`; or its resource may still exist. That covers a create whose
  * outcome could never be known (`unverifiable`), a row failed by a miss
  * within `IMAGE_MISS_WINDOW_MS` of it (the resource may yet appear), and a
- * resource a sweep listed after the row ended that two complete listings
- * an hour apart have not since missed (`presentAt`, kept on the row
- * itself, so it holds whatever happens to the sweep's history).
+ * resource a sweep listed while the row was ended that two complete
+ * listings an hour apart have not since missed (`presentAt`, kept on the
+ * row itself, so it holds whatever happens to the sweep's history).
  */
 function keeps(row: Row, now: number, cutoff: number): boolean {
   if (row.protected) return true;
@@ -190,7 +190,13 @@ function keeps(row: Row, now: number, cutoff: number): boolean {
   if (missed && now < (row.failedAt ?? ended) + IMAGE_MISS_WINDOW_MS) {
     return true;
   }
-  return row.presentAt !== undefined && row.presentAt >= ended;
+  // Any stamp, even one from before the row ended: `startDelete` turns a
+  // `failed` row `deleted` with no provider call, so a resource listed
+  // while the row was failed may still be there after it is "deleted".
+  // Only ended rows are stamped, and stale stamps are cleared by listings
+  // that miss the resource (`sweep.unlisted`), so this never keeps a row
+  // for good.
+  return row.presentAt !== undefined;
 }
 
 /**
