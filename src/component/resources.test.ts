@@ -115,6 +115,43 @@ describe("create", () => {
     });
   });
 
+  test("an unknown cost has no currency", async () => {
+    const { t, fleet, created, row } = setup();
+    // No catalog sync and no figure of the app's own: the cost is unknown.
+    const id = await created();
+    expect((await row(id))?.costAtCreation).toEqual({ source: "unknown" });
+    const info = await t.run((ctx) => fleet.get(ctx, id));
+    expect(info?.costAtCreation).toEqual({ source: "unknown" });
+    const listed = await t.run((ctx) =>
+      fleet.list(ctx, {
+        kind: "server",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    expect(listed.page[0]?.costAtCreation).toEqual({ source: "unknown" });
+  });
+
+  test("a row inserted under another fleet id shows that id", async () => {
+    const { t, fleet, makeFleet, created } = setup();
+    // A prod row in dev's register, as a data import leaves it.
+    const prod = makeFleet({ fleetId: "prod" });
+    const theirs = await created({ name: "theirs" }, prod);
+    const ours = await created({ name: "ours" });
+    expect((await t.run((ctx) => fleet.get(ctx, theirs)))?.fleetId).toBe(
+      "prod",
+    );
+    expect((await t.run((ctx) => fleet.get(ctx, ours)))?.fleetId).toBe("dev");
+    const listed = await t.run((ctx) =>
+      fleet.list(ctx, {
+        kind: "server",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    expect(
+      Object.fromEntries(listed.page.map((r) => [r.name, r.fleetId])),
+    ).toEqual({ theirs: "prod", ours: "dev" });
+  });
+
   test("the app's cost is recorded when the catalog has none", async () => {
     const { created, row } = setup();
     const id = await created({

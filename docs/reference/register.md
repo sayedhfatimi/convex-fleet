@@ -79,6 +79,8 @@ A page of rows, through one index, newest first among rows whose keys are equal.
 
 Each attempt of a region create is its own row; deleted and failed rows are listed too.
 
+Listing by `tenant` and `status` together is deferred until after 0.1.0. To find a tenant's rows in one status, list the tenant's rows of one kind (`{ tenant, kind }`) and filter by `status` in your own code; the page holds every status, deleted rows included.
+
 **Example:**
 
 ```ts

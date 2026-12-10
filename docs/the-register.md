@@ -18,6 +18,7 @@ So a resource whose create reply was lost can be found again by its token wherev
 [`get`](reference/register.md#get) and [`list`](reference/register.md#list) return rows as [`ResourceInfo`](reference/types.md#resourceinfo). Among its fields:
 
 - `kind`, `account`, `provider`, `location`, `tenant`, `name` and `status`;
+- `fleetId`: the fleet id the row was written under;
 - `providerId`, the provider's id once it is known, and `ip` for servers and reserved IPs;
 - `protected` and `adopted`;
 - `group`: a declared firewall's or key set's name, or for images the first image's row id;
@@ -52,7 +53,7 @@ The sweep is the other half: it lists what each account holds and compares it wi
 | `kind`             | nothing                       | every row of one kind                                                 |
 | none               | nothing                       | every row                                                             |
 
-`status` alone is refused: it needs `region`, or `account` and `kind`.
+`status` alone is refused: it needs `region`, or `account` and `kind`. A tenant's rows can't be listed by status yet (a `tenant` and `status` listing is deferred until after 0.1.0): list the tenant's rows of one kind and filter by `status` in your own code.
 
 ```ts
 /** The `eu` region's booted servers, newest first; each failover attempt is its own row. */
@@ -84,5 +85,7 @@ export const myServers = query({
 ## Imported data
 
 A deployment's data imported into another (prod's into dev, say) brings prod's rows, and with them the power to read them, but not the power to act on prod's resources: deletes, power changes and reconciliation run under the calling deployment's own configuration and fleet id, so a delete of an imported row is refused at the provider (`deleteRefused`), and the deployment's `credentials` handle refuses jobs carrying another fleet id.
+
+To spot an imported row, compare its `fleetId` ([`ResourceInfo`](reference/types.md#resourceinfo)) with the deployment's own: a row written under another fleet id is another deployment's, and its resource is never deleted here.
 
 Leave the component's Workpool tables out of an import. A job in flight when the export was taken carries the configuration it was queued under, prod's, and would act under prod's fleet id once imported. Scheduled functions aren't imported either; `tick` is the backstop for the checks they would have run.

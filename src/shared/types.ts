@@ -353,7 +353,8 @@ export type FleetConfig = {
 export type Cost = {
   hourly?: string;
   monthly?: string;
-  currency: string;
+  /** Absent when `source` is `"unknown"`. */
+  currency?: string;
   source: "catalog" | "app" | "unknown";
 };
 
@@ -378,6 +379,11 @@ export type ResourceInfo = {
   tenant?: string;
   name: string;
   status: ResourceStatus;
+  /**
+   * The fleet id the row was written under: the deployment's own, or
+   * another fleet's in data imported from another deployment.
+   */
+  fleetId: string;
   protected: boolean;
   adopted: boolean;
   providerId?: string;

@@ -918,7 +918,7 @@ async function decideOne(
       adopted: true,
       serverType: item.serverType,
       imageLocations: run.kind === "image" ? item.locations : undefined,
-      costAtCreation: run.cost ?? { currency: "", source: "unknown" as const },
+      costAtCreation: run.cost ?? { source: "unknown" as const },
       createdAt: now,
       madeAt: now,
       startedAt: now,

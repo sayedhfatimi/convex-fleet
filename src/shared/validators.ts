@@ -158,7 +158,7 @@ export const bootScriptArgs = {
 export const vCost = v.object({
   hourly: v.optional(v.string()),
   monthly: v.optional(v.string()),
-  currency: v.string(),
+  currency: v.optional(v.string()),
   source: v.union(v.literal("catalog"), v.literal("app"), v.literal("unknown")),
 });
 
@@ -185,6 +185,7 @@ export const vResourceInfo = v.object({
   tenant: v.optional(v.string()),
   name: v.string(),
   status: vResourceStatus,
+  fleetId: v.string(),
   protected: v.boolean(),
   adopted: v.boolean(),
   providerId: v.optional(v.string()),

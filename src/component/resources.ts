@@ -232,6 +232,7 @@ export function toInfo(row: Row): ResourceInfo {
     tenant: row.tenant,
     name: row.name,
     status: row.status,
+    fleetId: row.fleetId,
     protected: row.protected,
     adopted: row.adopted,
     providerId: row.providerId,
@@ -264,7 +265,7 @@ const DECIMAL = /^\d+(\.\d+)?$/;
 
 /** An app-supplied cost as recorded (`source: "app"`); `VALIDATION` unless its figures are decimal strings. */
 export function appCost(
-  cost: Omit<Cost, "source"> | undefined,
+  cost: { hourly?: string; monthly?: string; currency: string } | undefined,
 ): Cost | undefined {
   if (cost === undefined) return undefined;
   if (
@@ -837,7 +838,7 @@ async function costAtCreation(
     });
   }
   if (row.costAtCreation?.source === "app") return row.costAtCreation;
-  return { currency: type?.currency ?? "", source: "unknown" };
+  return { source: "unknown" };
 }
 
 /** A reserved IP row's observed attachment. */

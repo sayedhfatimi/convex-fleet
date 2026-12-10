@@ -22,13 +22,12 @@ type Row = Doc<"resources">;
 
 /**
  * A row's price, if it has one (a decimal figure in a named currency), as
- * exact cost units per millisecond.
+ * exact cost units per millisecond. An unknown cost carries no currency,
+ * so it is never summed with a priced one.
  */
 function priceOf(row: Row): { currency: string; perMs: bigint } | null {
   const c = row.costAtCreation;
-  if (c === undefined || c.source === "unknown" || c.currency === "") {
-    return null;
-  }
+  if (c === undefined || c.source === "unknown" || !c.currency) return null;
   const perMs = costUnits(c, 1);
   return perMs === null ? null : { currency: c.currency, perMs };
 }

@@ -260,9 +260,12 @@ describe("validators mirror the types", () => {
     expectTypeOf<Infer<typeof vAdoptReport>>().toEqualTypeOf<AdoptReport>();
     expectTypeOf<Infer<typeof vUsageReport>>().toEqualTypeOf<UsageReport>();
     expectTypeOf<Infer<typeof vUsagePage>>().toEqualTypeOf<UsagePage>();
-    expectTypeOf<Infer<typeof vAppCost>>().toEqualTypeOf<
-      Omit<Cost, "source">
-    >();
+    // An app's own figure always names its currency.
+    expectTypeOf<Infer<typeof vAppCost>>().toEqualTypeOf<{
+      hourly?: string;
+      monthly?: string;
+      currency: string;
+    }>();
     // `label` is a pair in the type; the validator takes an array (checked to be two).
     expectTypeOf<AdoptMatch>().toExtend<Infer<typeof vAdoptMatch>>();
     expectTypeOf<Infer<typeof vCost>>().toEqualTypeOf<Cost>();

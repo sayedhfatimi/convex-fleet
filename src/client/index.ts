@@ -25,7 +25,6 @@ import {
   type Capabilities,
   type CatalogQuery,
   type CatalogView,
-  type Cost,
   type CredentialsArgs,
   type FleetConfig,
   FleetError,
@@ -138,7 +137,7 @@ type ServerFields = {
   /** The sweep never deletes a protected row's resource; a delete needs `unprotect` first. */
   protected?: boolean;
   /** The app's own cost figure, where the catalog has none (recorded with source `"app"`). */
-  cost?: Omit<Cost, "source">;
+  cost?: { hourly?: string; monthly?: string; currency: string };
 };
 
 /**
@@ -216,7 +215,7 @@ export type AdoptInput = {
   /** Stored on each adopted row (a firewall's declared name, say). */
   group?: string;
   /** The app's own cost figure (recorded with source `"app"`); absent, the cost is unknown. */
-  cost?: Omit<Cost, "source">;
+  cost?: { hourly?: string; monthly?: string; currency: string };
 };
 
 /**

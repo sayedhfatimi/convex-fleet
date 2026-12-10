@@ -595,7 +595,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           attemptOf?: string;
           bootedAt?: number;
           costAtCreation?: {
-            currency: string;
+            currency?: string;
             hourly?: string;
             monthly?: string;
             source: "catalog" | "app" | "unknown";
@@ -604,6 +604,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           deletedAt?: number;
           expiresAt?: number;
           failure?: string;
+          fleetId: string;
           group?: string;
           id: string;
           image?: string;
@@ -676,7 +677,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             attemptOf?: string;
             bootedAt?: number;
             costAtCreation?: {
-              currency: string;
+              currency?: string;
               hourly?: string;
               monthly?: string;
               source: "catalog" | "app" | "unknown";
@@ -685,6 +686,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             deletedAt?: number;
             expiresAt?: number;
             failure?: string;
+            fleetId: string;
             group?: string;
             id: string;
             image?: string;

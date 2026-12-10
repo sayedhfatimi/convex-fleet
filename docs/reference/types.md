@@ -18,6 +18,11 @@ export type ResourceInfo = {
   tenant?: string;
   name: string;
   status: ResourceStatus;
+  /**
+   * The fleet id the row was written under: the deployment's own, or
+   * another fleet's in data imported from another deployment.
+   */
+  fleetId: string;
   protected: boolean;
   adopted: boolean;
   providerId?: string;
@@ -57,6 +62,7 @@ A row as the register holds it. [`get`](register.md#get) and [`list`](register.m
 - `providerId` is the provider's id once known; `ip` is a server's or reserved IP's address; `reservedIp` is a server's reserved IP's row id.
 - `group` is a declared firewall's or key set's name, or for an image and its copies the first image's row id.
 - `image` is a server's provider image id; `imageLocations` and `pendingLocations` are where an image that keeps its id across locations is held, and still being copied to.
+- `fleetId` is the fleet id the row was written under. A row whose `fleetId` isn't the deployment's own came from another deployment's data (an import): this deployment never deletes its resource ([The register](../the-register.md#imported-data)).
 - `costAtCreation` is the price recorded when the row was created ([`Cost`](#cost)).
 - `createdAt`, `startedAt`, `bootedAt`, `deletedAt` and `expiresAt` are epoch milliseconds: when the row was written, when the provider was first asked to make it (or it was adopted), when the server called its booted URL, when it was deleted, and when the sweep deletes it.
 - `failure` says why the row failed, or what is going wrong with it; `observed` is what the provider last reported ([`Observed`](#observed)).
@@ -113,12 +119,13 @@ What the provider last reported of a resource (`state`, its own word: `running`,
 export type Cost = {
   hourly?: string;
   monthly?: string;
-  currency: string;
+  /** Absent when `source` is `"unknown"`. */
+  currency?: string;
   source: "catalog" | "app" | "unknown";
 };
 ```
 
-A price, as decimal strings (never floats) in `currency`. `source` says where it came from: the synced catalog (net, excluding VAT), the app's own figure, or unknown (then `currency` is `""` and there are no figures).
+A price, as decimal strings (never floats) in `currency`. `source` says where it came from: the synced catalog (net, excluding VAT), the app's own figure, or unknown (then there is no `currency` and there are no figures).
 
 ### `ProviderName`
 
@@ -542,7 +549,7 @@ export type AdoptInput = {
   /** Stored on each adopted row (a firewall's declared name, say). */
   group?: string;
   /** The app's own cost figure (recorded with source `"app"`); absent, the cost is unknown. */
-  cost?: Omit<Cost, "source">;
+  cost?: { hourly?: string; monthly?: string; currency: string };
 };
 ```
 
@@ -1061,6 +1068,7 @@ export const vResourceInfo = v.object({
   tenant: v.optional(v.string()),
   name: v.string(),
   status: vResourceStatus,
+  fleetId: v.string(),
   protected: v.boolean(),
   adopted: v.boolean(),
   providerId: v.optional(v.string()),

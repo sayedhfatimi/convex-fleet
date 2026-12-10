@@ -173,7 +173,7 @@ describe("adoption", () => {
     const a = await s.t.run((ctx) =>
       s.fleet.get(ctx, idOf(unknown, plain.providerId)),
     );
-    expect(a?.costAtCreation).toMatchObject({ source: "unknown" });
+    expect(a?.costAtCreation).toEqual({ source: "unknown" });
     const b = await s.t.run((ctx) =>
       s.fleet.get(ctx, idOf(supplied, priced.providerId)),
     );

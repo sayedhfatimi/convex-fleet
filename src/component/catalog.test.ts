@@ -503,7 +503,6 @@ describe("reads", () => {
     const s = setup();
     const before = await s.created({ name: "web-0" });
     expect((await s.row(before))?.costAtCreation).toEqual({
-      currency: "",
       source: "unknown",
     });
     await sync(s);
