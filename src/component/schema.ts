@@ -135,6 +135,13 @@ export default defineSchema({
      * rows that ended before 0.1.1 (never purged).
      */
     retainedSince: v.optional(v.number()),
+    /**
+     * A `deleted` or `failed` row whose resource a sweep still listed (a
+     * `late` image, an orphan whose delete was refused): when one last did.
+     * Cleared once the sweep deletes it, or a complete listing no longer
+     * has it. Retention never purges a row while it is set.
+     */
+    presentAt: v.optional(v.number()),
     /** Scrubbed. */
     failure: v.optional(v.string()),
     /**
@@ -169,7 +176,11 @@ export default defineSchema({
     // the provider lists per location).
     .index("by_account_location", ["account", "location"])
     // Retention: terminal rows by when their clock started.
-    .index("by_retained", ["retainedSince"]),
+    .index("by_retained", ["retainedSince"])
+    // Retention: rows that ended before 0.1.1, which have no clock yet.
+    .index("by_status_retained", ["status", "retainedSince"])
+    // The sweep: ended rows whose resource it last listed, by when.
+    .index("by_present", ["account", "kind", "presentAt"]),
 
   /** Synced locations per account. `baseImages`: resolved base images by reference (the per-region AMI cache). */
   catalogLocations: defineTable({
@@ -274,6 +285,12 @@ export default defineSchema({
     incomplete: v.optional(v.string()),
     /** Why the run stopped (scrubbed). */
     failure: v.optional(v.string()),
+    /**
+     * Orphan removes queued and not yet completed (they land after
+     * `finishedAt`); retention keeps the run until none is left. Unset on
+     * runs from before 0.1.1.
+     */
+    pending: v.optional(v.number()),
   })
     // Retention: finished runs by when they finished.
     .index("by_finished", ["finishedAt"]),
@@ -294,10 +311,7 @@ export default defineSchema({
       v.literal("reported"),
     ),
     at: v.number(),
-  })
-    .index("by_run", ["runId"])
-    // Retention: what the sweep last found of a row's resource.
-    .index("by_row", ["id", "at"]),
+  }).index("by_run", ["runId"]),
 
   /**
    * One adoption: an account and kind's listing, matched against `match`,

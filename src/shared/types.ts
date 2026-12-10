@@ -279,6 +279,12 @@ export type QueryOrAction<Args extends Record<string, unknown>, Returns> =
 
 /** The default `sweep.grace`: nothing younger is swept. */
 export const DEFAULT_SWEEP_GRACE = "1h";
+/**
+ * The shortest `retention.sweep`: a sweep run's orphan deletes and an
+ * adoption's carrier writes land after the run finishes, and the app reads
+ * the findings back afterwards.
+ */
+export const MIN_SWEEP_RETENTION = "1d";
 /** The default `bootDeadline`, from `created`. */
 export const DEFAULT_BOOT_DEADLINE = "15m";
 

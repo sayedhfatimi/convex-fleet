@@ -31,6 +31,7 @@ import {
   type FleetOptions,
   type HandleRef,
   MAX_USAGE_UNPRICED,
+  MIN_SWEEP_RETENTION,
   type ProviderCredentials,
   type ProviderName,
   type QueryOrAction,
@@ -466,6 +467,15 @@ function validateOptions(o: FleetOptions): void {
   duration("bootDeadline", o.bootDeadline);
   duration("retention.rows", o.retention?.rows);
   duration("retention.sweep", o.retention?.sweep);
+  const sweep = o.retention?.sweep;
+  if (
+    sweep !== undefined &&
+    parseDuration(sweep) < parseDuration(MIN_SWEEP_RETENTION)
+  ) {
+    invalid(
+      `retention.sweep must be at least ${MIN_SWEEP_RETENTION}, so a run outlives the deletes and writes it started`,
+    );
+  }
 }
 
 async function handleRef<Args extends Record<string, unknown>, Returns>(
