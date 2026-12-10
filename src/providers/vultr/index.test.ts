@@ -924,7 +924,7 @@ describe("reserved IPs", () => {
     s.done();
   });
 
-  test("attach gives up when the instance stays pending, without attaching", async () => {
+  test("attach gives up when the instance stays pending, without attaching, busy so the step is retried", async () => {
     const adapter = createVultrAdapter({ pollIntervalMs: 0, pollAttempts: 2 });
     const s = stub([
       {
@@ -938,12 +938,19 @@ describe("reserved IPs", () => {
         fixture: "createInstance",
       },
     ]);
-    expect(
-      await fleetCode(
-        group(group(adapter.reservedIps).attach)(context(s), "ip-1", INSTANCE),
-      ),
-    ).toBe("PROVIDER");
+    let e: unknown;
+    try {
+      await group(group(adapter.reservedIps).attach)(
+        context(s),
+        "ip-1",
+        INSTANCE,
+      );
+    } catch (x) {
+      e = x;
+    }
     s.done();
+    expect(isProviderCallError(e)).toBe(true);
+    expect(adapter.classify(e as ProviderHttpError)).toBe("busy");
   });
 
   test("detach, delete and setCarrier", async () => {

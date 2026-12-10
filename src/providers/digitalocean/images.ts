@@ -1,4 +1,7 @@
-import { ProviderCallError } from "../../shared/classify.js";
+import {
+  isProviderCallError,
+  ProviderCallError,
+} from "../../shared/classify.js";
 import { nameWithCarrier, parseCarrier } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type {
@@ -93,6 +96,32 @@ function privatePage(
 
 const isSnapshot = (i: RawImage) => i.type === "snapshot";
 
+type RawAction = { type?: string; status?: string; region_slug?: string };
+
+/**
+ * Whether the image has a `transfer` action into `to` still in progress
+ * (`GET /v2/images/{id}/actions`, its first page). The
+ * documented transfer reply names its destination as `region_slug`;
+ * that an in-progress transfer is listed there is UNVERIFIED (Task 19).
+ */
+async function transferring(
+  ctx: AdapterContext,
+  n: number,
+  to: string,
+): Promise<boolean> {
+  const page = await listPage<RawAction>(
+    ctx,
+    `/images/${n}/actions`,
+    "actions",
+  );
+  return page.items.some(
+    (a) =>
+      a.type === "transfer" &&
+      a.status === "in-progress" &&
+      a.region_slug === to,
+  );
+}
+
 export const images: NonNullable<FleetAdapter["images"]> = {
   /**
    * `POST /v2/droplets/{id}/actions` `{ type: "snapshot", name }`. The
@@ -184,9 +213,20 @@ export const images: NonNullable<FleetAdapter["images"]> = {
     const { image } = await getRaw(ctx, String(n));
     const out = toImage(image, i.to);
     if (heldIn(image, i.to)) return out;
-    await api(ctx, "POST", `/images/${n}/actions`, {
-      body: { type: "transfer", region: i.to },
-    });
+    try {
+      await api(ctx, "POST", `/images/${n}/actions`, {
+        body: { type: "transfer", region: i.to },
+      });
+    } catch (e) {
+      // A transfer accepted before a lost reply (a 5xx) is POSTed again by
+      // the retry, and DigitalOcean refuses the repeat with a 422. So a 422
+      // is checked: the image held there now, or a transfer there still in
+      // progress, is the copy's outcome; anything else is the refusal.
+      if (!(isProviderCallError(e) && e.status === 422)) throw e;
+      const again = (await getRaw(ctx, String(n))).image;
+      if (heldIn(again, i.to)) return toImage(again, i.to);
+      if (!(await transferring(ctx, n, i.to))) throw e;
+    }
     out.locations = [...(image.regions ?? []), i.to];
     out.state = "pending";
     return out;

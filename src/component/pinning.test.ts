@@ -2,7 +2,11 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript } from "../../test/app/script.js";
 import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
-import { FAKE_CAPABILITIES, type FakeCall } from "../providers/fake.js";
+import {
+  FAKE_CAPABILITIES,
+  FAKE_ERRORS,
+  type FakeCall,
+} from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import type { FleetAdapter } from "../providers/types.js";
 import { ProviderCallError } from "../shared/classify.js";
@@ -342,6 +346,59 @@ describe("sameObject images", () => {
     expect(await s.row(imageId)).toMatchObject({ status: "deleted" });
     expect(callsOf(s.fake, "images.delete")).toHaveLength(1);
     expect(s.fake.resources("image")).toEqual([]);
+  });
+
+  test("a copy whose retries run out releases the pending location and records why", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    s.fake.fail("images.copy", 50, FAKE_ERRORS.busy);
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    await s.advance(30 * MINUTE);
+    const r = await s.row(imageId);
+    expect(callsOf(s.fake, "images.copy").length).toBeGreaterThan(1);
+    expect(r?.pendingLocations ?? []).toEqual([]);
+    expect(r?.imageLocations).toEqual(["loc-a"]);
+    expect(r?.failure).toMatch(/^copy to loc-b: /);
+    // A new copy to the same location is taken again.
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    expect((await s.row(imageId))?.pendingLocations).toEqual(["loc-b"]);
+  });
+
+  test("a copy's retries running out after the region took it records no failure", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    s.fake.fail("images.copy", 50, FAKE_ERRORS.busy);
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    // A refresh found the image held there while the copy kept failing.
+    await s.inComponent(async (ctx) => {
+      await ctx.db.patch(imageId, { imageLocations: ["loc-a", "loc-b"] });
+    });
+    await s.advance(30 * MINUTE);
+    const r = await s.row(imageId);
+    expect(r?.imageLocations).toEqual(["loc-a", "loc-b"]);
+    expect(r?.pendingLocations ?? []).toEqual([]);
+    expect(r?.failure).toBeUndefined();
+  });
+
+  test("a sameObject copy sets nextCheckAt, so tick revisits it", async () => {
+    const s = setup(SAME);
+    const imageId = await snapshotted(s);
+    expect((await s.row(imageId))?.nextCheckAt).toBeUndefined();
+    await s.t.run((ctx) =>
+      s.fleet.copy(ctx, { image: imageId, location: "loc-b" }),
+    );
+    const r = await s.row(imageId);
+    expect(r?.pendingLocations).toEqual(["loc-b"]);
+    expect(r?.nextCheckAt).toBeGreaterThan(Date.now());
+    expect(r?.nextCheckAt).toBeLessThanOrEqual(Date.now() + 2 * MINUTE);
   });
 
   test("a pending transfer is accepted once the region holds the image", async () => {

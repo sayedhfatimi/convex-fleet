@@ -58,6 +58,7 @@ import {
   firewallsAfterCreate,
   ipAfterReady,
   vAttachJob,
+  vCopyJob,
   vJob,
   vPowerAction,
 } from "./calls.js";
@@ -1546,9 +1547,14 @@ export const copy = mutation({
       if (held.includes(location) || pending.includes(location)) {
         return row._id;
       }
+      // `tick` reads the image from `nextCheckAt` while the location is
+      // pending, so a copy that never reports is still revisited (and
+      // given up after `MAX_TRANSFER_POLLS` reads).
+      const at = Date.now() + IMAGE_POLL_MS;
       await ctx.db.patch(row._id, {
         pendingLocations: [...pending, location],
         polls: undefined,
+        nextCheckAt: Math.min(row.nextCheckAt ?? at, at),
       });
       await enqueueCopy(ctx, row.provider, {
         rowId: row._id,
@@ -1629,6 +1635,39 @@ export const imageCopied = internalMutation({
       imageLocations: locations.includes(to) ? locations : [...locations, to],
       pendingLocations: pending.length > 0 ? pending : undefined,
     });
+    return null;
+  },
+});
+
+/**
+ * A `sameObject` copy job's end: when its retries ran out (or it was
+ * canceled), the location leaves `pendingLocations` and the reason goes on
+ * `failure`, so a new copy there is taken again. A location a refresh
+ * already found holding the image records no failure.
+ */
+export const copyDone = internalMutation({
+  args: vOnCompleteArgs(v.object(vCopyJob)),
+  returns: v.null(),
+  handler: async (ctx, { context, result }) => {
+    if (result.kind === "success") return null;
+    const row = await ctx.db.get(context.rowId);
+    if (row === null) return null;
+    const { to } = context;
+    const pending = row.pendingLocations ?? [];
+    if (!pending.includes(to)) return null;
+    const rest = pending.filter((l) => l !== to);
+    const held = (row.imageLocations ?? []).includes(to);
+    const reason =
+      result.kind === "failed"
+        ? `the copy ran out of retries: ${result.error}`.slice(0, 1000)
+        : "the copy was canceled";
+    await ctx.db.patch(row._id, {
+      pendingLocations: rest.length > 0 ? rest : undefined,
+      ...(held ? {} : { failure: `copy to ${to}: ${reason}` }),
+    });
+    if (!held) {
+      console.warn(`[convex-fleet] copying ${row._id} to ${to}: ${reason}`);
+    }
     return null;
   },
 });

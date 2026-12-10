@@ -1,3 +1,7 @@
+import {
+  isProviderCallError,
+  ProviderCallError,
+} from "../../shared/classify.js";
 import { carrierToken } from "../../shared/tokens.js";
 import type {
   AdapterContext,
@@ -41,6 +45,31 @@ function getRaw(
 
 function action(ctx: AdapterContext, id: string, body: object) {
   return api(ctx, "POST", `/reserved_ips/${seg(id)}/actions`, { body });
+}
+
+/** How long an attach waits for its droplet: the AWS attach's bounds. */
+export const ATTACH_POLL = { attempts: 12, delayMs: 5000 };
+
+const sleep = (ms: number) =>
+  new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/** Whether the droplet is still `new` (being created; it refuses an assign). */
+async function isNew(ctx: AdapterContext, droplet: number): Promise<boolean> {
+  const { droplet: d } = await api<{ droplet: { status?: string } }>(
+    ctx,
+    "GET",
+    `/droplets/${droplet}`,
+  );
+  return d.status === "new";
+}
+
+/** Busy (409): the droplet has not left `new`, so the attach is retried. */
+function stillNew(reads: number): ProviderCallError {
+  return new ProviderCallError({
+    status: 409,
+    code: "droplet_not_active",
+    message: `the droplet was still new after ${reads} checks; the reserved IP is not assigned yet`,
+  });
 }
 
 export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
@@ -96,11 +125,27 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
     await api(ctx, "DELETE", `/reserved_ips/${seg(id)}`);
   },
 
+  /**
+   * `afterReady`: reads the droplet until it has left `new` (bounded, as
+   * the AWS attach is), then assigns. Still `new` after the last read is a
+   * busy `ProviderCallError`, so the attach step is retried. A 422 on the
+   * assign while the droplet is still `new` is busy too; any other 422
+   * stands.
+   */
   async attach(ctx: AdapterContext, id: string, serverId: string) {
-    await action(ctx, id, {
-      type: "assign",
-      droplet_id: numericId(serverId, "droplet"),
-    });
+    const n = numericId(serverId, "droplet");
+    for (let attempt = 1; ; attempt++) {
+      if (!(await isNew(ctx, n))) break;
+      if (attempt >= ATTACH_POLL.attempts) throw stillNew(attempt);
+      await sleep(ATTACH_POLL.delayMs);
+    }
+    try {
+      await action(ctx, id, { type: "assign", droplet_id: n });
+    } catch (e) {
+      if (!(isProviderCallError(e) && e.status === 422)) throw e;
+      if (await isNew(ctx, n)) throw stillNew(ATTACH_POLL.attempts);
+      throw e;
+    }
   },
 
   async detach(ctx: AdapterContext, id: string) {

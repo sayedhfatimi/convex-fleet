@@ -1,9 +1,9 @@
+import { ProviderCallError } from "../../shared/classify.js";
 import {
   carrierToken,
   nameWithCarrier,
   parseCarrier,
 } from "../../shared/tokens.js";
-import { FleetError } from "../../shared/types.js";
 import type { FleetAdapter, ProviderReservedIp } from "../types.js";
 import { call, getOrNull, listAll, page } from "./http.js";
 import type { VultrInstance } from "./servers.js";
@@ -122,10 +122,13 @@ export function reservedIps(
         );
         if (instance.status === "active") break;
         if (n >= poll.attempts) {
-          throw new FleetError(
-            "PROVIDER",
-            `the server was not active after ${poll.attempts} checks; the reserved IP was not attached`,
-          );
+          // Busy (409), as the AWS attach's timeout: the attach step is
+          // retried, where a FleetError would end it for good.
+          throw new ProviderCallError({
+            status: 409,
+            code: "instance_not_active",
+            message: `the server was not active after ${poll.attempts} checks; the reserved IP is not attached yet`,
+          });
         }
         await sleep(poll.intervalMs);
       }

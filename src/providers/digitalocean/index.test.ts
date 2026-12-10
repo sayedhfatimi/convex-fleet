@@ -37,7 +37,7 @@
  * - `error.*`: `shared/responses/{unauthorized,forbidden,not_found,
  *   too_many_requests,unprocessable_entity}.yml`.
  */
-import { afterEach, describe, expect, test } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, test } from "vitest";
 import {
   isProviderCallError,
   type ProviderHttpError,
@@ -46,6 +46,7 @@ import { FleetError } from "../../shared/types.js";
 import { deleteOwned } from "../guard.js";
 import type { AdapterContext } from "../types.js";
 import { digitaloceanAdapter as adapter } from "./index.js";
+import { ATTACH_POLL } from "./ips.js";
 
 const fixtures = import.meta.glob<unknown>(
   "../../../test/fixtures/digitalocean/*.json",
@@ -758,18 +759,89 @@ describe("reserved IPs (carrier none)", () => {
     expect(s.seen).toEqual([]);
   });
 
+  const droplet = (fixture: "createDroplet" | "getDroplet") => ({
+    method: "GET" as const,
+    path: "/droplets/3164444",
+    reply: fixture,
+  });
+  const assign = (over: { status?: number; reply?: string } = {}) => ({
+    method: "POST" as const,
+    path: "/reserved_ips/45.55.96.47/actions",
+    status: 201,
+    body: { type: "assign", droplet_id: 3164444 },
+    reply: "reservedIpAction",
+    ...over,
+  });
+
   test("attach assigns with an action after the droplet is ready", async () => {
-    const s = stub([
-      {
-        method: "POST",
-        path: "/reserved_ips/45.55.96.47/actions",
-        status: 201,
-        body: { type: "assign", droplet_id: 3164444 },
-        reply: "reservedIpAction",
-      },
-    ]);
+    const s = stub([droplet("getDroplet"), assign()]);
     await ips.attach?.(s.ctx, "45.55.96.47", "3164444");
     s.done();
+  });
+
+  describe("with no wait between reads", () => {
+    const delay = ATTACH_POLL.delayMs;
+    beforeAll(() => {
+      ATTACH_POLL.delayMs = 0;
+    });
+    afterAll(() => {
+      ATTACH_POLL.delayMs = delay;
+    });
+
+    test("attach to a droplet still new waits for active", async () => {
+      // `createDroplet`'s droplet is `new`, `getDroplet`'s `active`.
+      const s = stub([
+        droplet("createDroplet"),
+        droplet("createDroplet"),
+        droplet("getDroplet"),
+        assign(),
+      ]);
+      await ips.attach?.(s.ctx, "45.55.96.47", "3164444");
+      s.done();
+    });
+
+    test("attach gives up after the same bounded reads as AWS, busy, with no assign", async () => {
+      const s = stub(
+        Array.from({ length: ATTACH_POLL.attempts }, () =>
+          droplet("createDroplet"),
+        ),
+      );
+      const e = (await caught(
+        ips.attach?.(s.ctx, "45.55.96.47", "3164444") ?? Promise.resolve(),
+      )) as ProviderHttpError;
+      s.done();
+      expect(isProviderCallError(e)).toBe(true);
+      expect(adapter.classify(e)).toBe("busy");
+      expect(ATTACH_POLL).toEqual({ attempts: 12, delayMs: 0 });
+    });
+  });
+
+  test("a 422 on the assign while the droplet is still new is busy", async () => {
+    const s = stub([
+      droplet("getDroplet"),
+      assign({ status: 422, reply: "error.unprocessableEntity" }),
+      droplet("createDroplet"),
+    ]);
+    const e = (await caught(
+      ips.attach?.(s.ctx, "45.55.96.47", "3164444") ?? Promise.resolve(),
+    )) as ProviderHttpError;
+    s.done();
+    expect(isProviderCallError(e)).toBe(true);
+    expect(adapter.classify(e)).toBe("busy");
+  });
+
+  test("a 422 on the assign to an active droplet stays the refusal it was", async () => {
+    const s = stub([
+      droplet("getDroplet"),
+      assign({ status: 422, reply: "error.unprocessableEntity" }),
+      droplet("getDroplet"),
+    ]);
+    const e = (await caught(
+      ips.attach?.(s.ctx, "45.55.96.47", "3164444") ?? Promise.resolve(),
+    )) as ProviderHttpError;
+    s.done();
+    expect(e.status).toBe(422);
+    expect(adapter.classify(e)).toBe("validation");
   });
 
   test("detach unassigns with an action", async () => {
@@ -1419,6 +1491,97 @@ describe("images (snapshots, carrier name, regional)", () => {
     expect(copied?.state).toBe("available");
   });
 
+  /** The documented snapshot as image 7938269, held in `regions`. */
+  const imageIn = (regions: string[]) => {
+    const held = fx("getImage.snapshot") as {
+      image: { id: number; regions: string[] };
+    };
+    held.image.id = 7938269;
+    held.image.regions = regions;
+    return held;
+  };
+  const refusedTransfer = {
+    method: "POST" as const,
+    path: "/images/7938269/actions",
+    status: 422,
+    body: { type: "transfer", region: "nyc3" },
+    reply: "error.unprocessableEntity",
+  };
+  /** The image's actions: the documented transfer into nyc3, with `status`. */
+  const actions = (status: string | null) => ({
+    method: "GET" as const,
+    path: "/images/7938269/actions",
+    query: { page: "1", per_page: "200" },
+    reply: {
+      actions:
+        status === null
+          ? []
+          : [
+              {
+                ...(fx("imageAction") as { action: object }).action,
+                status,
+              },
+            ],
+      links: {},
+      meta: { total: status === null ? 0 : 1 },
+    },
+  });
+  const copyToNyc3 = (s: ReturnType<typeof stub>) =>
+    images.copy?.(s.ctx, {
+      imageId: "7938269",
+      name: "base",
+      from: "nyc2",
+      to: "nyc3",
+      fleetId: FLEET,
+      token: T_IMG,
+    }) ?? Promise.reject(new Error("no copy"));
+
+  test("a 422 on a retried transfer that already landed reads the image again: held", async () => {
+    // The first POST was accepted, its reply lost (a 5xx); the retry's
+    // 422 is DigitalOcean refusing a transfer the image now holds.
+    const s = stub([
+      { method: "GET", path: "/images/7938269", reply: imageIn(["nyc2"]) },
+      refusedTransfer,
+      {
+        method: "GET",
+        path: "/images/7938269",
+        reply: imageIn(["nyc2", "nyc3"]),
+      },
+    ]);
+    const copied = await copyToNyc3(s);
+    s.done();
+    expect(copied.state).toBe("available");
+    expect(copied.locations).toEqual(["nyc2", "nyc3"]);
+  });
+
+  test("a 422 on a retried transfer still in progress keeps it pending", async () => {
+    const s = stub([
+      { method: "GET", path: "/images/7938269", reply: imageIn(["nyc2"]) },
+      refusedTransfer,
+      { method: "GET", path: "/images/7938269", reply: imageIn(["nyc2"]) },
+      actions("in-progress"),
+    ]);
+    const copied = await copyToNyc3(s);
+    s.done();
+    expect(copied.state).toBe("pending");
+    expect(copied.locations).toEqual(["nyc2", "nyc3"]);
+  });
+
+  test("a 422 with no transfer to the region in progress is the refusal it was", async () => {
+    for (const status of [null, "errored", "completed"]) {
+      const s = stub([
+        { method: "GET", path: "/images/7938269", reply: imageIn(["nyc2"]) },
+        refusedTransfer,
+        { method: "GET", path: "/images/7938269", reply: imageIn(["nyc2"]) },
+        actions(status),
+      ]);
+      const err = await caught(copyToNyc3(s));
+      s.done();
+      expect(isProviderCallError(err)).toBe(true);
+      expect((err as ProviderHttpError).status).toBe(422);
+    }
+  });
+
   test("a copy that the provider refuses throws after reading the image", async () => {
     const held = fx("getImage.snapshot") as {
       image: { id: number; regions: string[] };
@@ -1434,6 +1597,8 @@ describe("images (snapshots, carrier name, regional)", () => {
         body: { type: "transfer", region: "nyc3" },
         reply: "error.unprocessableEntity",
       },
+      { method: "GET", path: "/images/7938269", reply: imageIn(["nyc2"]) },
+      actions(null),
     ]);
     const err = await caught(
       images.copy?.(s.ctx, {

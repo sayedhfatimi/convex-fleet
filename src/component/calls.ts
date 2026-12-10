@@ -195,7 +195,14 @@ export async function enqueueAttach(
   });
 }
 
-/** A `sameObject` image copy (a transfer) to `to`: retried, since a transfer the image already holds is not repeated. */
+/** A copy job: the image row and the location it is copied to. */
+export const vCopyJob = { ...vJob, to: v.string() };
+
+/**
+ * A `sameObject` image copy (a transfer) to `to`: retried, since a
+ * transfer the image already holds is not repeated. `copyDone` releases
+ * the pending location when the retries run out.
+ */
 export async function enqueueCopy(
   ctx: EnqueueCtx,
   provider: ProviderName,
@@ -204,6 +211,8 @@ export async function enqueueCopy(
 ): Promise<void> {
   await poolFor(provider).enqueueAction(ctx, internal.calls.copyImage, job, {
     retry: RETRY_BEHAVIOR.delete,
+    onComplete: internal.resources.copyDone,
+    context: { rowId: job.rowId, configHash: job.configHash, to: job.to },
     ...(runAfter === undefined ? {} : { runAfter }),
   });
 }
@@ -954,7 +963,7 @@ export async function runOwned(
  * first.
  */
 export const copyImage = internalAction({
-  args: { ...vJob, to: v.string() },
+  args: vCopyJob,
   returns: v.null(),
   handler: async (ctx, { to, ...job }) => {
     const loaded = await ctx.runQuery(internal.resources.load, job);
