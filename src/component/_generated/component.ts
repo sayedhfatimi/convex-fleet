@@ -32,8 +32,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -66,6 +68,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
           tokenHash: string;
         },
@@ -85,8 +88,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -119,6 +124,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
         },
         null,
@@ -134,8 +140,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -168,6 +176,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
           image: string;
           location: string;
@@ -184,8 +193,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -218,6 +229,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
           location: string;
           name?: string;
@@ -237,8 +249,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -271,6 +285,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
           cost?: { currency: string; hourly?: string; monthly?: string };
           expiresAt?: number;
@@ -296,8 +311,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -330,6 +347,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
           id: string;
         },
@@ -464,8 +482,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -498,6 +518,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
           id: string;
         },
@@ -512,8 +533,10 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             accounts: Array<{
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
+              endpoint?: string;
               id: string;
               provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              simulated?: true;
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
@@ -546,6 +569,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               name: string;
             }>;
             sweep?: { dryRun?: boolean; grace?: string };
+            testEndpoints?: Record<string, string>;
           };
           name: string;
           noReboot?: boolean;

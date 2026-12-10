@@ -514,3 +514,63 @@ describe("boot", () => {
     expect(deadlineOf(found)).toBe((found?.madeAt as number) + 15 * MINUTE);
   });
 });
+
+describe("boot events from a failover chain", () => {
+  /** A region `eu` over `loc-a` then `loc-b`; `loc-a` refuses on capacity. */
+  async function failedOver() {
+    const s = setup({
+      options: {
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+              { account: "main", location: "loc-b", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    const id = await s.t.run((ctx) =>
+      s.fleet.createServer(ctx, {
+        region: "eu",
+        image: "base-debian",
+        name: "web-1",
+      }),
+    );
+    await s.settle();
+    const servers = (await s.rows("resources")).filter(
+      (r) => r.kind === "server",
+    );
+    const later = servers.find((r) => r.attemptOf === id) as Row;
+    expect(later).toMatchObject({ status: "created" });
+    return { ...s, id, laterId: later._id };
+  }
+
+  test("booted from a later attempt carries attemptOf", async () => {
+    const { t, id, laterId, settle } = await failedOver();
+    const call = script.bootCalls.find((c) => c.id === laterId) as BootCall;
+    expect((await post(t, call.bootedUrl)).status).toBe(204);
+    await settle();
+    // The event's id stays the row it is about.
+    expect(eventsOf("booted")).toEqual([
+      { type: "booted", id: laterId, attemptOf: id },
+    ]);
+    expect(eventsOf("status")).toContainEqual({
+      type: "status",
+      id: laterId,
+      status: "booted",
+      previous: "created",
+      attemptOf: id,
+    });
+  });
+
+  test("bootMissed from a later attempt carries attemptOf", async () => {
+    const { id, laterId, row, until } = await failedOver();
+    await until(deadlineOf(await row(laterId)) as number);
+    expect(eventsOf("bootMissed")).toEqual([
+      { type: "bootMissed", id: laterId, attemptOf: id },
+    ]);
+  });
+});

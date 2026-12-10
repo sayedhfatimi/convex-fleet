@@ -8,7 +8,6 @@ import { assertFleetId } from "../shared/tokens.js";
 import {
   DEFAULT_SWEEP_GRACE,
   type FleetConfig,
-  type ProviderCredentials,
   type ResourceStatus,
 } from "../shared/types.js";
 import { vFleetConfig } from "../shared/validators.js";
@@ -36,6 +35,7 @@ import {
 } from "./calls.js";
 import { configByHash, graceMs } from "./config.js";
 import {
+  type Access,
   credentialSecrets,
   describeError,
   fleetErrorData,
@@ -319,21 +319,17 @@ export const resolve = internalAction({
       row,
       () => requeue(requeueDelay()),
       async () => {
-        let credentials: ProviderCredentials;
+        let access: Access;
         try {
-          credentials = await forAccount(ctx, config, row.account, "read");
+          access = await forAccount(ctx, config, row.account, "read");
         } catch (e) {
           await note(describeError(e, []));
           return;
         }
-        const secrets = credentialSecrets(credentials);
+        const secrets = credentialSecrets(access.credentials);
         let found: Found | null;
         try {
-          found = await lookUp(
-            adapter,
-            row,
-            adapterContext(credentials, secrets),
-          );
+          found = await lookUp(adapter, row, adapterContext(access, secrets));
         } catch (e) {
           if (fleetErrorData(e)) {
             await note(describeError(e, secrets));

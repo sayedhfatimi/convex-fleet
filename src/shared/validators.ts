@@ -62,6 +62,8 @@ export const vAccountDecl = v.object({
     }),
   ),
   concurrency: v.optional(v.number()),
+  simulated: v.optional(v.literal(true)),
+  endpoint: v.optional(v.string()),
 });
 
 export const vRegionCandidate = v.object({
@@ -122,6 +124,7 @@ export const vFleetConfig = v.object({
   ),
   bootDeadline: v.optional(v.string()),
   bootUrlBase: v.string(),
+  testEndpoints: v.optional(v.record(v.string(), v.string())),
   hash: v.string(),
 });
 
@@ -200,9 +203,19 @@ export const vFleetEvent = v.union(
     id: v.string(),
     status: vResourceStatus,
     previous: vResourceStatus,
+    attemptOf: v.optional(v.string()),
+    failingOver: v.optional(v.literal(true)),
   }),
-  v.object({ type: v.literal("booted"), id: v.string() }),
-  v.object({ type: v.literal("bootMissed"), id: v.string() }),
+  v.object({
+    type: v.literal("booted"),
+    id: v.string(),
+    attemptOf: v.optional(v.string()),
+  }),
+  v.object({
+    type: v.literal("bootMissed"),
+    id: v.string(),
+    attemptOf: v.optional(v.string()),
+  }),
   v.object({
     type: v.literal("attachFailed"),
     id: v.string(),

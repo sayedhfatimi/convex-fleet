@@ -96,13 +96,16 @@ type Patch = Partial<WithoutSystemFields<Row>>;
 
 /**
  * Patches a row and, when its status changes, raises a `status` event
- * through `config`'s `onEvent`.
+ * through `config`'s `onEvent`: about the row (`id`), with `attemptOf` on a
+ * region create's later attempt, and `failingOver` when the create goes on
+ * under the next candidate (`failOver`).
  */
 export async function transition(
   ctx: MutationCtx,
   row: Row,
   patch: Patch,
   config: FleetConfig | null,
+  marks: { failingOver?: true } = {},
 ): Promise<void> {
   await ctx.db.patch(row._id, patch);
   if (patch.status !== undefined && patch.status !== row.status) {
@@ -111,8 +114,15 @@ export async function transition(
       id: row._id,
       status: patch.status,
       previous: row.status,
+      ...chainOf(row),
+      ...marks,
     });
   }
+}
+
+/** A later attempt's `attemptOf`, for its events; nothing on any other row. */
+export function chainOf(row: Pick<Row, "attemptOf">): { attemptOf?: string } {
+  return row.attemptOf === undefined ? {} : { attemptOf: row.attemptOf };
 }
 
 /**
@@ -659,10 +669,9 @@ export const failOver = internalMutation({
       config === null
         ? { note: "its config is gone" }
         : await nextAttempt(ctx, config, row);
-    // PENDING (event contract, orchestrator ruling): this emits a plain
-    // `status: failed` event under this attempt's id, which for a first
-    // attempt is the id `createServer` returned, although the create goes
-    // on under the next attempt's id. Don't change the event shape here.
+    // The event stays about this attempt's row; `failingOver` says the
+    // create goes on (under the next attempt's id, whose events carry
+    // `attemptOf`). Without it, this `failed` is final.
     await transition(
       ctx,
       row,
@@ -672,6 +681,7 @@ export const failOver = internalMutation({
         nextCheckAt: undefined,
       },
       config,
+      then.next === undefined ? {} : { failingOver: true },
     );
     await then.next?.();
     return null;

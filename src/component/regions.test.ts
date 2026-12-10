@@ -1077,3 +1077,122 @@ describe("review round 1", () => {
     expect(rows[0]?.failure).toMatch(/^capacity: no capacity; .*unknown/);
   });
 });
+
+describe("failover events", () => {
+  const statusOf = (id: string) =>
+    script.events.filter((e) => e.type === "status" && e.id === id) as Extract<
+      (typeof script.events)[number],
+      { type: "status" }
+    >[];
+
+  test("failover emits failed with failingOver, then created with attemptOf", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "alt", location: "loc-b", serverType: "large" },
+    ]);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    const id = await inRegion(s);
+    await s.settle();
+    const [, second] = await servers(s);
+    const secondId = second?._id as string;
+
+    // The first attempt's events carry no `attemptOf`: their id is the one held.
+    expect(statusOf(id)).toEqual([
+      { type: "status", id, status: "creating", previous: "requested" },
+      {
+        type: "status",
+        id,
+        status: "failed",
+        previous: "creating",
+        failingOver: true,
+      },
+    ]);
+    // The later attempt's events keep their own id and point at the first.
+    expect(statusOf(secondId)).toEqual([
+      {
+        type: "status",
+        id: secondId,
+        status: "creating",
+        previous: "requested",
+        attemptOf: id,
+      },
+      {
+        type: "status",
+        id: secondId,
+        status: "created",
+        previous: "creating",
+        attemptOf: id,
+      },
+    ]);
+    const failedAt = script.events.findIndex(
+      (e) => e.type === "status" && e.id === id && e.status === "failed",
+    );
+    const createdAt = script.events.findIndex(
+      (e) => e.type === "status" && e.id === secondId && e.status === "created",
+    );
+    expect(failedAt).toBeGreaterThanOrEqual(0);
+    expect(createdAt).toBeGreaterThan(failedAt);
+  });
+
+  test("last attempt failing emits a final failed event", async () => {
+    const s = setup({
+      options: {
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+              { account: "main", location: "loc-b", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    s.fake.setStock("loc-a", "small", false);
+    s.fake.setStock("loc-b", "small", false);
+    const id = await inRegion(s);
+    await s.settle();
+    const [, second] = await servers(s);
+    const secondId = second?._id as string;
+
+    const failed = script.events.filter(
+      (e) => e.type === "status" && e.status === "failed",
+    );
+    expect(failed).toEqual([
+      {
+        type: "status",
+        id,
+        status: "failed",
+        previous: "creating",
+        failingOver: true,
+      },
+      // Final: from the chain's last attempt, without `failingOver`.
+      {
+        type: "status",
+        id: secondId,
+        status: "failed",
+        previous: "creating",
+        attemptOf: id,
+      },
+    ]);
+  });
+
+  test("a later attempt failing on a class that doesn't fail over is final too", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "alt", location: "loc-b", serverType: "large" },
+    ]);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    s.alt.fail("servers.create", 1, FAKE_ERRORS.invalid);
+    const id = await inRegion(s);
+    await s.settle();
+    const [, second] = await servers(s);
+    expect(statusOf(second?._id as string).at(-1)).toEqual({
+      type: "status",
+      id: second?._id,
+      status: "failed",
+      previous: "creating",
+      attemptOf: id,
+    });
+  });
+});

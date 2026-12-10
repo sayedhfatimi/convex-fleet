@@ -10,6 +10,10 @@ import {
 } from "convex/server";
 import type { Value } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component.js";
+import {
+  accountEndpointProblem,
+  testEndpointProblem,
+} from "../shared/endpoints.js";
 import { canonical, sha256Hex } from "../shared/hash.js";
 import { assertFleetId, BOOT_TOKEN } from "../shared/tokens.js";
 import {
@@ -237,8 +241,23 @@ function validateOptions(o: FleetOptions): void {
         );
       }
     }
+    const problem = accountEndpointProblem(a);
+    if (problem !== null) invalid(`account "${a.id}": ${problem}`);
   }
   const accounts = new Set(o.accounts.map((a) => a.id));
+  for (const [id, url] of Object.entries(o.testEndpoints ?? {})) {
+    const account = o.accounts.find((a) => a.id === id);
+    if (account === undefined) {
+      invalid(`testEndpoints: undeclared account "${id}"`);
+    }
+    if (account.simulated === true) {
+      invalid(
+        `testEndpoints.${id}: a simulated account takes its \`endpoint\` instead`,
+      );
+    }
+    const problem = testEndpointProblem(url);
+    if (problem !== null) invalid(`testEndpoints.${id} ${problem}`);
+  }
   unique(
     "region",
     (o.regions ?? []).map((r) => r.name),
@@ -338,6 +357,7 @@ export class Fleet {
       sweep: o.sweep,
       bootDeadline: o.bootDeadline,
       bootUrlBase: o.bootUrlBase,
+      testEndpoints: o.testEndpoints,
     });
     // A round trip through JSON drops `undefined` inside the declarations too.
     const plain = JSON.parse(canonical(config)) as Omit<FleetConfig, "hash">;

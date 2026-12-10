@@ -111,6 +111,119 @@ describe("Fleet options", () => {
   });
 });
 
+describe("simulated accounts and test endpoints", () => {
+  const hz = { id: "hz", provider: "hetzner" } as const;
+  const sim = (endpoint?: string) =>
+    ({
+      id: "sim",
+      provider: "aws",
+      simulated: true,
+      ...(endpoint === undefined ? {} : { endpoint }),
+    }) as const;
+
+  test("simulated account endpoint accepts a public https URL", () => {
+    for (const endpoint of [
+      "https://sim.example.com",
+      "https://sim.example.com/v1",
+      "http://127.0.0.1:4010",
+      "http://fake-provider:4010",
+    ]) {
+      expect(() =>
+        build({ accounts: [hz, sim(endpoint)], regions: [] }),
+      ).not.toThrow();
+    }
+  });
+
+  test("a simulated endpoint must be an http(s) URL without a query", () => {
+    for (const endpoint of [
+      "not a url",
+      "ftp://sim.example.com",
+      "https://sim.example.com/?a=1",
+      "https://user:pw@sim.example.com",
+    ]) {
+      expect(() =>
+        build({ accounts: [hz, sim(endpoint)], regions: [] }),
+      ).toThrow(/account "sim": endpoint/);
+    }
+  });
+
+  test("simulated without endpoint is refused by the constructor", () => {
+    expect(() => build({ accounts: [hz, sim()], regions: [] })).toThrow(
+      /account "sim": a simulated account needs an endpoint/,
+    );
+  });
+
+  test("real account with a public endpoint is refused", () => {
+    for (const endpoint of [
+      "https://api.example.com",
+      "http://10.0.0.5:4010",
+      "http://fake-provider:4010",
+    ]) {
+      expect(() =>
+        build({
+          accounts: [{ ...hz, endpoint } as FleetOptions["accounts"][number]],
+          regions: [],
+        }),
+      ).toThrow(/account "hz": an endpoint needs `simulated`.*testEndpoints/);
+    }
+  });
+
+  test("testEndpoints accepts http to a private IP or single-label host and refuses public hosts and https to public hosts", () => {
+    const accepted = [
+      "http://10.1.2.3:4010",
+      "http://172.16.0.9",
+      "http://172.31.255.1:80/v1",
+      "http://192.168.1.20:4010",
+      "http://127.0.0.1:4010",
+      "http://[::1]:4010",
+      "http://[fd12:3456::1]:4010",
+      "http://fake-provider:4010",
+      "http://localhost:4010",
+    ];
+    for (const url of accepted) {
+      expect(() => build({ testEndpoints: { hz: url } }), url).not.toThrow();
+    }
+    const refused = [
+      // Public hosts, by name or address.
+      "http://api.hetzner.cloud",
+      "http://evil.example.com:4010",
+      "http://8.8.8.8",
+      "http://172.32.0.1",
+      "http://169.254.169.254",
+      "http://[2001:4860:4860::8888]",
+      // An address that only looks private once its userinfo is read.
+      "http://10.0.0.1@evil.example.com",
+      // A number the URL parser turns into a public address.
+      "http://134744072",
+      // https: never, not to a public host, and not at all.
+      "https://api.hetzner.cloud",
+      "https://10.0.0.1",
+      "https://fake-provider",
+      // Not a usable base URL.
+      "not a url",
+      "http://10.0.0.1/?a=1",
+    ];
+    for (const url of refused) {
+      expect(() => build({ testEndpoints: { hz: url } }), url).toThrow(
+        /testEndpoints\.hz/,
+      );
+    }
+  });
+
+  test("testEndpoints names a declared, real account", () => {
+    expect(() => build({ testEndpoints: { nope: "http://10.0.0.1" } })).toThrow(
+      /testEndpoints: undeclared account "nope"/,
+    );
+    expect(() =>
+      build({
+        accounts: [hz, sim("https://sim.example.com")],
+        regions: [],
+        testEndpoints: { sim: "http://10.0.0.1" },
+      }),
+    ).toThrow(/testEndpoints\.sim: a simulated account takes its `endpoint`/);
+  });
+});
+
 describe("envCredentials", () => {
   const saved = { ...process.env };
   afterEach(() => {

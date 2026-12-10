@@ -12,6 +12,19 @@ export type ProviderName =
   | "linode"
   | "digitalocean";
 
+/**
+ * The shape of each provider's credentials: an API token, or AWS-style
+ * access keys. A simulated account gets the placeholder of its provider's
+ * shape (`simulatedCredentials`).
+ */
+export const CREDENTIAL_SHAPE: Record<ProviderName, "token" | "keys"> = {
+  hetzner: "token",
+  aws: "keys",
+  vultr: "token",
+  linode: "token",
+  digitalocean: "token",
+};
+
 export type ResourceKind =
   | "server"
   | "reservedIp"
@@ -134,12 +147,21 @@ export type Capabilities = {
  * A provider account, declared in code. `catalog` limits what the catalog
  * syncs (not what can be created): `types` entries may end in `*`
  * (`"c7i.*"`). `concurrency` caps concurrent provider calls for the account.
+ *
+ * `simulated`: the account talks to a stand-in for the provider at
+ * `endpoint` (any http(s) URL, `http://127.0.0.1` included), never to the
+ * provider. The app's `credentials` handle is never called for it: every
+ * call gets a fixed placeholder credential instead, so no real credential
+ * can reach a simulated endpoint. `endpoint` is refused without
+ * `simulated`: a real account's override goes in `testEndpoints`.
  */
 export type AccountDecl = {
   id: string;
   provider: ProviderName;
   catalog?: { types?: string[]; locations?: string[] };
   concurrency?: number;
+  simulated?: true;
+  endpoint?: string;
 };
 
 /**
@@ -193,6 +215,15 @@ export type CredentialPurpose =
 export type ProviderCredentials =
   | { token: string }
   | { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+
+/** The fixed placeholder a simulated account's calls get, in its provider's credential shape. */
+export function simulatedCredentials(
+  provider: ProviderName,
+): ProviderCredentials {
+  return CREDENTIAL_SHAPE[provider] === "keys"
+    ? { accessKeyId: "SIMULATED", secretAccessKey: "simulated" }
+    : { token: "simulated" };
+}
 
 /** What the app's `credentials` handle receives. */
 export type CredentialsArgs = {
@@ -262,6 +293,15 @@ export type FleetOptions = {
   bootDeadline?: string;
   /** The URL the app mounts the booted handler at; the token is appended. */
   bootUrlBase: string;
+  /**
+   * Per real account (by id), a stand-in for the provider's API, for tests
+   * and CI probes. The app's real credentials go with each call, so only
+   * `http://` to a private IP literal (`10/8`, `172.16/12`, `192.168/16`,
+   * `127/8`, `::1`, `fc00::/7`) or to a single-label host name (a docker
+   * container's, say) is accepted: the runtime has no DNS lookup to check
+   * where a name leads. A simulated account takes its `endpoint` instead.
+   */
+  testEndpoints?: Record<string, string>;
 };
 
 /** A handle as the component stores it: the kind the app declared, and the handle string. */
@@ -284,6 +324,7 @@ export type FleetConfig = {
   sweep?: { dryRun?: boolean; grace?: string };
   bootDeadline?: string;
   bootUrlBase: string;
+  testEndpoints?: Record<string, string>;
   hash: string;
 };
 
@@ -342,20 +383,31 @@ export type ResourceInfo = {
 
 // ---------------------------------------------------------------------------
 // Events: ids and reasons only (no credential, script, token or URL)
+//
+// An event's `id` is always the row it is about. On a region create's later
+// attempts, `attemptOf` is the first attempt's id (the one `createServer`
+// returned, as `ResourceInfo.attemptOf`): map an event to the id the app
+// holds with `attemptOf ?? id`.
 // ---------------------------------------------------------------------------
 
 export type FleetEvent =
-  /** A row changed status. */
+  /**
+   * A row changed status. A `failed` status with `failingOver` means the
+   * create goes on under the region's next candidate; without it, `failed`
+   * is final.
+   */
   | {
       type: "status";
       id: string;
       status: ResourceStatus;
       previous: ResourceStatus;
+      attemptOf?: string;
+      failingOver?: true;
     }
   /** A server called its booted URL. */
-  | { type: "booted"; id: string }
+  | { type: "booted"; id: string; attemptOf?: string }
   /** A server didn't call its booted URL by the deadline. */
-  | { type: "bootMissed"; id: string }
+  | { type: "bootMissed"; id: string; attemptOf?: string }
   /** A reserved IP (`reservedIp`, its row id) failed to attach to a created server. */
   | { type: "attachFailed"; id: string; reservedIp: string; reason: string }
   /** A delete was refused (another fleet's resource, say); the row is back to its previous status. */

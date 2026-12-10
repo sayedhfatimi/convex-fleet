@@ -23,7 +23,6 @@ import {
   type CredentialPurpose,
   type FleetConfig,
   FleetError,
-  type ProviderCredentials,
   type ProviderName,
 } from "../shared/types.js";
 import { components, internal } from "./_generated/api.js";
@@ -34,6 +33,7 @@ import {
   type MutationCtx,
 } from "./_generated/server.js";
 import {
+  type Access,
   callHandle,
   clean,
   credentialSecrets,
@@ -260,13 +260,17 @@ export async function enqueuePower(
 const REQUEUE_MS = 1000;
 export const requeueDelay = () => REQUEUE_MS + Math.floor(Math.random() * 2000);
 
-/** What an adapter call gets: these credentials, the action's `fetch`, and a scrubbed `warn`. */
+/**
+ * What an adapter call gets: the credentials and endpoint `forAccount` gave
+ * (the only way to them), the action's `fetch`, and a scrubbed `warn`.
+ */
 export function adapterContext(
-  credentials: ProviderCredentials,
+  { credentials, endpoint }: Access,
   secrets: string[],
 ): AdapterContext {
   return {
     credentials,
+    ...(endpoint === undefined ? {} : { endpoint }),
     fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
       fetch(input, init)) as typeof fetch,
     now: Date.now(),
@@ -555,15 +559,15 @@ async function create(
   const ambiguous = (reason: string) =>
     ctx.runMutation(internal.resources.markAmbiguous, { ...job, reason });
 
-  let credentials: ProviderCredentials;
+  let access: Access;
   try {
-    credentials = await forAccount(ctx, config, row.account, "create");
+    access = await forAccount(ctx, config, row.account, "create");
   } catch (e) {
     await fail(describeError(e, []));
     return;
   }
-  const secrets = credentialSecrets(credentials);
-  const actx = adapterContext(credentials, secrets);
+  const secrets = credentialSecrets(access.credentials);
+  const actx = adapterContext(access, secrets);
 
   const prepared = await prepare(ctx, row, config, adapter, actx, secrets);
   if ("failed" in prepared) {
@@ -722,15 +726,15 @@ async function make(
   const ambiguous = (reason: string) =>
     ctx.runMutation(internal.resources.markAmbiguous, { ...job, reason });
 
-  let credentials: ProviderCredentials;
+  let access: Access;
   try {
-    credentials = await forAccount(ctx, config, row.account, "create");
+    access = await forAccount(ctx, config, row.account, "create");
   } catch (e) {
     await fail(describeError(e, []));
     return;
   }
-  const secrets = credentialSecrets(credentials);
-  const actx = adapterContext(credentials, secrets);
+  const secrets = credentialSecrets(access.credentials);
+  const actx = adapterContext(access, secrets);
   const ids = { fleetId: row.fleetId, token: row.token };
 
   // Reads first: a failure here made nothing.
@@ -891,16 +895,16 @@ export async function runOwned(
     row,
     () => requeue(requeueDelay()),
     async () => {
-      let credentials: ProviderCredentials;
+      let access: Access;
       try {
-        credentials = await forAccount(ctx, config, row.account, a.purpose);
+        access = await forAccount(ctx, config, row.account, a.purpose);
       } catch (e) {
         await a.onFailure(describeError(e, []));
         return;
       }
-      const secrets = credentialSecrets(credentials);
+      const secrets = credentialSecrets(access.credentials);
       try {
-        await body(adapterContext(credentials, secrets), secrets);
+        await body(adapterContext(access, secrets), secrets);
       } catch (e) {
         if (fleetErrorData(e)) {
           await a.onFailure(describeError(e, secrets));
@@ -1232,21 +1236,21 @@ const deleteResource = internalAction({
       row,
       () => again(requeueDelay()),
       async () => {
-        let credentials: ProviderCredentials;
+        let access: Access;
         try {
-          credentials = await forAccount(ctx, config, row.account, "delete");
+          access = await forAccount(ctx, config, row.account, "delete");
         } catch (e) {
           await stuck(describeError(e, []));
           return;
         }
-        const secrets = credentialSecrets(credentials);
+        const secrets = credentialSecrets(access.credentials);
         let outcome: "deleted" | "missing" = "missing";
         try {
           if (row.providerId !== undefined) {
             outcome = await deleteOwned(
               adapter,
               row.kind,
-              adapterContext(credentials, secrets),
+              adapterContext(access, secrets),
               {
                 id: row.providerId,
                 ...(row.location === undefined
@@ -1328,15 +1332,15 @@ export const power = internalAction({
       row,
       () => requeue(requeueDelay()),
       async () => {
-        let credentials: ProviderCredentials;
+        let access: Access;
         try {
-          credentials = await forAccount(ctx, config, row.account, "power");
+          access = await forAccount(ctx, config, row.account, "power");
         } catch (e) {
           await note(describeError(e, []));
           return;
         }
-        const secrets = credentialSecrets(credentials);
-        const actx = adapterContext(credentials, secrets);
+        const secrets = credentialSecrets(access.credentials);
+        const actx = adapterContext(access, secrets);
         try {
           const powerCall = adapter.servers.power;
           if (!powerCall) {

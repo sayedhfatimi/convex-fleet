@@ -1,0 +1,232 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript, script, TEST_TOKEN } from "../../test/app/script.js";
+import { NOW, setup } from "../../test/harness.js";
+import type { FakeAdapter } from "../providers/fake.js";
+import { registerAdapter, resetAdapters } from "../providers/registry.js";
+import type { AdapterContext, FleetAdapter } from "../providers/types.js";
+import type {
+  AccountDecl,
+  FirewallDecl,
+  ProviderName,
+} from "../shared/types.js";
+
+// Each test drives a whole pool through fake time.
+vi.setConfig({ testTimeout: 30_000 });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetAdapters();
+});
+
+/** What one adapter call was given: its method, credentials and endpoint. */
+type Seen = Pick<AdapterContext, "credentials" | "endpoint"> & {
+  method: string;
+};
+
+/**
+ * Registers `fake` again, wrapped so every adapter method records the
+ * context it was given (the fake itself records only the arguments).
+ */
+function recordContexts(provider: ProviderName, fake: FakeAdapter): Seen[] {
+  const seen: Seen[] = [];
+  const wrapped: Record<string, unknown> = { ...fake };
+  for (const [group, methods] of Object.entries(fake)) {
+    if (group === "capabilities") continue;
+    if (typeof methods !== "object" || methods === null) continue;
+    if (Array.isArray(methods)) continue;
+    wrapped[group] = Object.fromEntries(
+      Object.entries(methods).map(([name, fn]) => [
+        name,
+        typeof fn === "function"
+          ? (ctx: AdapterContext, ...rest: unknown[]) => {
+              seen.push({
+                method: `${group}.${name}`,
+                credentials: ctx.credentials,
+                endpoint: ctx.endpoint,
+              });
+              return fn.call(methods, ctx, ...rest);
+            }
+          : fn,
+      ]),
+    );
+  }
+  registerAdapter(provider, wrapped as unknown as FleetAdapter);
+  return seen;
+}
+
+const SIM_ENDPOINT = "https://sim.example.com/v1";
+
+const simulated = (provider: ProviderName): AccountDecl => ({
+  id: "main",
+  provider,
+  simulated: true,
+  endpoint: SIM_ENDPOINT,
+});
+
+const WEB: FirewallDecl = {
+  name: "web",
+  inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+};
+
+describe("simulated accounts", () => {
+  test("simulated account never calls the credentials handle", async () => {
+    const s = setup({
+      options: { accounts: [simulated("hetzner")], firewalls: [WEB] },
+    });
+    const seen = recordContexts("hetzner", s.fake);
+
+    // A reserved IP (create), a server holding it behind a declared
+    // firewall (materialise, create, attach after ready), power, a lost
+    // create reconciled by token (read), and deletes.
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    const id = await s.created({ reservedIp: ipId, firewalls: ["web"] });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    await s.t.run((ctx) => s.fleet.power(ctx, id, "off"));
+    await s.settle();
+
+    s.fake.loseResponse("servers.create");
+    const lostId = await s.created({ name: "web-2" });
+    const lost = await s.row(lostId);
+    expect(lost).toMatchObject({ status: "unknown" });
+    await s.until(lost?.nextCheckAt as number);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect(await s.row(lostId)).toMatchObject({ status: "created" });
+
+    await s.t.run((ctx) => s.fleet.delete(ctx, id));
+    await s.t.run((ctx) => s.fleet.delete(ctx, lostId));
+    await s.settle();
+    expect(await s.row(id)).toMatchObject({ status: "deleted" });
+    expect(await s.row(lostId)).toMatchObject({ status: "deleted" });
+
+    const methods = new Set(seen.map((c) => c.method));
+    for (const method of [
+      "reservedIps.create",
+      "firewalls.create",
+      "servers.create",
+      "reservedIps.attach",
+      "servers.power",
+      "servers.findByToken",
+      "servers.delete",
+    ]) {
+      expect(methods, method).toContain(method);
+    }
+    // The app's handle was never asked, on any path.
+    expect(script.calls).toEqual([]);
+    // Every call got the placeholder and the simulated endpoint.
+    for (const call of seen) {
+      expect(call, call.method).toEqual({
+        method: call.method,
+        credentials: { token: "simulated" },
+        endpoint: SIM_ENDPOINT,
+      });
+    }
+  });
+
+  test("a simulated account on a provider taking AWS-style keys gets dummy keys", async () => {
+    const s = setup({
+      provider: "aws",
+      options: { accounts: [simulated("aws")] },
+    });
+    const seen = recordContexts("aws", s.fake);
+    const id = await s.created();
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(script.calls).toEqual([]);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const call of seen) {
+      expect(call.credentials).toEqual({
+        accessKeyId: "SIMULATED",
+        secretAccessKey: "simulated",
+      });
+    }
+  });
+
+  test("endpoint reaches the adapter context", async () => {
+    // A simulated account's endpoint, with the placeholder.
+    const sim = setup({ options: { accounts: [simulated("hetzner")] } });
+    const simSeen = recordContexts("hetzner", sim.fake);
+    await sim.created();
+    expect(simSeen.map((c) => c.endpoint)).toContain(SIM_ENDPOINT);
+    expect(new Set(simSeen.map((c) => c.endpoint))).toEqual(
+      new Set([SIM_ENDPOINT]),
+    );
+    resetAdapters();
+    resetScript();
+
+    // A real account's test endpoint, with the app's own credentials.
+    const real = setup({
+      options: { testEndpoints: { main: "http://fake-provider:4010" } },
+    });
+    const realSeen = recordContexts("hetzner", real.fake);
+    const id = await real.created();
+    expect(await real.row(id)).toMatchObject({ status: "created" });
+    expect(script.calls.length).toBeGreaterThan(0);
+    expect(realSeen.length).toBeGreaterThan(0);
+    for (const call of realSeen) {
+      expect(call).toMatchObject({
+        endpoint: "http://fake-provider:4010",
+        credentials: { token: TEST_TOKEN },
+      });
+    }
+  });
+
+  test("an account without an endpoint gets none", async () => {
+    const s = setup();
+    const seen = recordContexts("hetzner", s.fake);
+    await s.created();
+    expect(seen.length).toBeGreaterThan(0);
+    for (const call of seen) expect(call.endpoint).toBeUndefined();
+  });
+});
+
+describe("the component's own endpoint guard", () => {
+  // The client refuses these at construction; `options` is public, so an
+  // app can still change them afterwards. The component checks again,
+  // before it asks the app's credentials handle for anything.
+  test("a real account's public endpoint set after construction is refused before the credentials handle", async () => {
+    const s = setup();
+    const seen = recordContexts("hetzner", s.fake);
+    (s.fleet.options.accounts[0] as AccountDecl).endpoint =
+      "https://evil.example.com";
+    const id = await s.created();
+    const r = await s.row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/^VALIDATION: .*endpoint/);
+    expect(script.calls).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
+  test("a public test endpoint set after construction is refused before the credentials handle", async () => {
+    const s = setup();
+    const seen = recordContexts("hetzner", s.fake);
+    s.fleet.options.testEndpoints = { main: "https://evil.example.com" };
+    const id = await s.created();
+    const r = await s.row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/^VALIDATION: .*testEndpoints/);
+    expect(script.calls).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+
+  test("a simulated account whose endpoint was removed after construction makes no call", async () => {
+    const s = setup({ options: { accounts: [simulated("hetzner")] } });
+    const seen = recordContexts("hetzner", s.fake);
+    delete (s.fleet.options.accounts[0] as AccountDecl).endpoint;
+    const id = await s.created();
+    const r = await s.row(id);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/^VALIDATION: .*simulated.*endpoint/);
+    expect(script.calls).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+});

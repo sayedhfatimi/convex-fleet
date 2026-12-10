@@ -13,7 +13,7 @@ import {
 import { enqueueResolve, vJob } from "./calls.js";
 import { configByHash, recordConfig } from "./config.js";
 import { emit } from "./events.js";
-import { transition, UNKNOWN_RECHECK_MS } from "./resources.js";
+import { chainOf, transition, UNKNOWN_RECHECK_MS } from "./resources.js";
 
 // The booted signal. Each server create makes a single-use token
 // (`newBootToken`, in `shared/tokens.ts`), stores only its SHA-256 on the
@@ -128,7 +128,7 @@ export const booted = mutation({
     if (row.status === "unknown") {
       await lookUpBooted(ctx, row, config.hash);
     }
-    await emit(ctx, config, { type: "booted", id: row._id });
+    await emit(ctx, config, { type: "booted", id: row._id, ...chainOf(row) });
     return true;
   },
 });
@@ -163,7 +163,11 @@ export async function bootDue(
     boot: { deadline, missedAt: now },
     nextCheckAt: undefined,
   });
-  await emit(ctx, config, { type: "bootMissed", id: row._id });
+  await emit(ctx, config, {
+    type: "bootMissed",
+    id: row._id,
+    ...chainOf(row),
+  });
   return true;
 }
 
