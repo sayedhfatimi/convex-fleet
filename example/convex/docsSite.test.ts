@@ -347,6 +347,9 @@ function tableUnder(markdown: string, heading: string) {
 const capabilityPath = (row: string[]) =>
   row[0]?.match(/^`([\w.]+)`$/)?.[1] ?? null;
 
+/** The providers whose live test recorded a capacity refusal. */
+const CAPACITY_RECORDED: ProviderName[] = ["vultr", "linode", "digitalocean"];
+
 /** The per-provider tables: on each page, the heading before each provider's table, and the columns. */
 const TABLE_PAGES = [
   {
@@ -393,6 +396,22 @@ describe("the per-provider capability tables", () => {
           failover.capacity ? "yes" : "no",
         );
         expect(flag("failover.quota")).toBe(failover.quota ? "yes" : "no");
+      });
+
+      // A matcher proven live is a refusal recorded and classed; the hop to
+      // a region's next candidate never ran live on any provider.
+      test(`${repoPath(page)}: ${provider}'s failover and its matchers are marked apart`, () => {
+        const { body } = tableUnder(pages[page] ?? "", heading(provider));
+        const mark = (name: string) =>
+          body.find((r) => r[0] === name || capabilityPath(r) === name)?.[2];
+        expect(mark("failover.capacity")).toBe("unit-tested only");
+        expect(mark("failover.quota")).toBe("unit-tested only");
+        expect(mark("The capacity matcher")).toBe(
+          CAPACITY_RECORDED.includes(provider)
+            ? "proven live"
+            : "unit-tested only",
+        );
+        expect(mark("The quota matcher")).toBe("unit-tested only");
       });
     }
   }

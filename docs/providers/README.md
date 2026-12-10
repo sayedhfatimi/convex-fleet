@@ -67,7 +67,7 @@ Each provider's table has a row for every capability its adapter declares, in th
 - **unit-tested only**: the adapter's or the component's suite covers it, against recorded or documented replies, but no live test proved it. A `no` usually has this mark: it declares what the provider lacks, which a live test can't show.
 - **not enabled**: proven live, but switched off in 0.1.0.
 
-The failover rows say whether a refusal of that class fails over to a region's next candidate (`yes`) or not (`no`); [Failover matchers](../verified-live.md#failover-matchers) lists what each class matches. Quota failover is proven live nowhere. [Verified live](../verified-live.md#per-provider) gives each row's evidence, and [Gaps still to prove](../verified-live.md#gaps-still-to-prove) everything the live tests left open.
+The failover rows say whether a refusal of that class fails over to a region's next candidate (`yes`) or not (`no`). That hop never ran live on any provider, so every failover row is unit-tested only. The matcher rows say whether a refusal of that class was recorded live and classed (capacity on Vultr, Linode and DigitalOcean) or rests on the provider's documentation (Hetzner, AWS); no quota refusal was recorded anywhere. [Failover matchers](../verified-live.md#failover-matchers) lists what each class matches. [Verified live](../verified-live.md#per-provider) gives each row's evidence, and [Gaps still to prove](../verified-live.md#gaps-still-to-prove) everything the live tests left open.
 
 ### Hetzner
 
@@ -99,6 +99,8 @@ Live test: hel1, `cpx02`.
 | `carriers.image`                                   | `labels`   | unit-tested only |
 | `failover.capacity`                                | yes        | unit-tested only |
 | `failover.quota`                                   | yes        | unit-tested only |
+| The capacity matcher                               |            | unit-tested only |
+| The quota matcher                                  |            | unit-tested only |
 | A snapshot taken while off, then deleted           |            | proven live      |
 | A `udp` rule with no ports stored as `1-65535`     |            | proven live      |
 | The architecture resolved from the image name      |            | proven live      |
@@ -145,6 +147,8 @@ Live test: eu-central-1, `t4g.nano`, with eu-west-1 for image copies.
 | `carriers.image`                                         | `tags`       | unit-tested only |
 | `failover.capacity`                                      | yes          | unit-tested only |
 | `failover.quota`                                         | yes          | unit-tested only |
+| The capacity matcher                                     |              | unit-tested only |
+| The quota matcher                                        |              | unit-tested only |
 | A security group and key pair made in a second region    |              | unit-tested only |
 | `CreateImage`, then `DeregisterImage` with its snapshots |              | proven live      |
 | The catalog sync, with its us-east-1 reads allowed       |              | proven live      |
@@ -185,8 +189,10 @@ Live test: ewr, `vc2-1c-1gb`.
 | `carriers.firewall`                                             | `description` | proven live      |
 | `carriers.sshKey`                                               | `name`        | proven live      |
 | `carriers.image`                                                | `description` | unit-tested only |
-| `failover.capacity`                                             | yes           | proven live      |
+| `failover.capacity`                                             | yes           | unit-tested only |
 | `failover.quota`                                                | no            | unit-tested only |
+| The capacity matcher                                            |               | proven live      |
+| The quota matcher                                               |               | unit-tested only |
 | `reserved_ipv4` at create                                       |               | not enabled      |
 | A delete while provisioning                                     |               | proven live      |
 | A snapshot, then deleted                                        |               | proven live      |
@@ -228,8 +234,10 @@ Live test: gb-lon, `g6-nanode-1`.
 | `carriers.firewall`                              | `tags`               | proven live      |
 | `carriers.sshKey`                                | `none`               | proven live      |
 | `carriers.image`                                 | `tags`               | unit-tested only |
-| `failover.capacity`                              | yes                  | proven live      |
+| `failover.capacity`                              | yes                  | unit-tested only |
 | `failover.quota`                                 | no                   | unit-tested only |
+| The capacity matcher                             |                      | proven live      |
+| The quota matcher                                |                      | unit-tested only |
 | A region without `Metadata` takes no boot script |                      | unit-tested only |
 | An image, then deleted                           |                      | proven live      |
 | A delete while provisioning                      |                      | proven live      |
@@ -272,8 +280,10 @@ Live test: fra1, `s-1vcpu-512mb-10gb`.
 | `carriers.firewall`                                   | `name`               | proven live      |
 | `carriers.sshKey`                                     | `name`               | unit-tested only |
 | `carriers.image`                                      | `name`               | unit-tested only |
-| `failover.capacity`                                   | yes                  | proven live      |
+| `failover.capacity`                                   | yes                  | unit-tested only |
 | `failover.quota`                                      | no                   | unit-tested only |
+| The capacity matcher                                  |                      | proven live      |
+| The quota matcher                                     |                      | unit-tested only |
 | A region without `metadata` takes no boot script      |                      | unit-tested only |
 | A delete while provisioning                           |                      | proven live      |
 | Tag cleanup after a delete                            |                      | proven live      |
