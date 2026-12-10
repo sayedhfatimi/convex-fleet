@@ -43,6 +43,6 @@ export const LINODE_CAPABILITIES: Capabilities = deepFreeze({
     sshKey: "none",
     image: "tags",
   },
-  // No documented capacity or quota error: no matcher until Task 19.
-  failover: { capacity: false, quota: false },
+  // Capacity recorded live in Task 19 (a restricted region); quota unrecorded.
+  failover: { capacity: true, quota: false },
 });

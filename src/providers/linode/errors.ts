@@ -10,10 +10,10 @@ import {
  * and 403 (its scopes) are `credentials`, 429 `rateLimited`, 404
  * `notFound`, other 4xx `validation`, 5xx `transient`.
  *
- * Linode documents no capacity or quota error, so this table is empty
- * until Task 19 records the real replies and proves a matcher; until then
- * `capacity` and `quota` are never returned and failover stays off
- * (`capabilities.failover`).
+ * Linode documents no capacity or quota error. Task 19 recorded one
+ * capacity reply live (a region restricted for new resources, below), so
+ * capacity fails over; quota is unrecorded, never returned, and its
+ * failover stays off (`capabilities.failover`).
  */
 const CODES: Readonly<Record<string, ErrorClass>> = {};
 
@@ -25,7 +25,19 @@ const CODES: Readonly<Record<string, ErrorClass>> = {};
  */
 const BUSY_REASON = "Linode busy.";
 
+/**
+ * Recorded live (Task 19, `linode/postLinodeInstance.regionRestricted.json`):
+ * 400 "Resource creation in this region is currently restricted. Please
+ * select another region." (field `region`). `capacity`, so a region create
+ * moves to its next candidate.
+ */
+const REGION_RESTRICTED =
+  /^resource creation in this region is currently restricted/i;
+
 export function classify(e: ProviderHttpError): ErrorClass {
   if (e.status === 400 && e.message.trim() === BUSY_REASON) return "busy";
+  if (e.status === 400 && REGION_RESTRICTED.test(e.message.trim())) {
+    return "capacity";
+  }
   return classifyByCode(CODES, e);
 }

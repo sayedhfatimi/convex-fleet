@@ -212,7 +212,7 @@ describe("capabilities", () => {
         sshKey: "name",
         image: "description",
       },
-      failover: { capacity: false, quota: false },
+      failover: { capacity: true, quota: false },
     });
   });
 
@@ -323,6 +323,30 @@ describe("classify", () => {
     s.done();
     if (!isProviderCallError(e)) throw e;
     expect(vultrAdapter.classify(e)).toBe("busy");
+  });
+
+  // Recorded live (Task 19): a plan offered elsewhere but not in this
+  // region. Capacity: a region create moves to its next candidate.
+  test("a plan not offered in the region is capacity", () => {
+    const body = JSON.parse(fixture("createInstance.planUnavailable")) as {
+      error: string;
+      status: number;
+    };
+    expect(
+      vultrAdapter.classify({ status: body.status, message: body.error }),
+    ).toBe("capacity");
+  });
+
+  // Recorded live (Task 19): a delete sent while the instance is still
+  // being made answers 409 for about 35 s; busy, so the delete retries.
+  test("a recorded 409 locked delete is busy", () => {
+    const body = JSON.parse(fixture("deleteInstance.locked409")) as {
+      error: string;
+      status: number;
+    };
+    expect(
+      vultrAdapter.classify({ status: body.status, message: body.error }),
+    ).toBe("busy");
   });
 
   test("an invalid plan is validation", async () => {

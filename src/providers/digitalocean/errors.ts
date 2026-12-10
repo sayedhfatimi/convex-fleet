@@ -7,10 +7,10 @@ import {
 
 /**
  * The API's error `id`s that settle the class (`shared/responses/*.yml`:
- * each `id` names its status). Capacity and quota are undocumented (the
- * audit; community reports say 422 "Size is not available in this region"
- * and droplet-limit messages), so they have no matcher until one is proven
- * live (Task 19): such a 422 is `validation`.
+ * each `id` names its status). Capacity and quota are undocumented. Task 19
+ * recorded the capacity reply live (422 "Size is not available in this
+ * region", below); the droplet-limit (quota) reply was not provoked, so it
+ * has no matcher and such a 422 stays `validation`.
  */
 const CODES: Record<string, ErrorClass> = {
   unauthorized: "credentials",
@@ -43,8 +43,19 @@ export const SNAPSHOT_PENDING = "snapshot_pending";
  */
 const SUBNET_UNAVAILABLE = /^subnet status is not available\.?$/i;
 
+/**
+ * Recorded live (Task 19, `createDroplet.sizeUnavailable.json`): 422
+ * `unprocessable_entity` "Size is not available in this region.", a size
+ * offered elsewhere but not here. `capacity`, so a region create moves to
+ * its next candidate.
+ */
+const SIZE_UNAVAILABLE = /^size is not available in this region\.?$/i;
+
 export function classify(e: ProviderHttpError): ErrorClass {
   if (SUBNET_UNAVAILABLE.test(e.message.trim())) return "transient";
+  if (e.status === 422 && SIZE_UNAVAILABLE.test(e.message.trim())) {
+    return "capacity";
+  }
   return classifyByCode(CODES, e, (e) =>
     e.status === 422 && /\block(ed)?\b/i.test(e.message)
       ? "busy"

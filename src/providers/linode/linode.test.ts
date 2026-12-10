@@ -55,6 +55,7 @@ import postFirewallDevice from "../../../test/fixtures/linode/postFirewallDevice
 import postFirewalls from "../../../test/fixtures/linode/postFirewalls.json";
 import postImage from "../../../test/fixtures/linode/postImage.json";
 import postLinodeInstance from "../../../test/fixtures/linode/postLinodeInstance.json";
+import regionRestricted from "../../../test/fixtures/linode/postLinodeInstance.regionRestricted.json";
 import postReservedIp from "../../../test/fixtures/linode/postReservedIp.json";
 import shutdownBusy from "../../../test/fixtures/linode/postShutdownLinodeInstance.busy.json";
 import putFirewall from "../../../test/fixtures/linode/putFirewall.json";
@@ -217,7 +218,7 @@ describe("capabilities", () => {
         sshKey: "none",
         image: "tags",
       },
-      failover: { capacity: false, quota: false },
+      failover: { capacity: true, quota: false },
     });
   });
 
@@ -758,6 +759,15 @@ describe("servers", () => {
   // Recorded live (Task 19): a shutdown sent while a reboot runs. Linode
   // answers 400 "Linode busy." for about 50 s after a reboot; it is
   // `busy`, so the power call is retried instead of failed as validation.
+  // Recorded live (Task 19): a create in a region that takes no new
+  // resources. Capacity: a region create moves to its next candidate.
+  test("a region restricted for new resources is capacity", () => {
+    const reason = regionRestricted.errors[0]?.reason ?? "";
+    expect(linodeAdapter.classify({ status: 400, message: reason })).toBe(
+      "capacity",
+    );
+  });
+
   test("400 Linode busy. is busy", async () => {
     const s = stub([{ status: 400, json: shutdownBusy }]);
     const e = await rejection(

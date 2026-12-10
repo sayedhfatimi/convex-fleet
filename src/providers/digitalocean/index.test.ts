@@ -210,7 +210,7 @@ describe("capabilities", () => {
         sshKey: "name",
         image: "name",
       },
-      failover: { capacity: false, quota: false },
+      failover: { capacity: true, quota: false },
     });
   });
 
@@ -254,10 +254,11 @@ describe("classify", () => {
       e(422, "unprocessable_entity", "request payload validation"),
       "validation",
     ],
-    // Capacity and quota stay unmatched until proven live (Task 19).
+    // Capacity was recorded live (Task 19); quota was not, so it stays
+    // unmatched.
     [
       e(422, "unprocessable_entity", "Size is not available in this region."),
-      "validation",
+      "capacity",
     ],
     [e(422, "unprocessable_entity", "droplet limit exceeded"), "validation"],
     [e(400, "bad_request", "the specified region is not valid"), "validation"],
@@ -314,6 +315,18 @@ describe("classify", () => {
   // notFound; the same create minutes later succeeded. A passing state of
   // DigitalOcean's network is transient, so a create it refuses goes
   // `unknown` (reconciliation settles it), never `failed`.
+  // Recorded live (Task 19): a size offered elsewhere but not in this
+  // region. Capacity: a region create moves to its next candidate.
+  test("a size not available in the region is capacity", () => {
+    const body = fx("createDroplet.sizeUnavailable") as {
+      id: string;
+      message: string;
+    };
+    expect(
+      adapter.classify({ status: 422, code: body.id, message: body.message }),
+    ).toBe("capacity");
+  });
+
   test("subnet status is not available is transient", () => {
     const body = fx("createDroplet.subnetUnavailable") as {
       id: string;

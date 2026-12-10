@@ -7,10 +7,10 @@ import {
 
 /**
  * Vultr's error bodies carry a message (`error`) and no code, so nothing is
- * matched by code. Capacity and quota have no documented reply: their
- * matchers stay empty until Task 19 records one live (field evidence such as
- * `400 "Invalid plan chosen."` falls to `validation`), and the adapter
- * declares `failover: { capacity: false, quota: false }`.
+ * matched by code. Capacity has one matcher, recorded live in Task 19 (a
+ * plan not offered in the region); quota has none yet (field evidence such
+ * as `400 "Invalid plan chosen."` falls to `validation`), so the adapter
+ * declares `failover: { capacity: true, quota: false }`.
  */
 const CODES: Readonly<Record<string, ErrorClass>> = {};
 
@@ -35,8 +35,17 @@ const IP_STILL_ATTACHED =
  *   `401 "Unauthorized IP address"`, whose message is kept as sent so the
  *   README's allowlist note can be matched.
  */
+/**
+ * Recorded live (Task 19, `createInstance.planUnavailable.json`): 400
+ * "Cannot add instance plan is not available in the selected region", a
+ * plan offered elsewhere but not here. `capacity`, so a region create
+ * moves to its next candidate.
+ */
+const PLAN_UNAVAILABLE = /plan is not available in the selected region/i;
+
 export function classify(e: ProviderHttpError): ErrorClass {
   if (e.status === 400 && IP_STILL_ATTACHED.test(e.message)) return "busy";
+  if (e.status === 400 && PLAN_UNAVAILABLE.test(e.message)) return "capacity";
   return classifyByCode(CODES, e, (err) =>
     err.status >= 500 && err.status <= 599 && /locked/i.test(err.message)
       ? "busy"

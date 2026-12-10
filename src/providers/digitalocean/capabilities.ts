@@ -43,7 +43,7 @@ export const DIGITALOCEAN_CAPABILITIES: Capabilities = deepFreeze({
     // `name` at create (tags only afterwards).
     image: "name",
   },
-  // Capacity and quota errors are undocumented: nothing fails over on them
-  // until a matcher is proven live (Task 19).
-  failover: { capacity: false, quota: false },
+  // Capacity recorded live in Task 19 (a size not in the region) fails
+  // over; the quota (droplet limit) reply was not provoked, so it doesn't.
+  failover: { capacity: true, quota: false },
 });

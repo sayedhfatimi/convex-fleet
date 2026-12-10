@@ -73,6 +73,10 @@ stay, with the fleet id and token of the test run.
 | `vultr/attachReservedIp.alreadyAttached.json` | Recorded, byte for byte: `POST /v2/reserved-ips/{id}/attach` for an IP already attached; status 400. The same reply came through the release lag after the IP's server was deleted. |
 | `vultr/createInstance.reservedIpAttached.json` | Recorded, byte for byte: `POST /v2/instances` with `reserved_ipv4`, 27 s after the reserved IP's last server was deleted; status 400. |
 | `digitalocean/createDroplet.subnetUnavailable.json` | Field evidence, not byte for byte: the run kept only the classified failure, `notFound: subnet status is not available`, from `POST /v2/droplets` (a first create in fra1 on a new account). The body is DigitalOcean's documented error shape (`id`, `message`) with that `id` and message; the status, 404, follows from the class. |
+| `vultr/createInstance.planUnavailable.json` | Recorded, byte for byte: `POST /v2/instances` for `vc2-1c-0.5gb` in `fra`, which doesn't offer it; status 400. |
+| `vultr/deleteInstance.locked409.json` | Recorded, byte for byte: `DELETE /v2/instances/{id}` sent while the instance was still being made; status 409. |
+| `linode/postLinodeInstance.regionRestricted.json` | Recorded, byte for byte: `POST /v4/linode/instances` for `g7-dedicated-4-2` in `eu-west`; status 400. |
+| `digitalocean/createDroplet.sizeUnavailable.json` | Recorded, byte for byte: `POST /v2/droplets` for `s-1vcpu-1gb-amd` in `fra1`, which doesn't offer it; status 422. |
 | `linode/postShutdownLinodeInstance.busy.json` | Recorded, byte for byte: `POST /v4/linode/instances/{id}/shutdown` sent right after a reboot: status 400, this body byte for byte. Linode kept answering it for about 50 s. |
 
 ### Sources by provider

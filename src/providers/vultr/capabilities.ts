@@ -17,7 +17,8 @@ import type { Capabilities } from "../../shared/types.js";
  *   is documented;
  * - carriers: tags on instances, the end of a reserved IP's label and an SSH
  *   key's name, the end of a firewall group's and a snapshot's description;
- * - capacity and quota are undocumented, so failover stays off (Task 19).
+ * - capacity: a plan not offered in the region (400, recorded live in
+ *   Task 19) fails over; quota is unrecorded, so it doesn't.
  */
 export const VULTR_CAPABILITIES: Capabilities = deepFreeze({
   reservedIps: { attach: "afterReady", pinsLocation: true },
@@ -38,5 +39,5 @@ export const VULTR_CAPABILITIES: Capabilities = deepFreeze({
     sshKey: "name",
     image: "description",
   },
-  failover: { capacity: false, quota: false },
+  failover: { capacity: true, quota: false },
 });
