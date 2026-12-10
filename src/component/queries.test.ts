@@ -17,5 +17,6 @@ describe("component", () => {
     const component = register(t, "fleet");
     const result = await t.query(component.queries.ping, {});
     expect(result).toBe("ok");
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
   });
 });

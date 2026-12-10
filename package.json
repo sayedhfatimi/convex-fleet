@@ -29,7 +29,7 @@
     "build": "tsc --project ./tsconfig.build.json",
     "build:codegen": "bunx convex codegen --component-dir ./src/component && tsc -p tsconfig.build.json",
     "build:clean": "rm -rf dist *.tsbuildinfo && bun run build:codegen",
-    "typecheck": "tsc --noEmit && tsc --noEmit -p example/convex && tsc --noEmit -p example/scripts && vitest run --typecheck",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p example/convex && tsc --noEmit -p example/scripts",
     "lint": "biome check .",
     "lint:fix": "biome check --write .",
     "test": "vitest run --typecheck",
