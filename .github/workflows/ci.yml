@@ -1,0 +1,39 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# `shell: bash` runs each step with `-eo pipefail`: a failing script fails
+# its step even when piped.
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      # `bun run build:codegen` is not run here: `convex codegen` needs a
+      # Convex deployment, which CI does not have. The generated files
+      # (`src/component/_generated`, `example/convex/_generated`) are
+      # committed instead. Regenerate locally when a function changes.
+      - name: Lint, typecheck and test
+        run: bun run check
+      - name: Build
+        run: bun run build
+      # Node 24 for `module.registerHooks` in scripts/pack-check.sh.
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 24
+      - name: Import the packed package under Node ESM
+        run: scripts/pack-check.sh
