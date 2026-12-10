@@ -57,8 +57,23 @@ export type Capabilities = {
   reservedIps:
     | false
     | { attach: "atCreate" | "afterReady"; pinsLocation: true };
-  /** `selectorTag`: the firewall applies to servers carrying a tag. */
-  firewalls: false | { attach: "atCreate" | "afterCreate" | "selectorTag" };
+  /**
+   * Where the component materialises declared firewalls and key sets: once
+   * per account (`account`), or once per location, that is per region
+   * (`location`, AWS: security groups and key pairs belong to a region).
+   */
+  scope: { firewall: "account" | "location"; sshKey: "account" | "location" };
+  /**
+   * `selectorTag`: the firewall applies to servers carrying a tag.
+   * `outbound`: the provider takes outbound rules (a declared `outbound`
+   * on a provider without it throws `CAPABILITY "firewalls.outbound"`).
+   */
+  firewalls:
+    | false
+    | {
+        attach: "atCreate" | "afterCreate" | "selectorTag";
+        outbound: boolean;
+      };
   /**
    * `object`: keys are provider objects, registered once and referenced by
    * id. `inline`: the key text goes in the create call (Linode), so a key
@@ -68,12 +83,19 @@ export type Capabilities = {
   /**
    * `regional`: an image lives in one location (AWS AMIs, DigitalOcean
    * snapshots), so it pins a create's location too. `copy`: it can be
-   * copied to another location. `snapshotReboots`: taking one reboots the
+   * copied to another location: `newObject` makes a new image with its own
+   * id (AWS; the component keeps its own row, joined by `group`),
+   * `sameObject` adds a location to the same image id (DigitalOcean's
+   * transfer; no second row). `snapshotReboots`: taking one reboots the
    * server unless asked not to.
    */
   images:
     | false
-    | { regional: boolean; copy: boolean; snapshotReboots: boolean };
+    | {
+        regional: boolean;
+        copy: false | "newObject" | "sameObject";
+        snapshotReboots: boolean;
+      };
   /** Power on, off and reboot. */
   power: boolean;
   /** The catalog has a stock signal (advisory: a create stays authoritative). */
@@ -169,7 +191,16 @@ export type ProviderCredentials =
   | { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
 
 /** What the app's `credentials` handle receives. */
-export type CredentialsArgs = { account: string; purpose: CredentialPurpose };
+export type CredentialsArgs = {
+  account: string;
+  purpose: CredentialPurpose;
+  /**
+   * The fleet id of the config the job acts under. A handle compares it with
+   * the deployment's own and returns `null` on a mismatch, so a job imported
+   * from another deployment's data gets no credentials.
+   */
+  fleetId: string;
+};
 
 /**
  * What the app's `bootScript` handle receives, inside the create action just

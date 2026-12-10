@@ -57,6 +57,8 @@ export default defineSchema({
     reservedIp: v.optional(v.id("resources")),
     firewalls: v.optional(v.array(v.id("resources"))),
     keyRows: v.optional(v.array(v.id("resources"))),
+    /** An image row's locations, where one image id spans several (`images.copy: "sameObject"`). */
+    imageLocations: v.optional(v.array(v.string())),
     costAtCreation: v.optional(vCost),
     bootParams: v.optional(vBootParams),
     /**

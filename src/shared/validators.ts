@@ -127,6 +127,7 @@ export const vFleetConfig = v.object({
 export const credentialsArgs = {
   account: v.string(),
   purpose: vCredentialPurpose,
+  fleetId: v.string(),
 };
 
 /** A row's `bootParams`: plain, non-secret data for the boot script. */
@@ -283,6 +284,15 @@ export const catalogTypeFields = {
       available: v.union(v.boolean(), v.null()),
       hourly: v.optional(v.string()),
       monthly: v.optional(v.string()),
+      gross: v.optional(
+        v.object({
+          hourly: v.optional(v.string()),
+          monthly: v.optional(v.string()),
+        }),
+      ),
+      deprecation: v.optional(
+        v.object({ announced: v.number(), unavailableAfter: v.number() }),
+      ),
     }),
   ),
   currency: v.string(),

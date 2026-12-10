@@ -474,7 +474,7 @@ describe("locations and pinning", () => {
   test("regional images pin to their location; copy moves one", async () => {
     const fake = createFakeAdapter({
       capabilities: {
-        images: { regional: true, copy: true, snapshotReboots: true },
+        images: { regional: true, copy: "newObject", snapshotReboots: true },
       },
     });
     const images = must(fake.images);
@@ -510,6 +510,87 @@ describe("locations and pinning", () => {
     expect(await images.resolveBase(ctx, "os", "loc-b")).not.toBe(
       await images.resolveBase(ctx, "os", "loc-a"),
     );
+  });
+
+  test("the fake declares account scope and outbound firewalls", () => {
+    const { capabilities: c } = createFakeAdapter();
+    expect(c.scope).toEqual({ firewall: "account", sshKey: "account" });
+    expect(c.firewalls).toEqual({ attach: "atCreate", outbound: true });
+    expect(c.images).toMatchObject({ copy: "newObject" });
+  });
+
+  test("copy sameObject adds a location to the same image, with no second row", async () => {
+    const fake = createFakeAdapter({
+      capabilities: {
+        images: { regional: true, copy: "sameObject", snapshotReboots: false },
+      },
+    });
+    const images = must(fake.images);
+    const s = await fake.servers.create(ctx, serverInput());
+    const img = await images.snapshot(ctx, {
+      serverId: s.providerId,
+      name: "snap",
+      location: "loc-a",
+      fleetId: "dev",
+      token: "gggggggggggggggg",
+    });
+    expect(img.locations).toEqual(["loc-a"]);
+    expect(await images.get(ctx, img.providerId, "loc-b")).toBeNull();
+    const same = await must(images.copy)(ctx, {
+      imageId: img.providerId,
+      name: "snap",
+      from: "loc-a",
+      to: "loc-b",
+      fleetId: "dev",
+      token: "hhhhhhhhhhhhhhhh",
+    });
+    expect(same.providerId).toBe(img.providerId);
+    expect(same.locations).toEqual(["loc-a", "loc-b"]);
+    expect(fake.resources("image")).toHaveLength(1);
+    expect(await images.get(ctx, img.providerId, "loc-b")).not.toBeNull();
+    // A server in the new location can use it.
+    await fake.servers.create(
+      ctx,
+      serverInput({ location: "loc-b", image: img.providerId }),
+    );
+    // A delete is whole-image.
+    await images.delete(ctx, img.providerId);
+    expect(fake.resources("image")).toHaveLength(0);
+  });
+
+  test("outbound rules are CAPABILITY where firewalls.outbound is not declared", async () => {
+    const fake = createFakeAdapter({
+      capabilities: { firewalls: { attach: "atCreate", outbound: false } },
+    });
+    const fw = must(fake.firewalls);
+    const input = {
+      name: "fw",
+      inbound: [],
+      fleetId: "dev",
+      token: "iiiiiiiiiiiiiiii",
+    };
+    const e = await fw
+      .create(ctx, { ...input, outbound: [] })
+      .catch((x: unknown) => x);
+    expect(e).toMatchObject({
+      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+    });
+    const made = await fw.create(ctx, input);
+    await expect(
+      fw.update(ctx, made.providerId, { inbound: [], outbound: [] }),
+    ).rejects.toMatchObject({ data: { code: "CAPABILITY" } });
+    expect(
+      fake.calls.filter((c) => c.method === "firewalls.update"),
+    ).toHaveLength(0);
+  });
+
+  test("copy false declares no copy", () => {
+    const fake = createFakeAdapter({
+      capabilities: {
+        images: { regional: true, copy: false, snapshotReboots: false },
+      },
+    });
+    expect(must(fake.images).copy).toBeUndefined();
   });
 
   test("non-regional images have no location", async () => {

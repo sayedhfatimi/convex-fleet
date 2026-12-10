@@ -2,10 +2,21 @@
 // (src/providers/registry.ts), same author, Apache-2.0; keyed here by
 // provider name rather than adapter kind.
 import type { ProviderName } from "../shared/types.js";
+import { awsAdapter } from "./aws/index.js";
+import { digitaloceanAdapter } from "./digitalocean/index.js";
+import { hetznerAdapter } from "./hetzner/index.js";
+import { linodeAdapter } from "./linode/index.js";
 import type { FleetAdapter } from "./types.js";
+import { vultrAdapter } from "./vultr/index.js";
 
-/** Built-in adapters, one per provider; each provider's task adds its own. */
-const builtIn: Partial<Record<ProviderName, FleetAdapter>> = {};
+/** Built-in adapters, one per provider. */
+const builtIn: Record<ProviderName, FleetAdapter> = {
+  hetzner: hetznerAdapter,
+  aws: awsAdapter,
+  vultr: vultrAdapter,
+  linode: linodeAdapter,
+  digitalocean: digitaloceanAdapter,
+};
 
 const registered = new Map<ProviderName, FleetAdapter>();
 

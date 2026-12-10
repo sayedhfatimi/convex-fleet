@@ -99,6 +99,11 @@ export type ProviderImage = RawLabels & {
   name: string;
   /** Where the provider makes images regional. */
   location?: string;
+  /**
+   * Every location the image is held in, where one image id spans several
+   * (`images.copy: "sameObject"`).
+   */
+  locations?: string[];
   state: ImageState;
   carrier: Carrier | null;
   createdAt?: number;
@@ -207,8 +212,13 @@ export type CatalogType = {
   locations: {
     code: string;
     available: boolean | null;
+    /** Net (pre-tax), a decimal string, on every provider. */
     hourly?: string;
     monthly?: string;
+    /** Gross (tax-inclusive, as billed), where the provider reports it. */
+    gross?: { hourly?: string; monthly?: string };
+    /** This location's own deprecation, raw. */
+    deprecation?: { announced: number; unavailableAfter: number };
   }[];
   currency: string;
   pricesComplete: boolean;
@@ -368,7 +378,7 @@ export interface FleetAdapter {
 
   images?: {
     snapshot(ctx: AdapterContext, i: SnapshotInput): Promise<ProviderImage>;
-    /** Where `images.copy`. */
+    /** Where `images.copy` is `newObject` or `sameObject`. */
     copy?(ctx: AdapterContext, i: CopyImageInput): Promise<ProviderImage>;
     get(
       ctx: AdapterContext,

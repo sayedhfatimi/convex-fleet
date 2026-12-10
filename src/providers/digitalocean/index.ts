@@ -16,13 +16,13 @@ const capabilities: Capabilities = {
   // with an action, one IP to one droplet.
   reservedIps: { attach: "afterReady", pinsLocation: true },
   // A firewall can't be named in a droplet create; it selects droplets by tag.
-  firewalls: { attach: "selectorTag" },
+  scope: { firewall: "account", sshKey: "account" },
+  firewalls: { attach: "selectorTag", outbound: true },
   sshKeys: "object",
-  // Snapshots are held per region. No copy: a `transfer` keeps the image
-  // id, so a copy row would share the original's (multi-region images are
-  // left for later). A live snapshot doesn't reboot the droplet (product
+  // Snapshots are held per region. A `transfer` adds a region to the same
+  // image id (`sameObject`: no second row). A live snapshot doesn't reboot the droplet (product
   // docs, "Snapshot Droplets": taken "without powering off your Droplet").
-  images: { regional: true, copy: false, snapshotReboots: false },
+  images: { regional: true, copy: "sameObject", snapshotReboots: false },
   power: true,
   // `available` on `/sizes` and `/regions`.
   stock: true,

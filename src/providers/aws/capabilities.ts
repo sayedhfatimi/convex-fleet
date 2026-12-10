@@ -19,9 +19,11 @@ import type { Capabilities } from "../types.js";
  */
 export const AWS_CAPABILITIES: Capabilities = {
   reservedIps: { attach: "afterReady", pinsLocation: true },
-  firewalls: { attach: "atCreate" },
+  // Security groups and key pairs belong to a region.
+  scope: { firewall: "location", sshKey: "location" },
+  firewalls: { attach: "atCreate", outbound: true },
   sshKeys: "object",
-  images: { regional: true, copy: true, snapshotReboots: true },
+  images: { regional: true, copy: "newObject", snapshotReboots: true },
   power: true,
   stock: false,
   quotas: true,

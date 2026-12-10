@@ -65,17 +65,15 @@ const priceAt = (raw: Json, code: string) =>
   );
 
 /**
- * What a server type carries per location beyond `CatalogType`'s shape
- * today: the gross (VAT-inclusive, billed) prices and the location's own
- * deprecation, raw. Kept here so the controller's planned `gross?` and
- * per-location `deprecation?` fields are a one-line wiring.
+ * What a server type carries per location beyond the net price and stock:
+ * the gross (VAT-inclusive, billed) prices and the location's own
+ * deprecation, raw.
  */
 export function locationExtras(
   raw: Json,
   code: string,
 ): {
-  hourlyGross?: string;
-  monthlyGross?: string;
+  gross?: { hourly?: string; monthly?: string };
   deprecation?: Deprecation;
 } {
   const price = priceAt(raw, code);
@@ -86,8 +84,14 @@ export function locationExtras(
   const monthlyGross = amount(price?.price_monthly, "gross");
   const deprecation = deprecationOf(listed?.deprecation);
   return {
-    ...(hourlyGross === undefined ? {} : { hourlyGross }),
-    ...(monthlyGross === undefined ? {} : { monthlyGross }),
+    ...(hourlyGross === undefined && monthlyGross === undefined
+      ? {}
+      : {
+          gross: {
+            ...(hourlyGross === undefined ? {} : { hourly: hourlyGross }),
+            ...(monthlyGross === undefined ? {} : { monthly: monthlyGross }),
+          },
+        }),
     ...(deprecation === undefined ? {} : { deprecation }),
   };
 }
@@ -96,8 +100,9 @@ export function locationExtras(
  * One server type. Per location: `available` as Hetzner reports it ("only
  * an indicator"), except past that location's `unavailable_after`, where
  * Hetzner refuses new servers of the type whatever it says (Plutarc's
- * reading); prices are net (pre-tax, like every other provider's list
- * price; gross varies with the project owner's tax status). The type is
+ * reading); `hourly` and `monthly` are net (pre-tax, like every other provider's list
+ * price; gross varies with the project owner's tax status, and rides in
+ * `gross`), and each location keeps its own raw `deprecation`. The type is
  * deprecated when every location it is listed in is, with the latest
  * dates (it is gone everywhere by then); the top-level `deprecation`,
  * which the reference marks deprecated, is the fallback.
@@ -120,6 +125,7 @@ function mapType(raw: Json, currency: string, now: number): CatalogType {
       available: loc.available === true && !retired,
       ...(hourly === undefined ? {} : { hourly }),
       ...(monthly === undefined ? {} : { monthly }),
+      ...locationExtras(raw, code),
     };
   });
   const everywhere =

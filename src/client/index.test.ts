@@ -121,29 +121,65 @@ describe("envCredentials", () => {
     process.env.HZ_TOKEN = "hz-secret";
     process.env.AWS_KEY = "AKIA";
     process.env.AWS_SECRET = "aws-secret";
-    const handler = envCredentials({
-      hz: { token: "HZ_TOKEN" },
-      aws1: { accessKeyId: "AWS_KEY", secretAccessKey: "AWS_SECRET" },
-    });
-    expect(await handler({}, { account: "hz", purpose: "create" })).toEqual({
+    process.env.FLEET_ID = "dev";
+    const handler = envCredentials(
+      {
+        hz: { token: "HZ_TOKEN" },
+        aws1: { accessKeyId: "AWS_KEY", secretAccessKey: "AWS_SECRET" },
+      },
+      { fleetId: "FLEET_ID" },
+    );
+    expect(
+      await handler({}, { account: "hz", purpose: "create", fleetId: "dev" }),
+    ).toEqual({
       token: "hz-secret",
     });
-    expect(await handler({}, { account: "aws1", purpose: "read" })).toEqual({
+    expect(
+      await handler({}, { account: "aws1", purpose: "read", fleetId: "dev" }),
+    ).toEqual({
       accessKeyId: "AKIA",
       secretAccessKey: "aws-secret",
     });
-    expect(await handler({}, { account: "other", purpose: "read" })).toBe(null);
+    expect(
+      await handler({}, { account: "other", purpose: "read", fleetId: "dev" }),
+    ).toBe(null);
   });
 
   test("a missing variable throws naming it", async () => {
     delete process.env.HZ_TOKEN;
-    const handler = envCredentials({ hz: { token: "HZ_TOKEN" } });
+    process.env.FLEET_ID = "dev";
+    const handler = envCredentials(
+      { hz: { token: "HZ_TOKEN" } },
+      { fleetId: "FLEET_ID" },
+    );
     await expect(
-      handler({}, { account: "hz", purpose: "create" }),
+      handler({}, { account: "hz", purpose: "create", fleetId: "dev" }),
     ).rejects.toThrow(/HZ_TOKEN/);
   });
 
+  test("envCredentials refuses a mismatched fleet id", async () => {
+    process.env.HZ_TOKEN = "hz-secret";
+    process.env.FLEET_ID = "dev";
+    const handler = envCredentials(
+      { hz: { token: "HZ_TOKEN" } },
+      { fleetId: "FLEET_ID" },
+    );
+    const args = { account: "hz", purpose: "delete" as const };
+    expect(await handler({}, { ...args, fleetId: "prod" })).toBe(null);
+    expect(await handler({}, { ...args, fleetId: "dev" })).toEqual({
+      token: "hz-secret",
+    });
+    // An unset variable matches nothing, not even an empty fleet id.
+    delete process.env.FLEET_ID;
+    expect(await handler({}, { ...args, fleetId: "dev" })).toBe(null);
+    expect(await handler({}, { ...args, fleetId: "" })).toBe(null);
+  });
+
   test("credentialsArgs validates the handle's arguments", () => {
-    expect(Object.keys(credentialsArgs)).toEqual(["account", "purpose"]);
+    expect(Object.keys(credentialsArgs)).toEqual([
+      "account",
+      "purpose",
+      "fleetId",
+    ]);
   });
 });

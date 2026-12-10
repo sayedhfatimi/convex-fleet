@@ -3,6 +3,7 @@ import { nameWithCarrier, parseCarrier } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type {
   AdapterContext,
+  CopyImageInput,
   FleetAdapter,
   ImageState,
   ListFilter,
@@ -27,10 +28,9 @@ import {
  * location is the region asked about, and a region it isn't held in reads
  * as absent.
  *
- * There is no `copy`: a `transfer` image action adds a region to the same
- * image (same id, same name), so a copy row would share the original's
- * provider id and token, and deleting it would delete the original.
- * Multi-region images are left for later (an owner question).
+ * `copy` is `sameObject`: a `transfer` image action adds a region to the
+ * same image (same id, same name), so the component keeps one row and
+ * lists the regions in `locations`. `delete` stays whole-image.
  */
 const FIND_CAP = 10;
 
@@ -59,6 +59,7 @@ function toImage(img: RawImage, location?: string): ProviderImage {
     carrier: parseCarrier(img.name),
     tags: [...(img.tags ?? [])],
   };
+  if (img.regions) out.locations = [...img.regions];
   const where = location ?? img.regions?.[0];
   if (where !== undefined) out.location = where;
   const createdAt = timeOf(img.created_at);
@@ -165,6 +166,28 @@ export const images: NonNullable<FleetAdapter["images"]> = {
       if (got !== null && !heldIn(got.image, location)) return;
     }
     await api(ctx, "DELETE", `/images/${n}`);
+  },
+
+  /**
+   * `POST /v2/images/{id}/actions` `{ type: "transfer", region }`, run
+   * again for each region, then the image read back: the same id, with
+   * `to` added to its `locations`. The action is asynchronous, so the image
+   * is `pending` until it holds `to`; `get(id, to)` answers once it does.
+   * Asking for a region it already holds changes nothing.
+   */
+  async copy(ctx: AdapterContext, i: CopyImageInput): Promise<ProviderImage> {
+    const n = numericId(i.imageId, "image");
+    await api(ctx, "POST", `/images/${n}/actions`, {
+      body: { type: "transfer", region: i.to },
+    });
+    const { image } = await getRaw(ctx, String(n));
+    const held = heldIn(image, i.to);
+    const out = toImage(image, i.to);
+    out.locations = held
+      ? [...(image.regions ?? [])]
+      : [...(image.regions ?? []), i.to];
+    if (!held) out.state = "pending";
+    return out;
   },
 
   /** A public image by slug (or id), where it is offered in `location`. */

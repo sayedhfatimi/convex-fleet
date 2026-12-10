@@ -13,6 +13,8 @@
  * - `dropletAction[.snapshot]`: `resources/actions/models/action.yml`, the
  *   schema's per-field examples (the reply documents none); `.snapshot` sets
  *   the documented `type`/`status` values `snapshot`/`in-progress`.
+ * - `imageAction`: `resources/images/responses/post_image_action_response.yml`
+ *   (the documented `transfer` action reply, restored from c94b5fe^).
  * - `getFirewall[.foreign|.noSelector]`, `createFirewall`, `listFirewalls`,
  *   `updateFirewall`: `resources/firewalls/responses/*` examples; the name
  *   carries the carrier and `tags` the selector tag (`.noSelector`: as
@@ -186,9 +188,10 @@ describe("capabilities", () => {
     expect(adapter.provider).toBe("digitalocean");
     expect(adapter.capabilities).toEqual({
       reservedIps: { attach: "afterReady", pinsLocation: true },
-      firewalls: { attach: "selectorTag" },
+      scope: { firewall: "account", sshKey: "account" },
+      firewalls: { attach: "selectorTag", outbound: true },
       sshKeys: "object",
-      images: { regional: true, copy: false, snapshotReboots: false },
+      images: { regional: true, copy: "sameObject", snapshotReboots: false },
       power: true,
       stock: true,
       quotas: true,
@@ -1299,8 +1302,92 @@ describe("images (snapshots, carrier name, regional)", () => {
     expect(adapter.classify(err)).toBe("transient");
   });
 
-  test("images.copy is absent: a transfer keeps the image id, so no copy row", () => {
-    expect(images.copy).toBeUndefined();
+  test("copy runs the transfer action again and returns the same image with the region added", async () => {
+    // The documented transfer action is for image 7938269 into nyc3; the
+    // image reply is the documented snapshot, held in nyc2 only.
+    const held = fx("getImage.snapshot") as {
+      image: { id: number; regions: string[] };
+    };
+    held.image.id = 7938269;
+    held.image.regions = ["nyc2"];
+    const s = stub([
+      {
+        method: "POST",
+        path: "/images/7938269/actions",
+        status: 201,
+        body: { type: "transfer", region: "nyc3" },
+        reply: "imageAction",
+      },
+      { method: "GET", path: "/images/7938269", reply: held },
+    ]);
+    const copied = await images.copy?.(s.ctx, {
+      imageId: "7938269",
+      name: "base",
+      from: "nyc2",
+      to: "nyc3",
+      fleetId: FLEET,
+      token: T_IMG,
+    });
+    s.done();
+    expect(copied).toEqual({
+      providerId: "7938269",
+      name: `base-cf-${FLEET}-${T_IMG}`,
+      location: "nyc3",
+      locations: ["nyc2", "nyc3"],
+      // Usable in nyc3 only once the transfer completes.
+      state: "pending",
+      carrier: { fleetId: FLEET, token: T_IMG },
+      tags: [],
+      createdAt: Date.parse("2014-11-04T22:23:02Z"),
+    });
+  });
+
+  test("copy of a region the image already holds is asked again and stays available", async () => {
+    const s = stub([
+      {
+        method: "POST",
+        path: "/images/7555620/actions",
+        status: 201,
+        body: { type: "transfer", region: "nyc3" },
+        reply: "imageAction",
+      },
+      { method: "GET", path: "/images/7555620", reply: "getImage.snapshot" },
+    ]);
+    const copied = await images.copy?.(s.ctx, {
+      imageId: "7555620",
+      name: "base",
+      from: "nyc2",
+      to: "nyc3",
+      fleetId: FLEET,
+      token: T_IMG,
+    });
+    s.done();
+    expect(copied?.locations).toEqual(["nyc2", "nyc3"]);
+    expect(copied?.state).toBe("available");
+  });
+
+  test("a copy that the provider refuses throws and reads nothing", async () => {
+    const s = stub([
+      {
+        method: "POST",
+        path: "/images/7938269/actions",
+        status: 422,
+        body: { type: "transfer", region: "nyc3" },
+        reply: "error.unprocessableEntity",
+      },
+    ]);
+    const err = await caught(
+      images.copy?.(s.ctx, {
+        imageId: "7938269",
+        name: "base",
+        from: "nyc2",
+        to: "nyc3",
+        fleetId: FLEET,
+        token: T_IMG,
+      }) ?? Promise.resolve(),
+    );
+    s.done();
+    expect(isProviderCallError(err)).toBe(true);
   });
 
   test("get answers per region: a region the image is not in is null", async () => {
@@ -1312,6 +1399,7 @@ describe("images (snapshots, carrier name, regional)", () => {
       providerId: "7555620",
       name: `base-cf-${FLEET}-${T_IMG}`,
       location: "nyc3",
+      locations: ["nyc2", "nyc3"],
       state: "available",
       carrier: { fleetId: FLEET, token: T_IMG },
       tags: [],

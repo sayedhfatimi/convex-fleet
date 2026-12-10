@@ -345,21 +345,32 @@ export type EnvCredentialsMap = Record<
  * ```ts
  * export const credentials = internalQuery({
  *   args: credentialsArgs,
- *   handler: envCredentials({
- *     hetzner: { token: "HETZNER_TOKEN" },
- *     aws: { accessKeyId: "AWS_KEY_ID", secretAccessKey: "AWS_SECRET" },
- *   }),
+ *   handler: envCredentials(
+ *     {
+ *       hetzner: { token: "HETZNER_TOKEN" },
+ *       aws: { accessKeyId: "AWS_KEY_ID", secretAccessKey: "AWS_SECRET" },
+ *     },
+ *     { fleetId: "FLEET_ID" },
+ *   ),
  * });
  * ```
  *
  * An account not in the map gets `null`; a missing variable throws naming
- * the variable (the component reports only `CREDENTIALS`).
+ * the variable (the component reports only `CREDENTIALS`). `fleetId` names
+ * the env var holding this deployment's fleet id: a job whose config
+ * carries another fleet id (data imported from another deployment) gets
+ * `null`, so it makes no provider call.
  */
-export function envCredentials(map: EnvCredentialsMap) {
+export function envCredentials(
+  map: EnvCredentialsMap,
+  options: { fleetId: string },
+) {
   return async (
     _ctx: unknown,
     args: CredentialsArgs,
   ): Promise<ProviderCredentials | null> => {
+    const own = process.env[options.fleetId];
+    if (own === undefined || own === "" || args.fleetId !== own) return null;
     const names = map[args.account];
     if (!names) return null;
     const read = (name: string): string => {

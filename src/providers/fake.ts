@@ -233,9 +233,10 @@ export type FakeCapabilities = Partial<
 /** Everything declared: every kind, carried in labels, failover proven. */
 export const FAKE_CAPABILITIES: Capabilities = {
   reservedIps: { attach: "afterReady", pinsLocation: true },
-  firewalls: { attach: "atCreate" },
+  scope: { firewall: "account", sshKey: "account" },
+  firewalls: { attach: "atCreate", outbound: true },
   sshKeys: "object",
-  images: { regional: false, copy: true, snapshotReboots: false },
+  images: { regional: false, copy: "newObject", snapshotReboots: false },
   power: true,
   stock: true,
   quotas: true,
@@ -483,10 +484,13 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
     return out as Views[K];
   }
 
-  const inLocation = (r: { location?: string }, location?: string) =>
+  const inLocation = (
+    r: { location?: string; locations?: string[] },
+    location?: string,
+  ) =>
     location === undefined ||
     r.location === undefined ||
-    r.location === location;
+    (r.locations ?? [r.location]).includes(location);
 
   function find<K extends ResourceKind>(
     kind: K,
@@ -691,10 +695,10 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
           throw refuse(FAKE_ERRORS.quota, `at most ${limit} servers`);
         }
         const image = store.image.get(i.image);
-        if (image?.location !== undefined && image.location !== i.location) {
+        if (image && !inLocation(image, i.location)) {
           throw refuse(
             FAKE_ERRORS.invalid,
-            `image ${i.image} is in ${image.location}`,
+            `image ${i.image} is in ${image.locations?.join(", ") ?? image.location}`,
           );
         }
         let ip: FakeReservedIp | undefined;
@@ -802,6 +806,13 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
 
   // --- firewalls ---------------------------------------------------------------
 
+  /** Outbound rules where the provider declares none are `CAPABILITY`. */
+  const needOutbound = (outbound: FirewallRule[] | undefined) => {
+    if (outbound !== undefined && caps.firewalls && !caps.firewalls.outbound) {
+      throw capability("firewalls.outbound");
+    }
+  };
+
   let firewalls: FleetAdapter["firewalls"];
   if (caps.firewalls) {
     firewalls = {
@@ -811,6 +822,7 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
         }
       }),
       async create(ctx, i) {
+        needOutbound(i.outbound);
         const r: FakeFirewall = {
           providerId: "",
           name: i.name,
@@ -832,13 +844,15 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
           return view("firewall", r);
         });
       },
-      update: (_ctx, id, rules, location) =>
-        provider("firewalls.update", [id, rules, location], () => {
+      async update(_ctx, id, rules, location) {
+        needOutbound(rules.outbound);
+        return provider("firewalls.update", [id, rules, location], () => {
           const r = mustFind("firewall", id, location);
           r.inbound = structuredClone(rules.inbound);
           if (rules.outbound === undefined) delete r.outbound;
           else r.outbound = structuredClone(rules.outbound);
-        }),
+        });
+      },
       attach: (_ctx, id, serverId, location) =>
         provider("firewalls.attach", [id, serverId, location], () => {
           const fw = mustFind("firewall", id, location);
@@ -908,6 +922,9 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
           createdAt: ctx.now,
           sourceServerId: i.serverId,
           ...(regional ? { location: i.location } : {}),
+          ...(regional && caps.images && caps.images.copy === "sameObject"
+            ? { locations: [i.location] }
+            : {}),
         };
         placeCarrier("image", r, i.fleetId, i.token);
         refresh("image", r);
@@ -930,7 +947,24 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
           return regional ? `base-${ref}-${location}` : `base-${ref}`;
         }),
     };
-    if (caps.images.copy) {
+    if (caps.images.copy === "sameObject") {
+      // A transfer adds a location to the same image: no second record.
+      group.copy = (_ctx, i) =>
+        provider("images.copy", [i], () => {
+          const image = mustFind("image", i.imageId);
+          if (!inLocation(image, i.from)) {
+            throw refuse(
+              FAKE_ERRORS.invalid,
+              `image ${i.imageId} is in ${image.locations?.join(", ") ?? image.location}`,
+            );
+          }
+          mustLocation(i.to);
+          const held = image.locations ?? [];
+          if (!held.includes(i.to)) held.push(i.to);
+          image.locations = held;
+          return { ...view("image", image), location: i.to };
+        });
+    } else if (caps.images.copy === "newObject") {
       group.copy = async (ctx, i) => {
         const r: FakeImage = {
           providerId: "",

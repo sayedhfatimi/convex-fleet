@@ -304,9 +304,10 @@ describe("capabilities", () => {
     expect(awsAdapter.provider).toBe("aws");
     expect(awsAdapter.capabilities).toEqual({
       reservedIps: { attach: "afterReady", pinsLocation: true },
-      firewalls: { attach: "atCreate" },
+      scope: { firewall: "location", sshKey: "location" },
+      firewalls: { attach: "atCreate", outbound: true },
       sshKeys: "object",
-      images: { regional: true, copy: true, snapshotReboots: true },
+      images: { regional: true, copy: "newObject", snapshotReboots: true },
       power: true,
       stock: false,
       quotas: true,

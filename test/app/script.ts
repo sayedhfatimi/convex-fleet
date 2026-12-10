@@ -12,6 +12,7 @@ export const TEST_TOKEN = "tok-test-secret-do-not-leak-7f3a9c";
 export type CredentialsCall = {
   account: string;
   purpose: string;
+  fleetId: string;
   via: "query" | "action";
 };
 

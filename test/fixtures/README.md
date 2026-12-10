@@ -5,13 +5,18 @@ offline against what a provider really sends.
 
 ## The rule
 
-Every fixture is a real reply, from one of two sources:
+Every fixture is a real reply, from one of three sources:
 
 - **Recorded**: captured from the provider's live API by the integration
   run (`bun run test:integration`, with `FLEET_TEST_ACCOUNTS` set).
 - **Documented**: copied from the provider's own documented example for the
   operation, and extended only with elements the same reply documents
   elsewhere. The fixture's entry below says so.
+
+- **Field evidence**: an error body taken from the provider's own GitHub
+  issues or community answers, used only where the docs give none, and
+  listed by name below. It is the weakest class: it shows what a provider
+  was seen to send, not what it documents.
 
 A fixture is never written by hand from memory, and is never edited to make
 a test pass.
@@ -59,3 +64,13 @@ stay, with the fleet id and token of the test run.
 | File | Source |
 | --- | --- |
 | `aws/describeInstances.xml` | Documented: adapted from the EC2 API Reference example for `DescribeInstances`. Extended with a second reservation holding a stopped instance, written unindented with its elements in a different order (a `stateReason` before its `instanceState`); the fleet's carrier tags in the first instance's `tagSet`; and a `groupSet` per instance and per reservation. |
+
+### Sources by provider
+
+| Provider | Documented source | Field evidence |
+| --- | --- | --- |
+| `hetzner` | Hetzner Cloud API reference, https://docs.hetzner.cloud/ (its OpenAPI spec, `cloud.spec.json`, read 2026-12-10): the operation's own example where the spec gives one, else the response sample rendered from the schema's field examples. Error bodies follow the reference's "Errors" section. | none |
+| `aws` | EC2 API Reference (https://docs.aws.amazon.com/AWSEC2/latest/APIReference/) examples; Service Quotas and Price List API References for the JSON replies. Replies the reference gives no example for are built from the documented response elements; the instance-type and Canonical image replies are marked UNVERIFIED in the test header until proven live. | none |
+| `vultr` | Vultr API v2 OpenAPI spec embedded in https://www.vultr.com/api/ (read 2026-12-10), the response example of the operation named. Error replies document only that a 4xx body is JSON with an `error` attribute. | `vultr/deleteInstance.locked`, `vultr/getInstance.unauthorizedIp`, `vultr/createInstance.invalidPlan` |
+| `linode` | `linode-api-openapi` 4.229.1 (github.com/linode/linode-api-openapi, `openapi.json`), the example reply of the named operation, adapted as the test header's table lists. | none |
+| `digitalocean` | `digitalocean/openapi` at main `f2177fe` (2026-12-09), files under `specification/`: the operation's response example, or the schema's per-field examples where the reply documents none. | none |

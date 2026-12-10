@@ -59,13 +59,17 @@ function isProviderCredentials(x: unknown): x is ProviderCredentials {
  */
 export async function forAccount(
   ctx: HandleCtx,
-  config: Pick<FleetConfig, "credentials">,
+  config: Pick<FleetConfig, "credentials" | "fleetId">,
   account: string,
   purpose: CredentialPurpose,
 ): Promise<ProviderCredentials> {
   let result: unknown;
   try {
-    result = await callHandle(ctx, config.credentials, { account, purpose });
+    result = await callHandle(ctx, config.credentials, {
+      account,
+      purpose,
+      fleetId: config.fleetId,
+    });
   } catch {
     throw new FleetError("CREDENTIALS", CREDENTIALS_FAILED);
   }

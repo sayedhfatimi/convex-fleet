@@ -167,7 +167,8 @@ describe("capabilities", () => {
     expect(hz.capabilities).toBe(HETZNER_CAPABILITIES);
     expect(hz.capabilities).toEqual({
       reservedIps: { attach: "atCreate", pinsLocation: true },
-      firewalls: { attach: "atCreate" },
+      scope: { firewall: "account", sshKey: "account" },
+      firewalls: { attach: "atCreate", outbound: true },
       sshKeys: "object",
       images: { regional: false, copy: false, snapshotReboots: false },
       power: true,
@@ -1359,12 +1360,18 @@ describe("catalog", () => {
             available: true,
             hourly: "1.0000",
             monthly: "1.0000",
+            gross: { hourly: "1.1900", monthly: "1.1900" },
           },
           {
             code: "nbg1",
             available: false,
             hourly: "1.0000",
             monthly: "1.0000",
+            gross: { hourly: "1.1900", monthly: "1.1900" },
+            deprecation: {
+              announced: Date.parse("2018-02-28T00:00:00Z"),
+              unavailableAfter: Date.parse("2018-05-31T00:00:00Z"),
+            },
           },
         ],
         currency: "EUR",
@@ -1383,6 +1390,7 @@ describe("catalog", () => {
             available: false,
             hourly: "1.0000",
             monthly: "1.0000",
+            gross: { hourly: "1.1900", monthly: "1.1900" },
           },
         ],
         currency: "EUR",
@@ -1435,7 +1443,8 @@ describe("catalog", () => {
     const { ctx } = stub(typeRequests(list));
     const [cpx] = await hz.catalog.types(ctx, {});
     expect(cpx?.pricesComplete).toBe(false);
-    expect(cpx?.locations[1]).toEqual({ code: "nbg1", available: false });
+    expect(cpx?.locations[1]).toMatchObject({ code: "nbg1", available: false });
+    expect(cpx?.locations[1]?.hourly).toBeUndefined();
   });
 
   test("types: pricesComplete is judged on the locations asked for", async () => {
@@ -1447,21 +1456,44 @@ describe("catalog", () => {
     expect(cpx?.pricesComplete).toBe(true);
   });
 
-  test("the gross prices and per-location deprecation are kept for the controller's later fields", () => {
+  test("locationExtras: the gross prices and the location's own deprecation, raw", () => {
     const [cpx] = fx("listServerTypes").server_types;
     expect(locationExtras(cpx, "fsn1")).toEqual({
-      hourlyGross: "1.1900",
-      monthlyGross: "1.1900",
+      gross: { hourly: "1.1900", monthly: "1.1900" },
     });
     expect(locationExtras(cpx, "nbg1")).toEqual({
-      hourlyGross: "1.1900",
-      monthlyGross: "1.1900",
+      gross: { hourly: "1.1900", monthly: "1.1900" },
       deprecation: {
         announced: Date.parse("2018-02-28T00:00:00Z"),
         unavailableAfter: Date.parse("2018-05-31T00:00:00Z"),
       },
     });
     expect(locationExtras(cpx, "hel1")).toEqual({});
+  });
+
+  test("types: each location carries its gross price and its own deprecation beside the net one", async () => {
+    const { ctx } = stub(typeRequests(fx("listServerTypes")));
+    const [cpx] = await hz.catalog.types(ctx, {});
+    expect(cpx?.locations).toEqual([
+      {
+        code: "fsn1",
+        available: true,
+        hourly: "1.0000",
+        monthly: "1.0000",
+        gross: { hourly: "1.1900", monthly: "1.1900" },
+      },
+      {
+        code: "nbg1",
+        available: false,
+        hourly: "1.0000",
+        monthly: "1.0000",
+        gross: { hourly: "1.1900", monthly: "1.1900" },
+        deprecation: {
+          announced: Date.parse("2018-02-28T00:00:00Z"),
+          unavailableAfter: Date.parse("2018-05-31T00:00:00Z"),
+        },
+      },
+    ]);
   });
 
   test("types: a pricing reply with no currency is refused, not priced in nothing", async () => {

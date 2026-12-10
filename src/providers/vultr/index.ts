@@ -28,7 +28,9 @@ import { servers } from "./servers.js";
  */
 export const VULTR_CAPABILITIES: Capabilities = {
   reservedIps: { attach: "afterReady", pinsLocation: true },
-  firewalls: { attach: "atCreate" },
+  scope: { firewall: "account", sshKey: "account" },
+  // Group rules carry no outbound side (`firewalls.outbound` throws).
+  firewalls: { attach: "atCreate", outbound: false },
   sshKeys: "object",
   images: { regional: false, copy: false, snapshotReboots: false },
   power: true,

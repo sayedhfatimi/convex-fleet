@@ -4,16 +4,36 @@ import { adapterFor, registerAdapter, resetAdapters } from "./registry.js";
 
 afterEach(() => resetAdapters());
 
+const PROVIDERS = [
+  "hetzner",
+  "aws",
+  "vultr",
+  "linode",
+  "digitalocean",
+] as const;
+
+describe("built-in adapters", () => {
+  test.each(PROVIDERS)("%s is wired in", (p) => {
+    expect(adapterFor(p).provider).toBe(p);
+  });
+  test("registerAdapter overrides a built-in, and resetAdapters restores it", () => {
+    const builtIn = adapterFor("hetzner");
+    const fake = createFakeAdapter({ provider: "hetzner" });
+    registerAdapter("hetzner", fake);
+    expect(adapterFor("hetzner")).toBe(fake);
+    resetAdapters();
+    expect(adapterFor("hetzner")).toBe(builtIn);
+  });
+});
+
 describe("registry", () => {
   test("a registered adapter serves its provider", () => {
     const fake = createFakeAdapter({ provider: "linode" });
     registerAdapter("linode", fake);
     expect(adapterFor("linode")).toBe(fake);
   });
-  test("resetAdapters drops it", () => {
-    registerAdapter("vultr", createFakeAdapter({ provider: "vultr" }));
-    resetAdapters();
-    expect(() => adapterFor("vultr")).toThrow(/no vultr adapter/);
+  test("an unknown provider has no adapter", () => {
+    expect(() => adapterFor("nope" as never)).toThrow(/no nope adapter/);
   });
   test("each provider has its own slot", () => {
     const a = createFakeAdapter({ provider: "aws" });

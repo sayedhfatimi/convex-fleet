@@ -186,8 +186,25 @@ describe("create", () => {
     const id = await created();
     expect(await row(id)).toMatchObject({ status: "created" });
     expect(script.calls).toEqual([
-      { account: "main", purpose: "create", via: "action" },
+      { account: "main", purpose: "create", fleetId: "dev", via: "action" },
     ]);
+  });
+
+  test("imported job with another fleet id gets no credentials and makes no provider call", async () => {
+    // The deployment's own fleet id is `dev`; a handle that compares it
+    // (as `envCredentials` does) refuses a job whose config says `prod`.
+    const { fake, created, row } = setup({ options: { fleetId: "prod" } });
+    script.respond = (call) =>
+      call.fleetId === "dev" ? { token: TEST_TOKEN } : null;
+    const id = await created();
+    expect(script.calls).toEqual([
+      { account: "main", purpose: "create", fleetId: "prod", via: "query" },
+    ]);
+    expect(await row(id)).toMatchObject({
+      status: "failed",
+      failure: expect.stringMatching(/^CREDENTIALS: /),
+    });
+    expect(fake.calls).toEqual([]);
   });
 
   test("credentials handle throwing gives CREDENTIALS", async () => {
