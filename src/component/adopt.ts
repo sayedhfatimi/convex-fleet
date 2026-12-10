@@ -10,6 +10,7 @@ import type {
   RawLabels,
 } from "../providers/types.js";
 import { RETRY_BEHAVIOR } from "../shared/classify.js";
+import { defined } from "../shared/defined.js";
 import { assertFleetId, type Carrier, newRowToken } from "../shared/tokens.js";
 import {
   type AdoptReport,
@@ -40,8 +41,14 @@ import {
 } from "./_generated/server.js";
 import { poolFor, runOwned, type SlotHolder } from "./calls.js";
 import { accountOf, configByHash, recordConfig } from "./config.js";
-import { appCost, rowOf, transition } from "./resources.js";
-import { isLive, listLocations, matchedRows } from "./sweep.js";
+import {
+  listLocations,
+  nextListingStep,
+  pageKey,
+  undecided,
+} from "./listing.js";
+import { appCost, LIVE, rowOf, transition } from "./resources.js";
+import { isLive, matchedRows } from "./sweep.js";
 
 /**
  * Adoption brings existing provider resources into the register without
@@ -50,8 +57,11 @@ import { isLive, listLocations, matchedRows } from "./sweep.js";
  * against the app's `match`; each match gets a row, `adopted` and
  * `protected`, written before anything touches the resource. Where the
  * adapter can put the carrier on the resource in place (`setCarrier`: a
- * label, tag or name write, never a replace or rebuild), that write is
- * queued after the row. A resource carrying another fleet's id is never
+ * write of the adapter's declared carrier place, a label, a tag, or where
+ * that is the carrier a name or description; never a replace or rebuild),
+ * that write is queued after the row. Nothing else of an adopted resource
+ * is ever written: an adopted firewall is never a declaration's, so its
+ * rules are never rewritten. A resource carrying another fleet's id is never
  * touched, and one a live row already registers is skipped. Protection:
  * `protect` and `unprotect`, separate calls; a protected row's delete
  * throws `PROTECTED`, and the sweep never deletes its resource.
@@ -62,15 +72,6 @@ type Row = Doc<"resources">;
 
 /** Matched resources decided per mutation. */
 const DECIDE_BATCH = 100;
-/** Provider pages read per location before the listing is cut, with a warning. */
-const MAX_PAGES = 200;
-
-/** Drops `undefined` fields (Convex args take none). */
-function defined<T extends object>(o: T): T {
-  return Object.fromEntries(
-    Object.entries(o).filter(([, x]) => x !== undefined),
-  ) as T;
-}
 
 function invalid(message: string): never {
   throw new FleetError("VALIDATION", message);
@@ -249,6 +250,30 @@ function checkMatch(kind: ResourceKind, m: Match): Match {
   return defined({ ids, namePrefix: m.namePrefix, label: m.label });
 }
 
+/**
+ * `VALIDATION` for a `group` naming a declared firewall (adopting a
+ * firewall) or key set (adopting a key): the row would be taken for that
+ * declaration's, and its rules or keys managed, which adoption never does.
+ */
+function checkGroup(
+  config: Pick<FleetConfig, "firewalls" | "keySets">,
+  kind: ResourceKind,
+  group: string | undefined,
+): void {
+  if (group === undefined) return;
+  const declared =
+    kind === "firewall"
+      ? config.firewalls?.some((f) => f.name === group)
+      : kind === "sshKey"
+        ? config.keySets?.some((k) => k.name === group)
+        : false;
+  if (declared) {
+    invalid(
+      `group "${group}" names a declared ${kind === "firewall" ? "firewall" : "key set"}; an adopted ${kind} is never managed as a declaration's, so give it another group`,
+    );
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Jobs
 // ---------------------------------------------------------------------------
@@ -259,9 +284,6 @@ type RunJob = { runId: Id<"adoptRuns">; configHash: string };
 /** A page job names the page it reads: one the run has moved past does nothing. */
 const vPageJob = { ...vRunJob, key: v.string() };
 type PageJob = RunJob & { key: string };
-
-const pageKey = (run: Pick<Run, "at" | "pages">) =>
-  `${run.at ?? 0}:${run.pages ?? 0}`;
 
 type EnqueueCtx = MutationCtx | ActionCtx;
 
@@ -316,8 +338,11 @@ const holderOfRun = (run: Run): SlotHolder => ({
 /**
  * Starts an adoption of an account's resources of one kind that match
  * `match`; returns the run's id, for `report`. Refused before any write:
- * no fleet id (`NO_FLEET_ID`), an undeclared account or a bad match
- * (`VALIDATION`), a kind the provider lacks (`CAPABILITY`).
+ * no fleet id (`NO_FLEET_ID`), an undeclared account, a bad match, or a
+ * `group` naming a declared firewall (adopting a firewall) or key set
+ * (adopting a key), which would make the resource that declaration's and
+ * have its rules or keys managed (`VALIDATION`); a kind the provider lacks
+ * (`CAPABILITY`).
  */
 export const adopt = mutation({
   args: {
@@ -335,6 +360,7 @@ export const adopt = mutation({
     const account = accountOf(config, a.account);
     kindOps(adapterFor(account.provider), a.kind);
     const match = checkMatch(a.kind, a.match);
+    checkGroup(config, a.kind, a.group);
     const cost = appCost(a.cost);
     await recordConfig(ctx, config);
     const locations = await listLocations(ctx, config, account);
@@ -359,11 +385,13 @@ export const adopt = mutation({
       }),
     );
     if (locations?.length === 0) {
+      const incomplete =
+        "no declared region, catalog filter or row names a location to list";
       await ctx.db.patch(runId, {
         listedAt: now,
         finishedAt: now,
-        incomplete:
-          "no declared region, catalog filter or row names a location to list",
+        incomplete,
+        skipped: await notFound(ctx, runId, a.kind, match.ids, incomplete),
       });
     } else {
       await enqueuePage(ctx, account.provider, {
@@ -420,15 +448,25 @@ export const report = query({
 // ---------------------------------------------------------------------------
 
 /**
- * Protects a row: its delete throws `PROTECTED` until `unprotect`, and the
- * sweep never deletes its resource. For the id a region create returned,
- * its latest attempt. `NOT_FOUND` for no such row.
+ * Protects a live row (requested, creating, unknown, created or booted):
+ * its delete throws `PROTECTED` until `unprotect`, and the sweep never
+ * deletes its resource. For the id a region create returned, its latest
+ * attempt. `NOT_FOUND` for no such row; `VALIDATION` for a row being
+ * deleted (protecting it would not stop that delete), deleted or failed.
  */
 export const protect = mutation({
   args: { id: v.string() },
   returns: v.null(),
   handler: async (ctx, { id }) => {
     const row = await rowOf(ctx, id);
+    if (
+      row.status === "deleting" ||
+      !(LIVE as readonly string[]).includes(row.status)
+    ) {
+      invalid(
+        `resource ${id} is ${row.status}; only a live resource can be protected`,
+      );
+    }
     if (!row.protected) await ctx.db.patch(row._id, { protected: true });
     return null;
   },
@@ -506,12 +544,11 @@ export const page = internalAction({
         const items = got.items
           .filter((r) => matches(run.match, r))
           .map(seenOf);
-        // A retry lists the page again; batches already decided are skipped.
+        // A retry lists the page again; what was decided is skipped.
         for (let i = 0; i * DECIDE_BATCH < items.length; i++) {
           await ctx.runMutation(internal.adopt.decide, {
             ...job,
             key,
-            batch: i,
             items: items.slice(i * DECIDE_BATCH, (i + 1) * DECIDE_BATCH),
             ...(location === undefined ? {} : { location }),
           });
@@ -585,80 +622,49 @@ export const advance = internalMutation({
     if (run === null || run.finishedAt !== undefined) return null;
     if (run.listedAt !== undefined || pageKey(run) !== key) return null;
     const job = { runId, configHash };
-    const pages = (run.pages ?? 0) + 1;
-    const where = run.locations?.[run.at ?? 0];
-    const allFound = run.remaining?.length === 0;
-    let cut: string | undefined;
-    if (!allFound && cursor !== undefined && cursor !== "") {
-      if (cursor === run.cursor) {
-        cut = "a page cursor repeated";
-      } else if (pages >= MAX_PAGES) {
-        cut = `hit the ${MAX_PAGES}-page cap with pages left`;
-      } else {
-        await ctx.db.patch(runId, { cursor, pages, decided: undefined });
-        await enqueuePage(ctx, run.provider, {
-          ...job,
-          key: pageKey({ at: run.at, pages }),
-        });
-        return null;
-      }
-      cut = where === undefined ? cut : `${cut} in ${where}`;
-      console.warn(
-        `[convex-fleet] the adoption of ${run.account} ${run.kind}: ${cut}; the listing may be incomplete`,
-      );
-    }
-    const incomplete =
-      run.incomplete === undefined || cut === undefined
-        ? (run.incomplete ?? cut)
-        : `${run.incomplete}; ${cut}`;
-    const next = (run.at ?? 0) + 1;
-    if (
-      !allFound &&
-      run.locations !== undefined &&
-      next < run.locations.length
-    ) {
-      await ctx.db.patch(
-        runId,
-        defined({
-          at: next,
-          cursor: undefined,
-          pages: 0,
-          decided: undefined,
-          incomplete,
-        }),
-      );
-      await enqueuePage(ctx, run.provider, {
-        ...job,
-        key: pageKey({ at: next, pages: 0 }),
-      });
+    const next = nextListingStep(run, cursor, {
+      what: `the adoption of ${run.account} ${run.kind}`,
+      // Every id asked for is found: nothing more to list.
+      stop: run.remaining?.length === 0,
+    });
+    if (next.step !== "done") {
+      await ctx.db.patch(runId, next.patch);
+      await enqueuePage(ctx, run.provider, { ...job, key: next.key });
       return null;
     }
     // The listing is done: no page key matches any more.
-    const now = Date.now();
-    for (const providerId of run.remaining ?? []) {
-      await ctx.db.insert("adoptFindings", {
-        runId,
-        providerId,
-        action: "skipped",
-        reason: `notFound: no listed ${run.kind} with this id matched${incomplete === undefined ? "" : " (the listing was incomplete)"}`,
-        at: now,
-      });
-    }
-    await ctx.db.patch(
-      runId,
-      defined({
-        cursor: undefined,
-        pages,
-        decided: undefined,
-        incomplete,
-        listedAt: now,
-        skipped: run.skipped + (run.remaining?.length ?? 0),
-      }),
-    );
+    await ctx.db.patch(runId, {
+      ...next.patch,
+      listedAt: Date.now(),
+      skipped:
+        run.skipped +
+        (await notFound(ctx, runId, run.kind, run.remaining, next.incomplete)),
+    });
     await finishIfDone(ctx, runId);
     return null;
   },
 });
+
+/** Each id asked for that no listing showed: a `notFound` finding; returns how many. */
+async function notFound(
+  ctx: MutationCtx,
+  runId: Id<"adoptRuns">,
+  kind: ResourceKind,
+  ids: string[] | undefined,
+  incomplete: string | undefined,
+): Promise<number> {
+  const now = Date.now();
+  for (const providerId of ids ?? []) {
+    await ctx.db.insert("adoptFindings", {
+      runId,
+      providerId,
+      action: "skipped",
+      reason: `notFound: no listed ${kind} with this id matched${incomplete === undefined ? "" : " (the listing was incomplete)"}`,
+      at: now,
+    });
+  }
+  return ids?.length ?? 0;
+}
 
 /** Finishes a run once its listing is done and no carrier write is pending. */
 async function finishIfDone(
@@ -698,25 +704,26 @@ type Env = {
 };
 
 /**
- * Decides one batch of a page's matches, once: a batch of a page the run
- * has moved past, or one already decided (a retried page), is skipped.
+ * Decides a batch of a page's matches: nothing for a page the run has
+ * moved past, and each resource once per page (`undecided`), so a retried
+ * page decides only what it hadn't.
  */
 export const decide = internalMutation({
   args: {
     ...vPageJob,
-    batch: v.number(),
     items: v.array(vSeen),
     location: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { runId, configHash, key, batch, items, location }) => {
+  handler: async (ctx, { runId, configHash, key, items, location }) => {
     const run = await ctx.db.get(runId);
     const config = await configByHash(ctx, configHash);
     if (run === null || config === null || run.finishedAt !== undefined) {
       return null;
     }
     if (run.listedAt !== undefined) return null;
-    if (pageKey(run) !== key || batch < (run.decided ?? 0)) return null;
+    if (pageKey(run) !== key) return null;
+    const { fresh, decidedIds } = undecided(run.decidedIds, items);
     const env: Env = {
       run,
       config,
@@ -725,13 +732,13 @@ export const decide = internalMutation({
       location,
       counts: { adopted: 0, noCarrier: 0, skipped: 0, pending: 0 },
     };
-    for (const item of items) await decideOne(ctx, env, item);
+    for (const item of fresh) await decideOne(ctx, env, item);
     const listed = new Set(items.map((i) => i.providerId));
     const { counts } = env;
     await ctx.db.patch(
       runId,
       defined({
-        decided: batch + 1,
+        decidedIds,
         remaining: run.remaining?.filter((id) => !listed.has(id)),
         adopted: run.adopted + counts.adopted,
         noCarrier: run.noCarrier + counts.noCarrier,
@@ -742,6 +749,20 @@ export const decide = internalMutation({
     return null;
   },
 });
+
+/** A row of the run's account and kind whose create is not resolved yet (no provider id). */
+async function unresolvedRow(ctx: MutationCtx, run: Run): Promise<Row | null> {
+  for (const status of ["requested", "creating", "unknown"] as const) {
+    const row = await ctx.db
+      .query("resources")
+      .withIndex("by_account_kind_status", (q) =>
+        q.eq("account", run.account).eq("kind", run.kind).eq("status", status),
+      )
+      .first();
+    if (row !== null) return row;
+  }
+  return null;
+}
 
 /** The carrier write's group for a kind, where the adapter has one. */
 function setterOf(adapter: FleetAdapter, kind: ResourceKind) {
@@ -800,8 +821,34 @@ async function decideOne(
     item.providerId,
     item.carrier?.token,
   );
+  const adapter = adapterFor(run.provider);
+  const carrier = adapter.capabilities.carriers[run.kind];
   const live = rows.find(isLive);
   if (live !== undefined) {
+    // An adopted row whose carrier write never landed: adopting it again
+    // tries the write again.
+    if (
+      live.adopted &&
+      live.fleetId === config.fleetId &&
+      (live.status === "created" || live.status === "booted") &&
+      item.carrier === null &&
+      carrier !== "none" &&
+      setterOf(adapter, run.kind) !== null
+    ) {
+      const findingId = await finding(
+        "adopted",
+        "carrierQueued: its row is adopted but it carries no fleet id; the write is tried again",
+        live._id,
+      );
+      env.counts.pending++;
+      await enqueueLabel(ctx, run.provider, {
+        runId: run._id,
+        configHash: env.configHash,
+        rowId: live._id,
+        findingId,
+      });
+      return;
+    }
     await finding(
       "skipped",
       `registered: row ${live._id} registers it (${live.status})`,
@@ -809,9 +856,31 @@ async function decideOne(
     );
     return;
   }
+  // Not a resource to bring in as it stands.
+  if (run.kind === "server" && item.state === "deleting") {
+    await finding("skipped", "deleting: the provider is deleting it");
+    return;
+  }
+  if (run.kind === "image" && item.state === "pending") {
+    await finding(
+      "skipped",
+      "pending: the image is still being made; adopt it once it is available",
+    );
+    return;
+  }
+  if (carrier === "none") {
+    // Nothing on it says whose it is, so a create of this kind still
+    // without a provider id may be this very resource.
+    const unsettled = await unresolvedRow(ctx, run);
+    if (unsettled !== null) {
+      await finding(
+        "skipped",
+        `unresolved: row ${unsettled._id} (${unsettled.status}) is a create of a ${run.kind} in this account with no provider id yet, and a ${run.kind} carrying no fleet id can't be told apart from it; adopt again once it settles`,
+      );
+      return;
+    }
+  }
 
-  const adapter = adapterFor(run.provider);
-  const carrier = adapter.capabilities.carriers[run.kind];
   const ours = item.carrier !== null;
   // A carrier of ours whose token no row holds is kept as it is.
   const token =

@@ -95,7 +95,8 @@ const vDeclaredKind = v.union(v.literal("firewall"), v.literal("sshKey"));
 
 /**
  * The live row of a declared object in an account (and location, where it
- * is scoped to one), made under this config's fleet id; for a key, the one
+ * is scoped to one), made under this config's fleet id, never an adopted
+ * one; for a key, the one
  * holding that key (`sameDecl`). `created`: ready, with its provider id.
  * Otherwise a create (or a delete) is in flight or unresolved: wait. None:
  * the caller makes it, and this inserts its row first, already `creating`
@@ -140,10 +141,12 @@ export const claim = internalMutation({
       )
       .order("desc")
       .take(GROUP_SCAN);
+    // An adopted row is never a declaration's: its rules are the owner's.
     const live = rows.find(
       (r) =>
         r.status !== "deleted" &&
         r.status !== "failed" &&
+        !r.adopted &&
         r.fleetId === config.fleetId &&
         (!a.sameDecl || r.declHash === a.declHash),
     );
@@ -426,6 +429,7 @@ async function syncFirewalls(
       const hash = row.group === undefined ? undefined : hashes.get(row.group);
       if (
         hash !== undefined &&
+        !row.adopted &&
         row.fleetId === config.fleetId &&
         row.declHash !== hash
       ) {
@@ -459,8 +463,8 @@ export async function enqueueUpdate(
 
 /**
  * A firewall row `tick` found due (an update that never landed): updated
- * again if it is this fleet's and its rules still differ from the
- * declaration's; otherwise nothing is due.
+ * again if it is this fleet's, not adopted, and its rules still differ
+ * from the declaration's; otherwise nothing is due.
  */
 export async function recheckFirewall(
   ctx: MutationCtx,
@@ -470,6 +474,7 @@ export async function recheckFirewall(
   const decl = config.firewalls?.find((f) => f.name === row.group);
   if (
     decl !== undefined &&
+    !row.adopted &&
     row.fleetId === config.fleetId &&
     row.declHash !== (await firewallHash(decl))
   ) {
@@ -528,8 +533,8 @@ export const updateRefused = internalMutation({
 /**
  * Applies the declared rules (of the config the job carries) to a
  * materialised firewall, after checking it is this deployment's. Nothing to
- * do when its `declHash` already matches, or the firewall is no longer
- * declared. A refusal is noted on the row, and `tick` tries again.
+ * do when its `declHash` already matches, the firewall is no longer
+ * declared, or it is adopted (an adopted firewall's rules are the owner's). A refusal is noted on the row, and `tick` tries again.
  */
 export const update = internalAction({
   args: vJob,
@@ -539,9 +544,11 @@ export const update = internalAction({
     if (loaded === null) return null;
     const { row, config } = loaded;
     const providerId = row.providerId;
+    // An adopted firewall's rules are never rewritten.
     if (
       row.kind !== "firewall" ||
       row.status !== "created" ||
+      row.adopted ||
       providerId === undefined
     ) {
       return null;

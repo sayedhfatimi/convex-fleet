@@ -10,6 +10,7 @@ import {
 } from "convex/server";
 import type { Value } from "convex/values";
 import type { ComponentApi } from "../component/_generated/component.js";
+import { defined } from "../shared/defined.js";
 import {
   accountEndpointProblem,
   testEndpointProblem,
@@ -205,13 +206,6 @@ type RunMutationCtx = MutationCtx | ActionCtx;
 
 const asQuery = (ctx: RunQueryCtx) => ctx as QueryCtx;
 const asMutation = (ctx: RunMutationCtx) => ctx as MutationCtx;
-
-/** Drops `undefined` fields: stored documents and hashes leave them out. */
-function defined<T extends object>(o: T): T {
-  return Object.fromEntries(
-    Object.entries(o).filter(([, x]) => x !== undefined),
-  ) as T;
-}
 
 function invalid(message: string): never {
   throw new FleetError("VALIDATION", message);

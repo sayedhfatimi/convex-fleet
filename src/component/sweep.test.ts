@@ -786,7 +786,6 @@ describe("review fixes", () => {
       runId,
       configHash: (await s.rows("config"))[0]?.hash,
       key: "0:0",
-      batch: 0,
       items: [{ providerId: bare.providerId, carrier: null, state: "running" }],
     };
     expect(run).toMatchObject({ kind: "server" });
@@ -802,6 +801,63 @@ describe("review fixes", () => {
     );
     expect(report?.findings).toHaveLength(1);
     expect(report?.reported).toBe(1);
+  });
+
+  test("a page decided again after the listing changed decides what is new", async () => {
+    const s = setup();
+    const a = s.fake.seed("server", { createdAt: OLD });
+    const b = s.fake.seed("server", { createdAt: OLD });
+    const [runId] = await s.t.run((ctx) => s.fleet.sweep(ctx));
+    const configHash = (await s.rows("config"))[0]?.hash;
+    const item = (providerId: string) => ({
+      providerId,
+      carrier: null,
+      state: "running",
+    });
+    const decide = (items: unknown[]) =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.sweep.decide, {
+          runId,
+          configHash,
+          key: "0:0",
+          items,
+        }),
+      );
+    // The first attempt decided [a]; the retry lists [b, a].
+    await decide([item(a.providerId)]);
+    await decide([item(b.providerId), item(a.providerId)]);
+    const found = (await s.rows("sweepFindings")).map((f) => f.providerId);
+    expect(found.sort()).toEqual([a.providerId, b.providerId].sort());
+  });
+
+  test("every page of a location is read, then the next location from its first page", async () => {
+    const s = setup({
+      provider: "aws",
+      pageSize: 2,
+      capabilities: { scope: { firewall: "location", sshKey: "location" } },
+      options: {
+        accounts: [
+          {
+            id: "main",
+            provider: "aws",
+            catalog: { locations: ["loc-a", "loc-b"] },
+          },
+        ],
+      },
+    });
+    const seeded = ["loc-a", "loc-a", "loc-a", "loc-b"].map((location) =>
+      s.fake.seed("server", { createdAt: OLD, location }),
+    );
+    const ids = await sweep(s);
+    const report = await reportOf(s, ids, "server");
+    expect(report.findings.map((f) => f.providerId).sort()).toEqual(
+      seeded.map((r) => r.providerId).sort(),
+    );
+    expect(callsOf(s, "servers.list").map((c) => c.args[0])).toEqual([
+      { location: "loc-a" },
+      { location: "loc-a", cursor: "2" },
+      { location: "loc-b" },
+    ]);
   });
 
   test("a run whose config is gone stops instead of hanging", async () => {

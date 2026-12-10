@@ -10,9 +10,9 @@ import type {
   Page,
 } from "../providers/types.js";
 import { RETRY_BEHAVIOR } from "../shared/classify.js";
+import { defined } from "../shared/defined.js";
 import { assertFleetId, type Carrier } from "../shared/tokens.js";
 import {
-  type AccountDecl,
   type FleetConfig,
   MAX_REPORT_FINDINGS,
   type ProviderName,
@@ -40,6 +40,12 @@ import {
 } from "./calls.js";
 import { configByHash, graceMs, recordConfig } from "./config.js";
 import { emit } from "./events.js";
+import {
+  listLocations,
+  nextListingStep,
+  pageKey,
+  undecided,
+} from "./listing.js";
 import { holderOf, LIVE, recordCreated, startDelete } from "./resources.js";
 
 /**
@@ -69,71 +75,6 @@ const KINDS: readonly ResourceKind[] = [
 const DECIDE_BATCH = 100;
 /** Rows looked at per mutation of the missing pass. */
 const MISSING_BATCH = 200;
-/** Provider pages read per location before the listing is cut, with a warning. */
-const MAX_PAGES = 200;
-/** Locations with rows read per account before the list is cut, with a warning. */
-const MAX_ROW_LOCATIONS = 500;
-
-// ---------------------------------------------------------------------------
-// Where to list
-// ---------------------------------------------------------------------------
-
-/**
- * Whether the provider lists per location (its API is regional, and a
- * listing names one): read from its declarations, never its name. A
- * provider that scopes firewalls or keys to a location has a regional API.
- */
-export function listsPerLocation(caps: Capabilities): boolean {
-  return caps.scope.firewall === "location" || caps.scope.sshKey === "location";
-}
-
-/**
- * The locations to list an account's resources in, sorted, where its
- * provider lists per location (`listsPerLocation`); `null` where one
- * listing covers the account. The union of: the account's candidates in
- * the declared regions, its catalog's `locations` filter, and every
- * location any of its rows has (one indexed read per location).
- */
-export async function listLocations(
-  ctx: Pick<QueryCtx, "db">,
-  config: Pick<FleetConfig, "regions">,
-  account: AccountDecl,
-): Promise<string[] | null> {
-  if (!listsPerLocation(adapterFor(account.provider).capabilities)) {
-    return null;
-  }
-  const out = new Set<string>();
-  for (const region of config.regions ?? []) {
-    for (const c of region.candidates) {
-      if (c.account === account.id) out.add(c.location);
-    }
-  }
-  for (const location of account.catalog?.locations ?? []) out.add(location);
-  let next = await ctx.db
-    .query("resources")
-    .withIndex("by_account_location", (q) =>
-      q.eq("account", account.id).gte("location", ""),
-    )
-    .first();
-  for (let n = 0; next?.location !== undefined; n++) {
-    if (n >= MAX_ROW_LOCATIONS) {
-      console.warn(
-        `[convex-fleet] account ${account.id} has rows in more than ${MAX_ROW_LOCATIONS} locations; the sweep lists the first ${MAX_ROW_LOCATIONS}`,
-      );
-      break;
-    }
-    const after: string = next.location;
-    out.add(after);
-    next = await ctx.db
-      .query("resources")
-      .withIndex("by_account_location", (q) =>
-        q.eq("account", account.id).gt("location", after),
-      )
-      .first();
-  }
-  return [...out].sort();
-}
-
 // ---------------------------------------------------------------------------
 // Listing
 // ---------------------------------------------------------------------------
@@ -156,13 +97,6 @@ const vListed = v.object({
 type Listed = Infer<typeof vListed>;
 
 type Lister = (actx: AdapterContext, f: ListFilter) => Promise<Page<Listed>>;
-
-/** Drops `undefined` fields (Convex args take none). */
-function defined<T extends object>(o: T): T {
-  return Object.fromEntries(
-    Object.entries(o).filter(([, x]) => x !== undefined),
-  ) as T;
-}
 
 function listed(
   r: {
@@ -246,10 +180,6 @@ type RunJob = { runId: Id<"sweepRuns">; configHash: string };
  */
 const vPageJob = { ...vRunJob, key: v.string() };
 type PageJob = RunJob & { key: string };
-
-/** Where a run's listing stands: its location's index and the pages read there. */
-const pageKey = (run: Pick<Run, "at" | "pages">) =>
-  `${run.at ?? 0}:${run.pages ?? 0}`;
 
 type EnqueueCtx = MutationCtx | ActionCtx;
 
@@ -451,12 +381,11 @@ export const page = internalAction({
       },
       async (actx) => {
         const got = await list(actx, defined({ location, cursor: run.cursor }));
-        // A retry lists the page again; batches already decided are skipped.
+        // A retry lists the page again; what was decided is skipped.
         for (let i = 0; i * DECIDE_BATCH < got.items.length; i++) {
           await ctx.runMutation(internal.sweep.decide, {
             ...job,
             key,
-            batch: i,
             items: got.items.slice(i * DECIDE_BATCH, (i + 1) * DECIDE_BATCH),
             ...(location === undefined ? {} : { location }),
           });
@@ -529,54 +458,16 @@ export const advance = internalMutation({
     if (run === null || run.finishedAt !== undefined) return null;
     if (pageKey(run) !== key) return null;
     const job = { runId, configHash };
-    const pages = (run.pages ?? 0) + 1;
-    const where = run.locations?.[run.at ?? 0];
-    let cut: string | undefined;
-    if (cursor !== undefined && cursor !== "") {
-      if (cursor === run.cursor) {
-        cut = "a page cursor repeated";
-      } else if (pages >= MAX_PAGES) {
-        cut = `hit the ${MAX_PAGES}-page cap with pages left`;
-      } else {
-        await ctx.db.patch(runId, { cursor, pages, decided: undefined });
-        await enqueuePage(ctx, run.provider, {
-          ...job,
-          key: pageKey({ at: run.at, pages }),
-        });
-        return null;
-      }
-      cut = where === undefined ? cut : `${cut} in ${where}`;
-      console.warn(
-        `[convex-fleet] the sweep of ${run.account} ${run.kind}: ${cut}; the listing may be incomplete`,
-      );
-    }
-    const incomplete =
-      run.incomplete === undefined || cut === undefined
-        ? (run.incomplete ?? cut)
-        : `${run.incomplete}; ${cut}`;
-    const next = (run.at ?? 0) + 1;
-    if (run.locations !== undefined && next < run.locations.length) {
-      await ctx.db.patch(
-        runId,
-        defined({
-          at: next,
-          cursor: undefined,
-          pages: 0,
-          decided: undefined,
-          incomplete,
-        }),
-      );
-      await enqueuePage(ctx, run.provider, {
-        ...job,
-        key: pageKey({ at: next, pages: 0 }),
-      });
+    const next = nextListingStep(run, cursor, {
+      what: `the sweep of ${run.account} ${run.kind}`,
+    });
+    await ctx.db.patch(runId, next.patch);
+    if (next.step !== "done") {
+      await enqueuePage(ctx, run.provider, { ...job, key: next.key });
       return null;
     }
     // The listing is done: no page key matches any more.
-    await ctx.db.patch(
-      runId,
-      defined({ cursor: undefined, pages, decided: undefined, incomplete }),
-    );
+    const { incomplete } = next;
     if (incomplete !== undefined) {
       await ctx.db.patch(runId, { finishedAt: Date.now() });
       return null;
@@ -609,25 +500,25 @@ type Env = {
 };
 
 /**
- * Decides one batch of a page (see the module's comment), once: a batch of
- * a page the run has moved past, or one already decided (a retried page),
- * is skipped.
+ * Decides a batch of a page (see the module's comment): nothing for a page
+ * the run has moved past, and each resource once per page (`undecided`), so
+ * a retried page decides only what it hadn't.
  */
 export const decide = internalMutation({
   args: {
     ...vPageJob,
-    batch: v.number(),
     items: v.array(vListed),
     location: v.optional(v.string()),
   },
   returns: v.null(),
-  handler: async (ctx, { runId, configHash, key, batch, items, location }) => {
+  handler: async (ctx, { runId, configHash, key, items, location }) => {
     const run = await ctx.db.get(runId);
     const config = await configByHash(ctx, configHash);
     if (run === null || config === null || run.finishedAt !== undefined) {
       return null;
     }
-    if (pageKey(run) !== key || batch < (run.decided ?? 0)) return null;
+    if (pageKey(run) !== key) return null;
+    const { fresh, decidedIds } = undecided(run.decidedIds, items);
     const env: Env = {
       run,
       config,
@@ -638,10 +529,10 @@ export const decide = internalMutation({
       location,
       counts: { deleted: 0, wouldDelete: 0, reported: 0 },
     };
-    for (const item of items) await decideOne(ctx, env, item);
+    for (const item of fresh) await decideOne(ctx, env, item);
     const { counts } = env;
     await ctx.db.patch(runId, {
-      decided: batch + 1,
+      decidedIds,
       deleted: run.deleted + counts.deleted,
       wouldDelete: run.wouldDelete + counts.wouldDelete,
       reported: run.reported + counts.reported,

@@ -205,8 +205,8 @@ export default defineSchema({
     at: v.optional(v.number()),
     cursor: v.optional(v.string()),
     pages: v.optional(v.number()),
-    /** Batches of the current page already decided (a retried page skips them). */
-    decided: v.optional(v.number()),
+    /** Provider ids of the current page already decided (a retried page skips them). */
+    decidedIds: v.optional(v.array(v.string())),
     deleted: v.number(),
     wouldDelete: v.number(),
     reported: v.number(),
@@ -236,8 +236,8 @@ export default defineSchema({
 
   /**
    * One adoption: an account and kind's listing, matched against `match`,
-   * paged as the sweep's is (`locations`, `at`, `cursor`, `pages`,
-   * `decided`). `remaining`: the ids not yet listed (the listing stops once
+   * paged as the sweep's is (`listing.ts`: `locations`, `at`, `cursor`,
+   * `pages`, `decidedIds`). `remaining`: the ids not yet listed (the listing stops once
    * none is left). `listedAt`: the listing is done; the run finishes once
    * no carrier write is `pending`.
    */
@@ -255,7 +255,7 @@ export default defineSchema({
     at: v.optional(v.number()),
     cursor: v.optional(v.string()),
     pages: v.optional(v.number()),
-    decided: v.optional(v.number()),
+    decidedIds: v.optional(v.array(v.string())),
     remaining: v.optional(v.array(v.string())),
     listedAt: v.optional(v.number()),
     adopted: v.number(),

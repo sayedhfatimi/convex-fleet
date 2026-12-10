@@ -141,6 +141,8 @@ export type SetupOptions = {
   /** The provider the fake stands in for; default `hetzner`. */
   provider?: ProviderName;
   capabilities?: FakeCapabilities;
+  /** Items per fake `list` page; the fake's default otherwise. */
+  pageSize?: number;
   /** Overrides of the default fleet options. */
   options?: Partial<FleetOptions>;
 };
@@ -155,6 +157,7 @@ export function setup(o: SetupOptions = {}) {
   const fake: FakeAdapter = createFakeAdapter({
     provider,
     ...(o.capabilities ? { capabilities: o.capabilities } : {}),
+    ...(o.pageSize === undefined ? {} : { pageSize: o.pageSize }),
   });
   registerAdapter(provider, fake);
   const t = convexTest(appSchema, appModules);

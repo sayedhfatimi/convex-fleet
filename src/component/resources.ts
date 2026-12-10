@@ -5,6 +5,7 @@ import {
 } from "convex/server";
 import { v } from "convex/values";
 import { adapterFor } from "../providers/registry.js";
+import { defined } from "../shared/defined.js";
 import {
   assertFleetId,
   nameWithCarrier,
@@ -165,13 +166,6 @@ export async function rowOf(
   const row = rowId === null ? null : await ctx.db.get(rowId);
   if (row === null) throw new FleetError("NOT_FOUND", `no resource ${id}`);
   return await latestAttempt(ctx, row);
-}
-
-/** Drops `undefined` fields. */
-function defined<T extends object>(o: T): T {
-  return Object.fromEntries(
-    Object.entries(o).filter(([, x]) => x !== undefined),
-  ) as T;
 }
 
 /** A row as callers see it. */

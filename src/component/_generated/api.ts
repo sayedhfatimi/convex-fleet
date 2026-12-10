@@ -15,6 +15,7 @@ import type * as config from "../config.js";
 import type * as credentials from "../credentials.js";
 import type * as events from "../events.js";
 import type * as leases from "../leases.js";
+import type * as listing from "../listing.js";
 import type * as materialise from "../materialise.js";
 import type * as pinning from "../pinning.js";
 import type * as queries from "../queries.js";
@@ -38,6 +39,7 @@ const fullApi: ApiFromModules<{
   credentials: typeof credentials;
   events: typeof events;
   leases: typeof leases;
+  listing: typeof listing;
   materialise: typeof materialise;
   pinning: typeof pinning;
   queries: typeof queries;
