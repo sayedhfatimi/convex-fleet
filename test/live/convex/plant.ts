@@ -338,14 +338,19 @@ export const ipOp = internalAction({
     location: v.optional(v.string()),
   },
   handler: async (_ctx, a) => {
-    if (!OWN_ACCOUNTS.has(a.account))
-      throw new Error("not a test-only account");
     const decl = ACCOUNTS[a.account];
     if (decl === undefined) throw new Error(`unknown account "${a.account}"`);
     const ips = adapterFor(decl.provider).reservedIps;
     if (ips === undefined) throw new Error("no reserved IPs");
     const credentials = credentialsOf(decl.provider);
     const { actx, last } = recording(credentials);
+    if (!OWN_ACCOUNTS.has(a.account)) {
+      // A shared account (Vultr): only an IP carrying a test fleet's id.
+      const ip = await ips.get(actx, a.id, a.location);
+      if (ip === null || !TEST_FLEETS.has(ip.carrier?.fleetId ?? "")) {
+        throw new Error("not a test reserved IP in a shared account");
+      }
+    }
     try {
       if (a.op === "get") {
         const got = await ips.get(actx, a.id, a.location);

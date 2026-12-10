@@ -957,6 +957,30 @@ describe("reserved IPs", () => {
     expect(vultrAdapter.classify(e)).toBe("busy");
   });
 
+  // Recorded live (Task 19): the attach itself answers 400 "IP is already
+  // attached to a server" through the release lag (about 90 s after the
+  // IP's server was deleted, re-verified live); busy, so it is retried.
+  test("an attach refused while the IP is still held is busy", async () => {
+    const adapter = createVultrAdapter({ pollIntervalMs: 0 });
+    const s = stub([
+      { method: "GET", path: `/instances/${INSTANCE}`, fixture: "getInstance" },
+      {
+        method: "POST",
+        path: "/reserved-ips/ip-1/attach",
+        status: 400,
+        fixture: "attachReservedIp.alreadyAttached",
+        body: { instance_id: INSTANCE },
+      },
+    ]);
+    const e = await caught(
+      group(group(adapter.reservedIps).attach)(context(s), "ip-1", INSTANCE),
+    );
+    s.done();
+    if (!isProviderCallError(e)) throw e;
+    expect(e.status).toBe(400);
+    expect(vultrAdapter.classify(e)).toBe("busy");
+  });
+
   test("attach gives up when the instance stays pending, without attaching, busy so the step is retried", async () => {
     const adapter = createVultrAdapter({ pollIntervalMs: 0, pollAttempts: 2 });
     const s = stub([

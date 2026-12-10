@@ -15,6 +15,19 @@ import {
 const CODES: Readonly<Record<string, ErrorClass>> = {};
 
 /**
+ * Recorded live (Task 19): a reserved IP whose server was deleted is still
+ * held as attached for a while (about 90 s, re-verified live), refused
+ * with 400 as "IP is already attached to a server" by the attach
+ * (`attachReservedIp.alreadyAttached.json`), or as "Floating IPv4 address
+ * is already attached to another server" by a create naming it
+ * (`createInstance.reservedIpAttached.json`). Release lag: `busy`, so an
+ * attach is retried until the old server lets go (an IP truly held by a
+ * live server is retried too, until the pool's retries run out).
+ */
+const IP_STILL_ATTACHED =
+  /^(server add failed: )?(floating ipv4 address is already attached to another server|ip is already attached to a server)\.?$/i;
+
+/**
  * - a 5xx whose message says "locked" (field evidence: `500 "…Server is
  *   currently locked"` on a delete) is `busy`, so a delete retries;
  * - 409 is `busy` and 429 `rateLimited` by status;
@@ -22,16 +35,6 @@ const CODES: Readonly<Record<string, ErrorClass>> = {};
  *   `401 "Unauthorized IP address"`, whose message is kept as sent so the
  *   README's allowlist note can be matched.
  */
-/**
- * Recorded live (Task 19, `createInstance.reservedIpAttached.json`): a
- * reserved IP whose server was deleted moments before is still held as
- * attached ("Floating IPv4 address is already attached to another
- * server", 400, 27 s after the delete). Release lag: `busy`, so an attach
- * is retried until the old server lets go.
- */
-const IP_STILL_ATTACHED =
-  /floating ipv4 address is already attached to another server/i;
-
 export function classify(e: ProviderHttpError): ErrorClass {
   if (e.status === 400 && IP_STILL_ATTACHED.test(e.message)) return "busy";
   return classifyByCode(CODES, e, (err) =>
