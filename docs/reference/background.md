@@ -62,7 +62,7 @@ One reconciliation step, for a cron every minute. It works from a mutation or an
 
 **Behaviour:** each call takes the rows whose next check is due, at most 100 per mutation, scheduling itself for the rest:
 
-- an `unknown` row is looked up by its token, and becomes `created` when found carrying this deployment's fleet id, or `failed` once the sweep's grace has passed (a firewall or key row after a minute);
+- an `unknown` row is looked up by its token, and becomes `created` when found carrying this deployment's fleet id, or `failed` once the sweep's grace has passed (a firewall or key row after a minute; an image row after 24 hours, or the grace if longer, since a snapshot may be listed only once it completes);
 - a row stuck `creating` for 15 minutes becomes `unknown`;
 - a stuck delete is tried again every 15 minutes;
 - a pending image, or a copy still transferring, is read again every minute;
@@ -108,7 +108,8 @@ Starts a sweep, for a daily cron: one run per declared account and resource kind
 **Behaviour:**
 
 - A resource is deleted only when it carries this deployment's fleet id, isn't on a protected row, is older than `sweep.grace`, and has no row, a `deleted` or `failed` row, or a live row whose `expiresAt` has passed (that row's own delete).
-- Everything else of interest is reported, with a reason naming the case: `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `missing` and `refused`.
+- An image whose row failed only because its token wasn't found in time (a slow snapshot) is reported as `late`, never deleted.
+- Everything else of interest is reported, with a reason naming the case: `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `late`, `missing` and `refused`.
 - With `sweep.dryRun`, every delete is recorded as `wouldDelete` instead.
 - Every declared account is visited, rows or none, and each kind its provider has; Linode's inline keys have no run.
 - Nothing stops two sweeps from overlapping: don't run them closer together than one takes.

@@ -97,6 +97,29 @@ export const UNKNOWN_RECHECK_MS = 60_000;
 export const DELETE_GUARD_MS = 30 * 60_000;
 /** A delete that ran out of retries (`deleteStuck`) is tried again after this. */
 export const STUCK_RECHECK_MS = 15 * 60_000;
+/**
+ * How long an image row's token may go unfound before the row is failed:
+ * a provider may list a snapshot only once it completes (DigitalOcean),
+ * which for a large disk takes hours. At least the sweep's grace.
+ */
+export const IMAGE_MISS_WINDOW_MS = 24 * 60 * 60_000;
+
+/**
+ * How the `failure` of a row its token never found starts. Such a row
+ * failed by a miss, not by a provider refusal: its resource may still
+ * appear (a slow snapshot), so the sweep never deletes an image whose row
+ * failed this way.
+ */
+export const NOT_FOUND_BY_TOKEN = "not found at the provider by its token";
+
+/** Whether a row failed because its token was never found, not because the provider refused it. */
+export function failedByMiss(row: Pick<Row, "status" | "failure">): boolean {
+  return (
+    row.status === "failed" &&
+    row.failure?.startsWith(NOT_FOUND_BY_TOKEN) === true
+  );
+}
+
 /** A pending image (or a `sameObject` copy still transferring) is read again this often. */
 export const IMAGE_POLL_MS = 60_000;
 /** A `sameObject` transfer still not held after this many reads is given up. */

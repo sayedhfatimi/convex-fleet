@@ -26,7 +26,7 @@ A provider resource is deleted only when all of these hold:
 1. it carries this deployment's fleet id;
 2. it isn't on a protected row;
 3. it is older than the grace, `sweep.grace` (an hour unless you set another duration). The age is the provider's creation time where it reports one, or else the time the sweep first saw the resource, so a resource without a creation time (AWS's addresses and security groups, Vultr's reserved IPs) waits a full grace from its first sighting;
-4. and it has no row, or a `deleted` or `failed` row (a create that failed, or a resource that appeared after its row was given up on), or a live row whose `expiresAt` has passed.
+4. and it has no row, or a `deleted` or `failed` row (a create that failed, or a resource that appeared after its row was given up on), or a live row whose `expiresAt` has passed. An image whose row failed only because its token wasn't found in time is the exception: it is reported (`late`), never deleted.
 
 An orphan's delete reads the resource again and checks its fleet id right before the delete. An expired row is deleted through its own row, as a call to [`delete`](reference/resources.md#delete) would be, so its status events follow. A reserved IP that a live server still holds is reported (`held`), never deleted for its expiry.
 
@@ -41,6 +41,7 @@ Everything else of interest is reported, as a finding on the run and a `sweepRep
 | `carrierNone` | a resource of a kind its provider can't label (DigitalOcean's and Linode's reserved IPs) with no live row |
 | `protected`   | a protected row's resource that would otherwise be deleted                                                |
 | `held`        | an expired reserved IP that a live server holds                                                           |
+| `late`        | an image that appeared after its row was given up on for not being found (a slow snapshot)                |
 | `missing`     | a live row whose resource the provider no longer lists                                                    |
 | `refused`     | a delete the provider or the fleet-id check refused, or whose retries ran out                             |
 

@@ -686,7 +686,7 @@ export type SweepFinding = {
 };
 ```
 
-What a sweep run did with one provider resource: `deleted` it, `wouldDelete` it (a dry run), or `reported` it, and why. `reason` starts with a word naming the case: `orphan`, `expired`, `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `missing` or `refused`. `id` is the resource's row, if it has one.
+What a sweep run did with one provider resource: `deleted` it, `wouldDelete` it (a dry run), or `reported` it, and why. `reason` starts with a word naming the case: `orphan`, `expired`, `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `late`, `missing` or `refused`. `id` is the resource's row, if it has one.
 
 **See also:** [The sweep](../the-sweep.md#what-it-only-reports).
 

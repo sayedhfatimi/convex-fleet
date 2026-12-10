@@ -208,7 +208,7 @@ How the sweep behaves. Optional.
 **Fields:**
 
 - `dryRun` (`boolean`), default `false`. Every delete becomes a `wouldDelete` finding and a `sweepReported` event; nothing is deleted.
-- `grace` (`string`), default `"1h"`. Nothing younger is touched or reported by the sweep, and an `unknown` server row is given up on (`failed`) only after it. A duration such as `"30m"` or `"2h"`; [`DEFAULT_SWEEP_GRACE`](types.md#default_sweep_grace).
+- `grace` (`string`), default `"1h"`. Nothing younger is touched or reported by the sweep, and an `unknown` server row is given up on (`failed`) only after it (an image row only after 24 hours, or the grace if longer). A duration such as `"30m"` or `"2h"`; [`DEFAULT_SWEEP_GRACE`](types.md#default_sweep_grace).
 
 **See also:** [The sweep](../the-sweep.md#a-dry-run-first).
 

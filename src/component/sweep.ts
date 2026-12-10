@@ -47,6 +47,7 @@ import {
   undecided,
 } from "./listing.js";
 import {
+  failedByMiss,
   holderOf,
   LIVE,
   missingNow,
@@ -748,6 +749,17 @@ async function decideOne(
       ctx,
       finding,
       `attached: ${expired ? "its row's expiresAt has passed" : "no live row registers it"}, but it is attached to a server; not deleted`,
+    );
+    return;
+  }
+
+  // An image whose row failed only because its token wasn't found in time
+  // (a slow snapshot listed hours later) may be one the app still wants.
+  if (!expired && row !== null && row.kind === "image" && failedByMiss(row)) {
+    await reportIt(
+      ctx,
+      finding,
+      `late: its row ${row._id} failed because the provider didn't list it in time, not because it refused it; not deleted`,
     );
     return;
   }

@@ -45,7 +45,9 @@ import { recheckFirewall, record } from "./materialise.js";
 import {
   becomeAmbiguous,
   DELETE_GUARD_MS,
+  IMAGE_MISS_WINDOW_MS,
   IMAGE_POLL_MS,
+  NOT_FOUND_BY_TOKEN,
   transition,
   UNKNOWN_RECHECK_MS,
 } from "./resources.js";
@@ -381,11 +383,15 @@ export const missed = internalMutation({
     // (and location) that names it, which wait on it: it gets only that
     // window, not the grace. A copy the provider makes later carries this
     // fleet's id and has only a failed row, so the sweep removes it.
+    // An image may be listed only once it completes (a large snapshot,
+    // hours later): it gets `IMAGE_MISS_WINDOW_MS`, at least the grace.
     const now = Date.now();
     const declared = row.kind === "firewall" || row.kind === "sshKey";
     const wait = declared
       ? CONSISTENCY_WINDOW_MS
-      : Math.max(graceMs(config), CONSISTENCY_WINDOW_MS);
+      : row.kind === "image"
+        ? Math.max(graceMs(config), IMAGE_MISS_WINDOW_MS)
+        : Math.max(graceMs(config), CONSISTENCY_WINDOW_MS);
     if (now < row.createdAt + wait) return null;
     if (row.madeAt !== undefined && now < row.madeAt + CONSISTENCY_WINDOW_MS) {
       return null;
@@ -395,9 +401,13 @@ export const missed = internalMutation({
       row,
       {
         status: "failed",
-        failure: declared
-          ? "not found at the provider by its token within a minute of the create"
-          : `not found at the provider by its token within ${config.sweep?.grace ?? DEFAULT_SWEEP_GRACE} of the create`,
+        failure: `${NOT_FOUND_BY_TOKEN} within ${
+          declared
+            ? "a minute"
+            : row.kind === "image"
+              ? `${Math.round(wait / 3_600_000)} h`
+              : (config.sweep?.grace ?? DEFAULT_SWEEP_GRACE)
+        } of the create`,
         nextCheckAt: undefined,
       },
       config,

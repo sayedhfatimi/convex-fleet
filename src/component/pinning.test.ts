@@ -1,10 +1,11 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript } from "../../test/app/script.js";
-import { NOW, setup } from "../../test/harness.js";
+import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
 import { FAKE_CAPABILITIES, type FakeCall } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import type { FleetAdapter } from "../providers/types.js";
+import { ProviderCallError } from "../shared/classify.js";
 import type { FleetOptions } from "../shared/types.js";
 import type { QueryCtx } from "./_generated/server.js";
 import {
@@ -456,4 +457,110 @@ describe("candidateSupports", () => {
     expect(unsupported(bare, { reservedIp: true })).toBe("reservedIps");
     expect(unsupported(bare, {})).toBeNull();
   });
+});
+
+describe("slow snapshots", () => {
+  const DO = {
+    provider: "digitalocean" as const,
+    capabilities: {
+      images: {
+        regional: true,
+        copy: "sameObject" as const,
+        snapshotReboots: false,
+      },
+    },
+  };
+
+  /**
+   * As DigitalOcean: the snapshot action is accepted, the call throws a
+   * transient `snapshot_pending`, and the image is listed only once it
+   * completes (`appear`).
+   */
+  function slowSnapshots(s: Setup) {
+    const images = s.fake.images as NonNullable<FleetAdapter["images"]>;
+    const real = {
+      snapshot: images.snapshot,
+      findByToken: images.findByToken,
+      get: images.get,
+      list: images.list,
+    };
+    const hidden = new Set<string>();
+    images.snapshot = async (ctx, i) => {
+      const image = await real.snapshot(ctx, i);
+      hidden.add(image.providerId);
+      throw new ProviderCallError({
+        status: 0,
+        code: "snapshot_pending",
+        message: "the snapshot was accepted; it is found by token",
+      });
+    };
+    images.findByToken = async (ctx, token, location) => {
+      const found = await real.findByToken(ctx, token, location);
+      return found && hidden.has(found.providerId) ? null : found;
+    };
+    images.get = async (ctx, id, location) =>
+      hidden.has(id) ? null : real.get(ctx, id, location);
+    images.list = async (ctx, f) => {
+      const page = await real.list(ctx, f);
+      return {
+        ...page,
+        items: page.items.filter((i) => !hidden.has(i.providerId)),
+      };
+    };
+    return { appear: () => hidden.clear() };
+  }
+
+  /** The app's cron, every `every`, for `total`. */
+  async function ticks(s: Setup, total: number, every: number) {
+    for (let at = 0; at < total; at += every) {
+      await s.advance(every);
+      await s.t.run((ctx) => s.fleet.tick(ctx));
+      await s.settle();
+    }
+  }
+
+  test("a snapshot listed after 3 h resolves to created and is not swept", async () => {
+    const s = setup(DO);
+    const slow = slowSnapshots(s);
+    const imageId = await snapshotted(s);
+    expect(await s.row(imageId)).toMatchObject({ status: "unknown" });
+    await ticks(s, 3 * HOUR, 10 * MINUTE);
+    expect(await s.row(imageId)).toMatchObject({ status: "unknown" });
+
+    slow.appear();
+    await ticks(s, MINUTE, MINUTE);
+    expect(await s.row(imageId)).toMatchObject({ status: "created" });
+    await s.t.run((ctx) => s.fleet.sweep(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "images.delete")).toEqual([]);
+    expect(s.fake.resources("image")).toHaveLength(1);
+  }, 120_000);
+
+  test("a snapshot never listed fails after the long window; listed later, the sweep keeps it", async () => {
+    const s = setup(DO);
+    const slow = slowSnapshots(s);
+    const imageId = await snapshotted(s);
+    await ticks(s, 23 * HOUR, HOUR);
+    expect(await s.row(imageId)).toMatchObject({ status: "unknown" });
+    await ticks(s, 2 * HOUR, HOUR);
+    const r = await s.row(imageId);
+    expect(r).toMatchObject({ status: "failed" });
+    expect(r?.failure).toMatch(/^not found at the provider by its token/);
+
+    // It completes after all: ours, with only a failed row, but the row
+    // failed by a miss, not a refusal, so the sweep reports it.
+    slow.appear();
+    await s.t.run((ctx) => s.fleet.sweep(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "images.delete")).toEqual([]);
+    expect(s.fake.resources("image")).toHaveLength(1);
+    const findings = await s.rows("sweepFindings");
+    expect(findings).toContainEqual(
+      expect.objectContaining({
+        kind: "image",
+        action: "reported",
+        reason: expect.stringMatching(/^late: /),
+      }),
+    );
+  }, 120_000);
 });
