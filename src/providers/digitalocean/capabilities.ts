@@ -1,10 +1,11 @@
+import { deepFreeze } from "../../shared/freeze.js";
 import type { Capabilities } from "../types.js";
 
 /**
  * What DigitalOcean can do, from the audit (`digitalocean/openapi` main
  * `f2177fe`) and the API reference.
  */
-export const DIGITALOCEAN_CAPABILITIES: Capabilities = {
+export const DIGITALOCEAN_CAPABILITIES: Capabilities = deepFreeze({
   // No reserved-IP field at create: reserved to a region, then assigned
   // with an action, one IP to one droplet.
   reservedIps: { attach: "afterReady", pinsLocation: true },
@@ -45,4 +46,4 @@ export const DIGITALOCEAN_CAPABILITIES: Capabilities = {
   // Capacity and quota errors are undocumented: nothing fails over on them
   // until a matcher is proven live (Task 19).
   failover: { capacity: false, quota: false },
-};
+});

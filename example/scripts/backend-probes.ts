@@ -203,6 +203,9 @@ const planted = await fake<{ orphan: number; foreign: number }>(
   { fleetId },
 );
 const name = `bp-${Date.now().toString(36)}`;
+// The log checks read from here: the whole run, the create phase included.
+await sleep(1100);
+const runStart = Date.now();
 let id = "";
 let providerId = "";
 
@@ -288,7 +291,7 @@ await probe("create", async () => {
 
 await probe("booted", async () => {
   if (providerId === "") throw new Error("no server was created");
-  const boot = (via: "body" | "query") =>
+  const boot = (via: "body" | "bearer" | "query") =>
     fake<{ status: number; token: string }>(
       "POST",
       `/_fake/servers/${providerId}/boot?via=${via}`,
@@ -302,10 +305,6 @@ await probe("booted", async () => {
     inQuery.status === 404 && waiting?.status === "created",
     { status: inQuery.status, row: waiting?.status },
   );
-  // The log checks below start after that deliberate `?t=` request, which
-  // the access log records as it records every URL.
-  await sleep(1100);
-  const since = Date.now();
   const first = await boot("body");
   const row = await until(
     () => server(id),
@@ -325,41 +324,61 @@ await probe("booted", async () => {
     (es) => es.some((e) => e.type === "booted"),
     15,
   );
+  // The spent token again, as `Authorization: Bearer`: the same 404.
+  const bearer = await boot("bearer");
+  secrets.push(bearer.token);
   check(
-    "booted: a replay gets 404, and onEvent stored booted",
+    "booted: a replay gets 404, in the body or as a Bearer header, and onEvent stored booted",
     replay.status === 404 &&
+      bearer.status === 404 &&
       events.some((e) => e.type === "booted" && e.id === id),
-    { replay: replay.status, events: events.map((e) => e.type) },
+    {
+      replay: replay.status,
+      bearer: bearer.status,
+      events: events.map((e) => e.type),
+    },
   );
   // Neither the backend's function log stream nor its own (access) log may
-  // hold the token: it never travels in a URL.
+  // hold the token, over the whole run (the create, which rendered the
+  // boot script, included): it never travels in a URL. Only the deliberate
+  // `?t=` request above may name it, as an access log records every URL.
+  const tokens = [...new Set([inQuery.token, first.token, bearer.token])];
+  const deliberate = (line: string) => line.includes("?t=");
+  const holding = (lines: string[]) =>
+    lines.filter((l) => !deliberate(l) && tokens.some((t) => l.includes(t)))
+      .length;
   const streamed = await until(
-    () => functionLogs(since),
+    () => functionLogs(runStart),
     (t) => t.includes('"identifier":"POST /fleet/booted"'),
     15,
   );
+  const streamedLines = streamed.split(/\n|(?<=\}),(?=\{)/);
   check(
-    "booted: the function log stream names the route, never the boot token",
+    "booted: the function log stream since the run began names the route, never the boot token",
     streamed.includes('"identifier":"POST /fleet/booted"') &&
-      !streamed.includes(first.token),
-    { bytes: streamed.length },
+      streamed.includes("createServer") &&
+      holding(streamedLines) === 0,
+    {
+      bytes: streamed.length,
+      coversTheCreate: streamed.includes("createServer"),
+      holdingTheToken: holding(streamedLines),
+    },
   );
   const logs = spawnSync(
     "docker",
-    ["logs", "--since", new Date(since).toISOString(), container],
+    ["logs", "--since", new Date(runStart).toISOString(), container],
     { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 },
   );
-  const log = `${logs.stdout ?? ""}${logs.stderr ?? ""}`;
-  const routeLines = log
-    .split("\n")
-    .filter((l) => l.includes("/fleet/booted")).length;
+  const log = `${logs.stdout ?? ""}${logs.stderr ?? ""}`.split("\n");
+  const routeLines = log.filter((l) => l.includes("/fleet/booted")).length;
   check(
-    "booted: the backend container's log never holds the boot token",
-    logs.status === 0 && routeLines > 0 && !log.includes(first.token),
+    "booted: the backend container's log since the run began never holds the boot token",
+    logs.status === 0 && routeLines > 0 && holding(log) === 0,
     logs.status === 0
       ? {
           bootedRouteLines: routeLines,
-          holdingTheToken: log.includes(first.token),
+          deliberateQueryLines: log.filter(deliberate).length,
+          holdingTheToken: holding(log),
         }
       : `docker logs ${container} failed`,
   );

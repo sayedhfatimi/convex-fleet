@@ -27,6 +27,28 @@ describe("built-in adapters", () => {
   });
 });
 
+describe("capability constants", () => {
+  /** Every object reachable from `o`, `o` included. */
+  const objectsIn = (o: unknown): object[] =>
+    typeof o === "object" && o !== null
+      ? [o, ...Object.values(o).flatMap(objectsIn)]
+      : [];
+
+  test("the table and every constant in it are frozen all the way down", () => {
+    const all = objectsIn(CAPABILITIES);
+    expect(all.length).toBeGreaterThan(30);
+    expect(all.filter((o) => !Object.isFrozen(o))).toEqual([]);
+  });
+
+  test("a consumer can't change a guard decision by writing to one", () => {
+    const caps = CAPABILITIES.hetzner;
+    expect(() => {
+      (caps.carriers as { server: string }).server = "none";
+    }).toThrow(TypeError);
+    expect(caps.carriers.server).toBe("labels");
+  });
+});
+
 describe("registry", () => {
   test("the capabilities table holds each built-in adapter's own constant", () => {
     for (const [provider, caps] of Object.entries(CAPABILITIES)) {

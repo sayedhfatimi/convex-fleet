@@ -84,7 +84,8 @@ export default defineSchema({
     bootParams: v.optional(vBootParams),
     /**
      * The booted signal: the booted token's SHA-256 (unset once used or
-     * missed, so the URL is single-use), the deadline (from `created`), when
+     * missed, so the token is single-use; the URL carries no token), the
+     * deadline (from `created`), when
      * the server called, and when its deadline passed without a call
      * (`bootMissed` was raised, once).
      */
@@ -150,7 +151,6 @@ export default defineSchema({
     .index("by_kind_created", ["kind", "createdAt"])
     .index("by_region", ["kind", "region", "status"])
     .index("by_group", ["kind", "group", "account", "location"])
-    .index("by_expires", ["expiresAt"])
     .index("by_boot_token", ["boot.tokenHash"])
     .index("by_attempt_of", ["attemptOf"])
     // The servers holding a reserved IP.

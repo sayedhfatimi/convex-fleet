@@ -1,3 +1,4 @@
+import { deepFreeze } from "../../shared/freeze.js";
 import type { Capabilities } from "../../shared/types.js";
 
 /**
@@ -18,7 +19,7 @@ import type { Capabilities } from "../../shared/types.js";
  *   key's name, the end of a firewall group's and a snapshot's description;
  * - capacity and quota are undocumented, so failover stays off (Task 19).
  */
-export const VULTR_CAPABILITIES: Capabilities = {
+export const VULTR_CAPABILITIES: Capabilities = deepFreeze({
   reservedIps: { attach: "afterReady", pinsLocation: true },
   scope: { firewall: "account", sshKey: "account" },
   // Group rules carry no outbound side (`firewalls.outbound` throws).
@@ -38,4 +39,4 @@ export const VULTR_CAPABILITIES: Capabilities = {
     image: "description",
   },
   failover: { capacity: false, quota: false },
-};
+});

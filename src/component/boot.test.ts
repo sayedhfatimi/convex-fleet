@@ -296,6 +296,35 @@ describe("boot", () => {
     expect((await post(t, token, "bearer")).status).toBe(404);
   });
 
+  test("another Authorization scheme (a proxy's Basic auth) falls back to the body", async () => {
+    const { t, created, row, settle } = setup();
+    const id = await created();
+    const token = tokenOf();
+    const withAuth = (authorization: string, body: string) =>
+      t.fetch(BOOTED_PATH, {
+        method: "POST",
+        headers: { authorization, "content-type": "application/json" },
+        body,
+      });
+    // A Bearer header decides, even beside a good body: a malformed or
+    // wrong one is refused.
+    for (const bearer of ["Bearer", `Bearer ${randomToken()}`]) {
+      expect((await withAuth(bearer, JSON.stringify({ token }))).status).toBe(
+        404,
+      );
+    }
+    // Another scheme with no token in the body: refused.
+    expect((await withAuth("Basic dXNlcjpwYXNz", "")).status).toBe(404);
+    const first = await withAuth(
+      "Basic dXNlcjpwYXNz",
+      JSON.stringify({ token }),
+    );
+    expect(first.status).toBe(204);
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "booted" });
+    expect(eventsOf("booted")).toEqual([{ type: "booted", id }]);
+  });
+
   test("expired token is rejected", async () => {
     const { t, created, row, until, fleet, settle, inComponent } = setup({
       options: { bootDeadline: "2m" },
@@ -492,7 +521,7 @@ describe("boot", () => {
     expect(eventsOf("booted")).toEqual([]);
   });
 
-  test("bootedUrl reaches the bootScript handle and is never stored", async () => {
+  test("the booted URL and token reach the bootScript handle, and no token or script is stored", async () => {
     const { t, created, row, rows, scheduled, until, settle } = setup();
     const id = await created({ bootParams: { role: "web" } });
     const other = await created({ name: "web-2" });

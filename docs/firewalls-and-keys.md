@@ -1,6 +1,6 @@
 # Firewalls and SSH keys
 
-This page covers firewalls and SSH key sets: declared once by name, made in each provider account (or location) the first time a server there names them, kept to their declared rules, and never deleted by the component.
+This page covers firewalls and SSH key sets: declared once by name, made in each provider account (or location) the first time a server there names them, kept to their declared rules, and never deleted while a row registers them.
 
 ## Declaring them
 
@@ -27,7 +27,11 @@ A firewall is a name and its rules; a key set is a name and its public keys:
 ```
 
 - A rule ([`FirewallRule`](reference/types.md#firewallrule)) is a protocol (`tcp`, `udp` or `icmp`), the ports (`"22"`, or a range such as `"8000-8100"`; absent, every port) and its sources as CIDRs.
-- `outbound` rules are optional; on an outbound rule, the CIDRs are the destinations. A firewall that declares none leaves outbound traffic open on every provider. Vultr's firewall groups take no outbound rules, so a firewall that declares them can't be made on Vultr (`CAPABILITY "firewalls.outbound"`), and a region's Vultr candidates are skipped for a create that names it.
+- `outbound` is optional, and means the same on every provider; on an outbound rule, the CIDRs are the destinations.
+  - Omitted: the provider's default, all outbound traffic allowed.
+  - `outbound: []`: all outbound traffic denied. Linode drops all outbound, AWS revokes the security group's default allow-all egress, and DigitalOcean gets a firewall with no outbound rules. Hetzner allows all outbound when a firewall has no outbound rules, so it can't express this: it is refused with `CAPABILITY "firewalls.outbound"` before any request.
+  - A list of rules: outbound traffic to those destinations only.
+  - Vultr's firewall groups take no outbound side at all, so a firewall that declares `outbound` (rules or `[]`) can't be made on Vultr (`CAPABILITY "firewalls.outbound"`), and a region's Vultr candidates are skipped for a create that names it. A region's Hetzner candidates aren't skipped for `[]`: the create there fails with that `CAPABILITY`, so don't put Hetzner in a region whose creates name such a firewall.
 - Names must be unique among firewalls, and among key sets; the constructor refuses a duplicate.
 
 ## Made where they are needed
@@ -61,9 +65,9 @@ Change a firewall's rules in the declarations and deploy: the next [`tick`](refe
 
 While two deployed versions of the app with different rules for one firewall both run (a rollout), each one's calls queue an update back to its own rules, so the rules flap until the old version stops calling. Finish a rollout before you judge a firewall's rules.
 
-## Never deleted by the component
+## Never deleted while a row registers them
 
-The component never deletes a firewall or key it made, even when its declaration is removed or a key leaves its set: a server elsewhere may still use it. Delete such a row yourself with [`delete`](reference/resources.md#delete), which deletes the provider object once it shows this deployment's fleet id. A firewall still attached to a server the fleet doesn't own is refused by Hetzner (`resource_in_use`): the delete is retried, then raises `deleteStuck`; detach the firewall from that server, or delete the server, and it lands.
+The component never deletes a firewall or key that a live row registers, even when its declaration is removed or a key leaves its set: a server elsewhere may still use it. The one exception is the [sweep](the-sweep.md): an object carrying this deployment's fleet id whose row `failed` or was `deleted` (say, a create whose reply was lost and that appeared after its row was given up on) is an orphan, and the sweep removes it once it is past the grace. Delete such a row yourself with [`delete`](reference/resources.md#delete), which deletes the provider object once it shows this deployment's fleet id. A firewall still attached to a server the fleet doesn't own is refused by Hetzner (`resource_in_use`): the delete is retried, then raises `deleteStuck`; detach the firewall from that server, or delete the server, and it lands.
 
 A `created` firewall or key row whose provider object was deleted outside the fleet is still reused, and the next server create that names it fails at the provider. Delete the row, and the next create makes a new object.
 

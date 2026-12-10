@@ -51,7 +51,7 @@ What each row means:
 
 - `reservedIps.attach`: when a reserved IP is bound: in the create (`atCreate`), or once the server is ready (`afterReady`). `pinsLocation`: an IP pins a create to its location.
 - `scope.firewall`, `scope.sshKey`: whether declared firewalls and keys are made once per account, or once per location (AWS: security groups and key pairs belong to a region).
-- `firewalls.attach`: named in the create (`atCreate`), or applied to servers by a tag the firewall selects (`selectorTag`). `firewalls.outbound`: the provider takes outbound rules.
+- `firewalls.attach`: named in the create (`atCreate`), or applied to servers by a tag the firewall selects (`selectorTag`). `firewalls.outbound`: the provider takes outbound rules. `outbound` omitted allows all outbound everywhere; `outbound: []` denies all, and is `CAPABILITY "firewalls.outbound"` on Hetzner (no outbound rules means allow all there) and on Vultr ([Firewalls and keys](../firewalls-and-keys.md#declaring-them)).
 - `sshKeys`: keys are provider objects (`object`), or go as text in the create (`inline`, no object and no row).
 - `images.regional`: an image lives in one location, so it pins a create's location. `images.copy`: a copy is a new image (`newObject`) or adds a location to the same image (`sameObject`). `images.snapshotReboots`: taking one reboots the server unless asked not to.
 - `power`: power on, off and reboot. `stock`: the catalog has a stock signal. `quotas`: the catalog has account limits. `prices`: every type priced (`complete`), or possibly not (`bestEffort`).
@@ -61,8 +61,8 @@ What each row means:
 
 ## Notes by provider
 
-- **Hetzner:** names and key fingerprints are unique per project, so use one project per fleet, or a distinct key per fleet. A firewall still applied to a server the fleet doesn't own can't be deleted (`resource_in_use`). User data runs only for servers from system images. Stock is "only an indicator", and there is no limits API.
+- **Hetzner:** names and key fingerprints are unique per project, so use one project per fleet, or a distinct key per fleet. A firewall still applied to a server the fleet doesn't own can't be deleted (`resource_in_use`). User data runs only for servers from system images. A firewall can't deny all outbound traffic (`outbound: []` is `CAPABILITY`). Stock is "only an indicator", and there is no limits API.
 - **AWS:** firewalls and keys are made per region, and an instance takes one key pair. Images are regional and copied as new images. Prices come from the Price List API, best effort, and there is no stock signal. Declare the account's `catalog.types`, or name it in a region, or its catalog lists no types.
-- **Vultr:** a server takes one firewall group, and groups take no outbound rules. Reserved IPs attach once the instance is active. Don't turn on Vultr's API IP allowlist ([Security](../security.md#provider-ip-allowlists)). Capacity and quota refusals don't fail over until the live test records them.
+- **Vultr:** a server takes one firewall group, and groups take no outbound rules (a declared `outbound`, even `[]`, is `CAPABILITY`). Reserved IPs attach once the instance is active. Don't turn on Vultr's API IP allowlist ([Security](../security.md#provider-ip-allowlists)). Capacity and quota refusals don't fail over until the live test records them.
 - **Linode:** a server takes one firewall, keys go inline, and boot scripts work only in regions with the `Metadata` capability. Reserved IPs carry no fleet id until their tags are proven live. Capacity and quota refusals don't fail over until the live test records them.
 - **DigitalOcean:** firewalls apply by tag; images are regional and a copy is a transfer that keeps the image's id. Reserved IPs have nowhere to carry the fleet id, so the sweep only reports them. Boot scripts work only in regions with the `metadata` feature. Capacity and quota refusals don't fail over until the live test records them.

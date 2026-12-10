@@ -1,10 +1,11 @@
+import { deepFreeze } from "../../shared/freeze.js";
 import type { Capabilities } from "../types.js";
 
 /**
  * What the Hetzner Cloud API can do, as the audit's Providers section and
  * the API reference (https://docs.hetzner.cloud/) establish it.
  */
-export const HETZNER_CAPABILITIES: Capabilities = {
+export const HETZNER_CAPABILITIES: Capabilities = deepFreeze({
   // Primary IPs, bound at create through `public_net.ipv4` (assigning
   // later needs the server off); same location only.
   reservedIps: { attach: "atCreate", pinsLocation: true },
@@ -36,4 +37,4 @@ export const HETZNER_CAPABILITIES: Capabilities = {
   },
   // 412 resource_unavailable and 403 resource_limit_exceeded are documented.
   failover: { capacity: true, quota: true },
-};
+});

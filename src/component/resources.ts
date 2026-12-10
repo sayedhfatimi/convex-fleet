@@ -1722,7 +1722,6 @@ export const power = mutation({
   },
 });
 
-/** What the provider reported of a row's resource, now. */
 /**
  * A job that queued itself again (its account's slots all held, or the
  * provider asked it to wait) moves the row's `nextCheckAt` past when it
@@ -1764,6 +1763,10 @@ export const powerDone = internalMutation({
   },
 });
 
+/**
+ * What the provider reported of a row's resource, now (a power call's
+ * result): its observed state, and any earlier failure cleared.
+ */
 export const setObserved = internalMutation({
   args: { ...vJob, state: v.string() },
   returns: v.null(),

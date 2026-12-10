@@ -1,3 +1,4 @@
+import { deepFreeze } from "../../shared/freeze.js";
 import type { Capabilities } from "../types.js";
 
 /**
@@ -17,7 +18,7 @@ import type { Capabilities } from "../types.js";
  * - carriers: the two carrier tags on every kind, set at create.
  * - failover: the capacity and quota codes are documented.
  */
-export const AWS_CAPABILITIES: Capabilities = {
+export const AWS_CAPABILITIES: Capabilities = deepFreeze({
   reservedIps: { attach: "afterReady", pinsLocation: true },
   // Security groups and key pairs belong to a region.
   scope: { firewall: "location", sshKey: "location" },
@@ -37,4 +38,4 @@ export const AWS_CAPABILITIES: Capabilities = {
     image: "tags",
   },
   failover: { capacity: true, quota: true },
-};
+});

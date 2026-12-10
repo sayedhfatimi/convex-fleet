@@ -86,12 +86,14 @@ export async function lookUpBooted(
 }
 
 /**
- * A server called its booted URL. The client's `bootedHandler` passes only
- * the token's hash, and the deployment's current config, whose `onEvent`
- * gets the events (recorded on accept, as every client call's config is). Accepted, once, when the row it names is a server that
- * is `creating`, `unknown` or `created` and its deadline (if it has one yet)
- * hasn't passed: the row becomes `booted`, with `bootedAt`; the hash is
- * dropped, so the URL is spent; `booted` is raised. A server can call
+ * A server called its booted URL with its token. The client's
+ * `bootedHandler` passes only the token's hash, and the deployment's
+ * current config, whose `onEvent` gets the events (recorded on accept, as
+ * every client call's config is). Accepted, once, when the row it names is
+ * a server that is `creating`, `unknown` or `created` and its deadline (if
+ * it has one yet) hasn't passed: the row becomes `booted`, with
+ * `bootedAt`; the hash is dropped, so the token is spent; `booted` is
+ * raised. A server can call
  * before its create's reply is recorded, or after the reply was lost, so a
  * row still without a provider id is then looked up by its token. Anything
  * else (a spent, wrong or expired token, a failed attempt's, a deleted row)

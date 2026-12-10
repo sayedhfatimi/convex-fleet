@@ -1,10 +1,11 @@
+import { deepFreeze } from "../../shared/freeze.js";
 import type { Capabilities } from "../types.js";
 
 /**
  * Linode (Akamai), API v4 over `fetch`. Facts from `linode-api-openapi`
  * 4.229.1 and the audit's provider section.
  */
-export const LINODE_CAPABILITIES: Capabilities = {
+export const LINODE_CAPABILITIES: Capabilities = deepFreeze({
   // `ipv4: [address]` on the instance create; one unassigned reserved IP,
   // same region.
   reservedIps: { attach: "atCreate", pinsLocation: true },
@@ -44,4 +45,4 @@ export const LINODE_CAPABILITIES: Capabilities = {
   },
   // No documented capacity or quota error: no matcher until Task 19.
   failover: { capacity: false, quota: false },
-};
+});

@@ -90,7 +90,7 @@ http.route({
 export default http;
 ```
 
-- The server calls it once its boot script has done its work, for example as the script's last step, with the token in a JSON body: `curl -fsS -X POST --retry 10 -H 'content-type: application/json' -d '{"token":"…"}' "$URL"`. `Authorization: Bearer <token>` works too.
+- The server calls it once its boot script has done its work, for example as the script's last step, with the token in a JSON body: `curl -fsS -X POST --retry 10 -H 'content-type: application/json' -d '{"token":"…"}' "$URL"`. `Authorization: Bearer <token>` works too; an `Authorization` header of another scheme (a proxy that adds Basic auth) leaves the body to carry the token.
 - The token never goes in the URL: access logs record URLs, the query string included (a self-hosted backend's does). The handler refuses any request with a query string, so a token in a logged URL can't be replayed.
 - The handler keeps only the token's SHA-256. A `POST` with a live token answers `204` once, moves the row to `booted`, sets `bootedAt` and raises `booted` (and a `status` event). Anything else, a spent, wrong or expired token, a token in the query string, another method, gets the same bodiless `404`.
 - The token is single use: once it has been sent, or once the deadline has passed, it is dead.

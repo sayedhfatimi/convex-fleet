@@ -294,18 +294,20 @@ const notFound = () => new Response(null, { status: 404 });
 const MAX_BOOTED_BODY = 1024;
 
 /**
- * A booted request's token, unchecked: from `Authorization: Bearer <token>`,
- * or else a JSON body `{ "token": … }` (whatever its content type: `curl
- * -d` sends a form type). `null` for anything else: not a `POST`, any query
- * string (so a token in a logged URL never counts), a body past
- * `MAX_BOOTED_BODY`, or one without a string `token`.
+ * A booted request's token, unchecked: from `Authorization: Bearer <token>`
+ * (which decides when present, even if malformed), or else a JSON body
+ * `{ "token": … }` (whatever its content type: `curl -d` sends a form
+ * type). An `Authorization` header of another scheme (a proxy's Basic
+ * auth, say) is not the server's, so the body is read. `null` for anything
+ * else: not a `POST`, any query string (so a token in a logged URL never
+ * counts), a body past `MAX_BOOTED_BODY`, or one without a string `token`.
  */
 async function bootTokenOf(request: Request): Promise<string | null> {
   if (request.method !== "POST") return null;
   if (new URL(request.url).search !== "") return null;
-  const authorization = request.headers.get("authorization");
-  if (authorization !== null) {
-    return /^Bearer\s+(\S+)$/i.exec(authorization.trim())?.[1] ?? null;
+  const authorization = request.headers.get("authorization")?.trim();
+  if (authorization !== undefined && /^Bearer(\s|$)/i.test(authorization)) {
+    return /^Bearer\s+(\S+)$/i.exec(authorization)?.[1] ?? null;
   }
   const text = await cappedText(request, MAX_BOOTED_BODY);
   if (text === null || text === "") return null;
@@ -698,7 +700,8 @@ export class Fleet {
    * The HTTP action a server calls once it has booted: a `POST` to
    * `bootUrlBase` (its boot script's `bootedUrl`) carrying the `bootToken`
    * its boot script was given, as a JSON body `{"token": "…"}` or as
-   * `Authorization: Bearer <token>`. Mount it at `bootUrlBase`'s path, for
+   * `Authorization: Bearer <token>` (an `Authorization` header of another
+   * scheme, a proxy's say, leaves the body to carry it). Mount it at `bootUrlBase`'s path, for
    * `POST`:
    *
    * ```ts

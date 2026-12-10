@@ -14,7 +14,7 @@ The HTTP action a server calls once it has booted: a `POST` to the booted URL it
 
 **Behaviour:**
 
-- The token is read from a JSON body `{"token": "…"}` (any content type) or from `Authorization: Bearer <token>`, and only on `POST`. Only its SHA-256 leaves the handler.
+- The token is read from a JSON body `{"token": "…"}` (any content type) or from `Authorization: Bearer <token>`, and only on `POST`. A Bearer header decides when present; an `Authorization` header of another scheme (a proxy's Basic auth, say) is ignored and the body is read. Only its SHA-256 leaves the handler.
 - It is never read from the URL: a request with any query string, `?t=` included, is refused, because access logs record URLs.
 - A live token answers `204` once: the server's row moves to `booted`, `bootedAt` is set, and `status` and `booted` events are raised. A boot that arrives while the row is still `creating` or `unknown` is accepted.
 - Anything else, a spent, wrong or expired token, a token in the query string, or another method, gets the same `404` with no body.

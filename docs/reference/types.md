@@ -159,8 +159,9 @@ export type Capabilities = {
   scope: { firewall: "account" | "location"; sshKey: "account" | "location" };
   /**
    * `selectorTag`: the firewall applies to servers carrying a tag.
-   * `outbound`: the provider takes outbound rules (a declared `outbound`
-   * on a provider without it throws `CAPABILITY "firewalls.outbound"`).
+   * `outbound`: the provider takes outbound rules (a declared `outbound`,
+   * rules or `[]`, on a provider without it throws
+   * `CAPABILITY "firewalls.outbound"`).
    */
   firewalls:
     | false
@@ -329,7 +330,11 @@ export type FirewallDecl = {
 };
 ```
 
-A declared firewall: its name, inbound rules and optional outbound rules. Without `outbound`, outbound traffic is left open.
+A declared firewall: its name, inbound rules and optional outbound rules. The same rule holds on every provider:
+
+- `outbound` omitted: the provider's default, all outbound traffic allowed.
+- `outbound: []`: all outbound traffic denied. A provider that can't express that refuses it with `CAPABILITY "firewalls.outbound"` before any request (Hetzner and Vultr).
+- A list of rules: outbound traffic to those destinations only, on a provider that takes outbound rules.
 
 ### `FirewallRule`
 
