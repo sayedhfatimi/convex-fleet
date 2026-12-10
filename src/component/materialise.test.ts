@@ -148,6 +148,36 @@ describe("reserved IPs", () => {
     expect(script.events.filter((e) => e.type === "attachFailed")).toEqual([]);
   });
 
+  test("an IP the provider shows on another server is still sent to attach, so its refusal surfaces", async () => {
+    const s = setup();
+    const ipId = await reservedIp(s);
+    // The IP is held elsewhere at the provider: only `serverId` equal to
+    // this server's id is "attached already"; any other holder is not.
+    const other = s.fake.seed("server", { location: "loc-a" });
+    const ipPid = (await s.row(ipId))?.providerId as string;
+    await s.fake.reservedIps?.attach?.(
+      {} as never,
+      ipPid,
+      other.providerId,
+      "loc-a",
+    );
+    s.fake.calls.length = 0;
+    // The provider refuses moving an IP another server holds.
+    s.fake.fail("reservedIps.attach", 1, FAKE_ERRORS.invalid);
+    const id = await s.created({ reservedIp: ipId });
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    const r = await s.row(id);
+    expect(r).toMatchObject({ status: "created" });
+    expect(r?.failure).toMatch(/^attach: validation: /);
+    expect(script.events).toContainEqual(
+      expect.objectContaining({ type: "attachFailed", id, reservedIp: ipId }),
+    );
+    expect(s.fake.resources("reservedIp")[0]?.serverId).toBe(other.providerId);
+    expect((await s.row(ipId))?.observed).not.toMatchObject({
+      state: "attached",
+    });
+  });
+
   test("atCreate IP goes in the create call", async () => {
     const s = setup({
       capabilities: {

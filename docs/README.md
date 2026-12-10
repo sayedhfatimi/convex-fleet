@@ -26,7 +26,7 @@ These are the pages of the convex-fleet documentation, in reading order. They ar
 ## Trust
 
 - [Security](security.md): credentials, boot scripts, the boot token, fleet ids, data imports and provider allowlists.
-- [Verified live, and what is not yet](verified-live.md): what has been checked against real providers (nothing yet), and what each adapter's live test will prove.
+- [Verified live, and what is not yet](verified-live.md): what has been checked against real providers on 2026-12-10, the evidence, and the gaps still to prove.
 
 ## Providers
 

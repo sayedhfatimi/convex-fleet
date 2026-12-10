@@ -427,11 +427,28 @@ describe("the per-provider capability tables", () => {
   });
 });
 
+/** A mention of an adapter: a provider's name, "adapter(s)" or "all five". */
+const ADAPTER =
+  /\b(hetzner|aws|vultr|linode|digitalocean|adapters?|all five)\b/i;
+
 /**
- * The lines of a page that state an adapter's status: every line of a
- * `## Status` section (the status table and what follows it), a line
- * starting `Status:`, and any line saying "supported". The word
- * "experimental" may appear anywhere else in its ordinary sense.
+ * A sentence stating an adapter's status in plain prose: it names an
+ * adapter, then a verb, then the status word ("AWS stays experimental.").
+ * "Vultr's experimental IPv6 plans are not used." is no status claim.
+ */
+const PROSE_STATUS = new RegExp(
+  `${ADAPTER.source}[^.]*?\\b(is|are|stays?|remains?|was|were|becomes?|marked|now)\\b[^.]*?\\b(experimental|supported)\\b`,
+  "i",
+);
+
+/**
+ * What a page says about an adapter's status:
+ * - every line of a `## Status` section (the status table and what
+ *   follows it), a line starting `Status:`, and a line saying "supported";
+ * - a heading naming an adapter;
+ * - each sentence elsewhere that states an adapter's status in prose.
+ * The word "experimental" may appear anywhere else in its ordinary sense,
+ * a heading about something else included.
  */
 function statusLines(markdown: string): string[] {
   const found: string[] = [];
@@ -439,11 +456,16 @@ function statusLines(markdown: string): string[] {
   for (const line of prose(markdown).split("\n")) {
     if (/^#{1,6} /.test(line)) {
       inStatus = /^## +Status *$/.test(line);
+      if (ADAPTER.test(line)) found.push(line);
       continue;
     }
     if (line.trim() === "") continue;
     if (inStatus || /^Status:/.test(line) || /\bsupported\b/i.test(line)) {
       found.push(line);
+      continue;
+    }
+    for (const sentence of line.split(/(?<=\.)\s+/)) {
+      if (PROSE_STATUS.test(sentence)) found.push(sentence);
     }
   }
   return found;
@@ -497,12 +519,22 @@ describe("adapter status", () => {
       "",
       "An experimental flag, in passing.",
       "All five are supported, but one is experimental.",
+      "",
+      "#### Vultr results (experimental)",
+      "",
+      "## Experimental flags",
+      "",
+      "Vultr's experimental IPv6 plans are not used. AWS stays experimental.",
+      "The DigitalOcean adapter is now **experimental** in this release.",
     ].join("\n");
     expect(statusLines(page).filter((l) => /experimental/i.test(l))).toEqual([
       "Status: experimental.",
       "| `vultr` | Vultr | experimental | a personal API key |",
       "- **Vultr: experimental.** Unproven.",
       "All five are supported, but one is experimental.",
+      "#### Vultr results (experimental)",
+      "AWS stays experimental.",
+      "The DigitalOcean adapter is now **experimental** in this release.",
     ]);
   });
 

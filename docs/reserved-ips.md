@@ -84,7 +84,7 @@ Deleting an IP that a live server still holds is refused with `VALIDATION` (`del
 
 ## Where an IP can't carry the fleet id
 
-DigitalOcean's reserved IPs have no labels, tags, name or description, and Linode's are declared the same way until its live test proves their tags ([Verified live](verified-live.md)). On those two (`carriers.reservedIp: "none"`):
+DigitalOcean's reserved IPs have no labels, tags, name or description, and Linode's are declared the same way: their tags were kept and found live, but the adapter doesn't read them yet (`carriers.reservedIp` is not enabled; [Verified live](verified-live.md#linode-results-gb-lon-g6-nanode-1)). On those two (`carriers.reservedIp: "none"`):
 
 - the sweep only reports an unattached IP with no row (`carrierNone`), and never deletes one, even an expired or failed row's;
 - a direct delete is allowed only when the row's stored fleet id equals the deployment's, so an imported row can't delete another deployment's address;
