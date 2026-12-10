@@ -666,6 +666,100 @@ describe("signing", () => {
     expect(await fleetCode(ips.get(s.ctx(), "eipalloc-1"))).toBe("VALIDATION");
     expect(s.left()).toBe(0);
   });
+
+  /** A fetch that records every URL, on the real hosts (no endpoint override). */
+  function realHosts() {
+    const urls: string[] = [];
+    const ctx: AdapterContext = {
+      credentials: { ...KEYS, sessionToken: "SESSIONTOKENVALUE" },
+      fetch: (async (input: RequestInfo | URL) => {
+        urls.push((input as Request).url);
+        return new Response(describeInstancesEmpty);
+      }) as typeof fetch,
+      now: NOW,
+      warn: () => {},
+    };
+    return { urls, ctx };
+  }
+
+  const NOT_REGIONS = [
+    "evil.example/x?",
+    "evil.example",
+    "eu-west-1.evil.example",
+    "eu-west-1/",
+    "eu-west-1#",
+    "EU-WEST-1",
+    "eu-west",
+    "eu-west-1 ",
+    "eu-west-1@x",
+    "eu-west-1%2F",
+  ];
+
+  test.each(NOT_REGIONS)(
+    "aws refuses a location that isn't a region before any request (%s)",
+    async (bad) => {
+      const { urls, ctx } = realHosts();
+      const calls: (() => Promise<unknown>)[] = [
+        () => servers.create(ctx, serverInput({ location: bad })),
+        () => servers.list(ctx, { location: bad }),
+        () => servers.get(ctx, "i-1", bad),
+        () => servers.delete(ctx, "i-1", bad),
+        () => ips.create(ctx, { location: bad, name: "ip", ...OURS }),
+        () => firewalls.get(ctx, "sg-1", bad),
+        () => keys.get(ctx, "k", bad),
+        () => images.get(ctx, "ami-1", bad),
+        () =>
+          images.copy?.(ctx, {
+            imageId: "ami-1",
+            from: bad,
+            to: "eu-west-1",
+            name: "copy",
+            ...OURS,
+          }) as Promise<unknown>,
+        () =>
+          images.copy?.(ctx, {
+            imageId: "ami-1",
+            from: "eu-west-1",
+            to: bad,
+            name: "copy",
+            ...OURS,
+          }) as Promise<unknown>,
+        // The catalog's location filter is never run through the adapter's
+        // location check; it is refused before the home-region spec call.
+        () =>
+          awsAdapter.catalog.types(ctx, {
+            types: ["t3.small"],
+            locations: [bad],
+          }),
+      ];
+      for (const call of calls) {
+        expect(await fleetCode(call())).toBe("VALIDATION");
+      }
+      expect(urls).toEqual([]);
+    },
+  );
+
+  test.each(NOT_REGIONS)(
+    "aws quotas refuse a location that isn't a region before any request (%s)",
+    async (bad) => {
+      const { urls, ctx } = realHosts();
+      expect(
+        await fleetCode(
+          awsAdapter.catalog.quotas?.(ctx, bad) as Promise<unknown>,
+        ),
+      ).toBe("VALIDATION");
+      expect(urls).toEqual([]);
+    },
+  );
+
+  test.each(["eu-west-1", "us-gov-west-1", "ap-southeast-5", "il-central-1"])(
+    "a real region (%s) still reaches its own host",
+    async (region) => {
+      const { urls, ctx } = realHosts();
+      await servers.list(ctx, { location: region });
+      expect(urls).toEqual([`https://ec2.${region}.amazonaws.com/`]);
+    },
+  );
 });
 
 // ---------------------------------------------------------------------------

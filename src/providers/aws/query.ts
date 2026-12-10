@@ -40,7 +40,26 @@ export function awsKeys(ctx: AdapterContext): AwsKeys {
   return c;
 }
 
-/** The region a region-scoped call names; absent is `VALIDATION`. */
+/**
+ * An AWS region code (`eu-west-1`, `us-gov-west-1`, `ap-southeast-5`). The
+ * region becomes part of a host name a signed request goes to, so anything
+ * else (a dot, a slash, a `?`) is refused: `evil.example/x?` would send the
+ * signature and the session token to `ec2.evil.example`.
+ */
+const REGION = /^[a-z]{2}(-[a-z0-9]+)+-\d+$/;
+
+/** `region`, checked as an AWS region code; anything else is `VALIDATION`. */
+export function checkedRegion(region: string, what: string): string {
+  if (!REGION.test(region)) {
+    throw new FleetError(
+      "VALIDATION",
+      `AWS ${what}: ${JSON.stringify(region.slice(0, 64))} is not a region code`,
+    );
+  }
+  return region;
+}
+
+/** The region a region-scoped call names; absent or not a region code is `VALIDATION`. */
 export function regionOf(location: string | undefined, what: string): string {
   if (location === undefined || location === "") {
     throw new FleetError(
@@ -48,7 +67,7 @@ export function regionOf(location: string | undefined, what: string): string {
       `AWS ${what}: a location (the region) is required`,
     );
   }
-  return location;
+  return checkedRegion(location, what);
 }
 
 /** SigV4's `YYYYMMDDTHHMMSSZ` for a time in ms (the caller's clock, never read here). */
@@ -145,6 +164,9 @@ export async function ec2(
   params: Params,
   secrets?: string[],
 ): Promise<string> {
+  // Every EC2 host is built here: the region is checked whatever path it
+  // came by (a catalog filter, a copy's source), before any signing.
+  checkedRegion(region, `EC2 ${action}`);
   const body = new URLSearchParams([
     ["Action", action],
     ["Version", EC2_VERSION],

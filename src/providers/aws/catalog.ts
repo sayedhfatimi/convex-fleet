@@ -8,6 +8,7 @@ import type {
 } from "../types.js";
 import { hourlyPrices } from "./pricing.js";
 import {
+  checkedRegion,
   ec2,
   ec2Page,
   filterParams,
@@ -158,7 +159,10 @@ export const catalog: FleetAdapter["catalog"] = {
    * regions is left out.
    */
   async types(ctx, filter) {
-    const codes = filter.locations ?? (await regions(ctx)).map((l) => l.code);
+    // A filter's codes become host names: checked before the first request.
+    const codes =
+      filter.locations?.map((l) => checkedRegion(l, "catalog")) ??
+      (await regions(ctx)).map((l) => l.code);
     const specs = await typeSpecs(ctx, filter.types);
     const where = new Map<string, string[]>();
     for (const region of codes) {

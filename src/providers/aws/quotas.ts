@@ -1,7 +1,7 @@
 import { isProviderCallError } from "../../shared/classify.js";
 import type { AdapterContext, CatalogQuota } from "../types.js";
 import { isNotFound } from "./errors.js";
-import { awsJson, type JsonApi } from "./query.js";
+import { awsJson, checkedRegion, type JsonApi } from "./query.js";
 
 /**
  * Account limits from Service Quotas `GetServiceQuota`, per region.
@@ -22,12 +22,16 @@ export const QUOTAS = [
   { code: "L-0263D0A3", name: "elasticIps" },
 ] as const;
 
-const api = (region: string): JsonApi => ({
-  service: "servicequotas",
-  region,
-  host: `servicequotas.${region}.amazonaws.com`,
-  targetPrefix: "ServiceQuotasV20190624",
-});
+/** The regional Service Quotas host; the region is checked before it is built. */
+function api(region: string): JsonApi {
+  const checked = checkedRegion(region, "quotas");
+  return {
+    service: "servicequotas",
+    region: checked,
+    host: `servicequotas.${checked}.amazonaws.com`,
+    targetPrefix: "ServiceQuotasV20190624",
+  };
+}
 
 /** Whether Service Quotas refused for want of the optional IAM permission. */
 function accessDenied(e: unknown): boolean {
