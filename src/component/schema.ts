@@ -6,6 +6,7 @@ import {
   vBootParams,
   vCost,
   vFleetConfig,
+  vImageArg,
   vObserved,
   vProviderName,
   vResourceKind,
@@ -90,10 +91,19 @@ export default defineSchema({
         bootedAt: v.optional(v.number()),
       }),
     ),
-    /** This row's place in a region's failover chain. */
+    /**
+     * This row's place in a region's failover chain: its candidate's place
+     * in the region's declared list (`index`, from 0), and the list's length.
+     */
     attempt: v.optional(v.object({ index: v.number(), of: v.number() })),
     /** The first row of the failover chain, on every later attempt. */
     attemptOf: v.optional(v.id("resources")),
+    /**
+     * The image a region create named, if it named one: every attempt takes
+     * it (each attempt's own `image` is what it resolved to there), else its
+     * candidate's own.
+     */
+    requestedImage: v.optional(vImageArg),
     createdAt: v.number(),
     /**
      * When the provider was last known to make it: the create call's start

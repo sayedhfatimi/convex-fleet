@@ -181,7 +181,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         "mutation",
         "internal",
         {
-          account: string;
+          account?: string;
           bootParams?: Record<string, any>;
           config: {
             accounts: Array<{
@@ -225,13 +225,14 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           cost?: { currency: string; hourly?: string; monthly?: string };
           expiresAt?: number;
           firewalls?: Array<string>;
-          image: string | { base: string };
+          image?: string | { base: string };
           keySets?: Array<string>;
-          location: string;
+          location?: string;
           name: string;
           protected?: boolean;
+          region?: string;
           reservedIp?: string;
-          serverType: string;
+          serverType?: string;
           tenant?: string;
         },
         string,
@@ -292,6 +293,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           account: string;
           adopted: boolean;
+          attempt?: { index: number; of: number };
+          attemptOf?: string;
           bootedAt?: number;
           costAtCreation?: {
             currency: string;
@@ -361,6 +364,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           page: Array<{
             account: string;
             adopted: boolean;
+            attempt?: { index: number; of: number };
+            attemptOf?: string;
             bootedAt?: number;
             costAtCreation?: {
               currency: string;

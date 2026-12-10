@@ -11,15 +11,19 @@ import {
   newRowToken,
 } from "../shared/tokens.js";
 import {
+  type AccountDecl,
   type Cost,
+  type FirewallDecl,
   type FleetConfig,
   FleetError,
+  type KeySetDecl,
   MAX_BATCH,
   type ResourceInfo,
 } from "../shared/types.js";
 import {
   vBootParams,
   vFleetConfig,
+  vImageArg,
   vResourceInfo,
   vResourceKind,
   vResourceStatus,
@@ -48,8 +52,23 @@ import {
 } from "./calls.js";
 import { accountOf, configByHash } from "./config.js";
 import { emit } from "./events.js";
-import { enqueueUpdate, keyName, record } from "./materialise.js";
-import { assertAllowed, imageAt, pinsFor, unsupported } from "./pinning.js";
+import { enqueueUpdate, record } from "./materialise.js";
+import {
+  assertAllowed,
+  candidateFit,
+  imageAt,
+  type Pins,
+  pinsFor,
+  unsupported,
+} from "./pinning.js";
+import {
+  candidateName,
+  checkNames,
+  choose,
+  type ImageArg,
+  noCandidate,
+  regionNamed,
+} from "./regions.js";
 
 // ---------------------------------------------------------------------------
 // When rows are looked at again (`nextCheckAt`, read by `reconcile.tick`)
@@ -92,12 +111,33 @@ export async function transition(
   }
 }
 
-/** A row by an app-supplied id; `NOT_FOUND` if there is none. */
+/**
+ * A region create's latest attempt, from any of its rows' ids: the id
+ * `createServer` returned is the first attempt's, so a later attempt's row
+ * points back at it (`attemptOf`). Any other row is itself.
+ */
+async function latestAttempt(
+  ctx: Pick<QueryCtx, "db">,
+  row: Row,
+): Promise<Row> {
+  if (row.kind !== "server") return row;
+  const latest = await ctx.db
+    .query("resources")
+    .withIndex("by_attempt_of", (q) => q.eq("attemptOf", row._id))
+    .order("desc")
+    .first();
+  return latest ?? row;
+}
+
+/**
+ * A row by an app-supplied id (a region create's latest attempt, for the
+ * id `createServer` returned); `NOT_FOUND` if there is none.
+ */
 async function rowOf(ctx: Pick<QueryCtx, "db">, id: string): Promise<Row> {
   const rowId = ctx.db.normalizeId("resources", id);
   const row = rowId === null ? null : await ctx.db.get(rowId);
   if (row === null) throw new FleetError("NOT_FOUND", `no resource ${id}`);
-  return row;
+  return await latestAttempt(ctx, row);
 }
 
 /** Drops `undefined` fields. */
@@ -123,6 +163,8 @@ export function toInfo(row: Row): ResourceInfo {
     providerId: row.providerId,
     group: row.group,
     region: row.region,
+    attempt: row.attempt,
+    attemptOf: row.attemptOf,
     serverType: row.serverType,
     image: row.image,
     reservedIp: row.reservedIp,
@@ -150,9 +192,6 @@ const vAppCost = v.object({
   currency: v.string(),
 });
 
-/** A server's image: a provider image id or a registered image's row id, or a base-image reference to resolve in its location. */
-const vImageArg = v.union(v.string(), v.object({ base: v.string() }));
-
 /** The live statuses: a server in one of these holds its reserved IP. */
 const LIVE = [
   "requested",
@@ -164,7 +203,7 @@ const LIVE = [
 ] as const;
 
 /** The live server holding a reserved IP, if any. */
-async function holderOf(
+export async function holderOf(
   ctx: Pick<QueryCtx, "db">,
   ipRow: Id<"resources">,
 ): Promise<Row | null> {
@@ -197,10 +236,109 @@ function invalid(message: string): never {
   throw new FleetError("VALIDATION", message);
 }
 
+/** What a server row is written with, beyond what every row has. */
+type ServerSpec = {
+  location: string;
+  serverType: string;
+  image: ImageArg;
+  pins: Pins;
+  token: string;
+  name: string;
+  tenant?: string;
+  bootParams?: Row["bootParams"];
+  firewalls: FirewallDecl[];
+  keySets: KeySetDecl[];
+  expiresAt?: number;
+  protected?: boolean;
+  /** The app's own figure, until the catalog gives one at `created`. */
+  costAtCreation?: Cost;
+  region?: string;
+  attempt?: { index: number; of: number };
+  attemptOf?: Id<"resources">;
+  requestedImage?: ImageArg;
+};
+
+/** Writes a server's row (`requested`) and queues its create; returns its id. */
+async function insertServer(
+  ctx: MutationCtx,
+  config: FleetConfig,
+  account: AccountDecl,
+  s: ServerSpec,
+): Promise<Id<"resources">> {
+  const base = typeof s.image === "string" ? undefined : s.image.base;
+  const rowId = await ctx.db.insert(
+    "resources",
+    defined({
+      kind: "server" as const,
+      account: account.id,
+      provider: account.provider,
+      configHash: config.hash,
+      location: s.location,
+      tenant: s.tenant,
+      fleetId: config.fleetId,
+      token: s.token,
+      name: s.name,
+      status: "requested" as const,
+      desired: { present: true, power: "on" as const },
+      protected: s.protected ?? false,
+      adopted: false,
+      expiresAt: s.expiresAt,
+      region: s.region,
+      attempt: s.attempt,
+      attemptOf: s.attemptOf,
+      requestedImage: s.requestedImage,
+      serverType: s.serverType,
+      image:
+        base !== undefined
+          ? undefined
+          : (imageAt(s.pins, s.location) ?? (s.image as string)),
+      baseImage: base,
+      source: s.pins.imageRow?._id,
+      reservedIp: s.pins.ipRow?._id,
+      firewallNames:
+        s.firewalls.length > 0 ? s.firewalls.map((f) => f.name) : undefined,
+      keySetNames:
+        s.keySets.length > 0 ? s.keySets.map((k) => k.name) : undefined,
+      bootParams: s.bootParams,
+      costAtCreation: s.costAtCreation,
+      createdAt: Date.now(),
+    }),
+  );
+  await enqueueCreate(ctx, account.provider, {
+    rowId,
+    configHash: config.hash,
+  });
+  return rowId;
+}
+
+/** `VALIDATION` when a pinned reserved IP is held by a live server. */
+async function assertIpFree(
+  ctx: Pick<QueryCtx, "db">,
+  pins: Pins,
+): Promise<void> {
+  if (pins.ipRow === undefined) return;
+  const holder = await holderOf(ctx, pins.ipRow._id);
+  if (holder !== null) {
+    invalid(`reserved IP ${pins.ipRow._id} is held by server ${holder._id}`);
+  }
+}
+
 /**
  * Registers a server and queues its create: the row (`requested`, with a
  * fresh token) is written here, before any provider call, so an ambiguous
  * create can always be found later. Returns the row's id.
+ *
+ * A create names an account, a location, a server type and an image; or a
+ * declared `region`, whose candidates give the account, location and type
+ * (and, for a create naming no image, the image, as a base reference).
+ * A region create tries its candidates in order, from the first that can
+ * take it: a candidate the pins rule out is filtered first, and one that
+ * can't take the create (its provider lacks a capability it needs, its
+ * location takes no boot script, the pinned image isn't there yet) is
+ * skipped. Each attempt writes its own row; the next candidate is tried only
+ * when an attempt is refused on `capacity` or `quota` (`failOver`). The id
+ * returned is the first attempt's; `get`, `delete` and `power` follow it to
+ * the latest. A create pinned to a reserved IP never fails over.
  *
  * A reserved IP (its row id) pins the create to the IP's account and
  * location; a registered image (its row id) to the image's account, and
@@ -213,10 +351,11 @@ function invalid(message: string): never {
 export const createServer = mutation({
   args: {
     config: vFleetConfig,
-    account: v.string(),
-    location: v.string(),
-    serverType: v.string(),
-    image: vImageArg,
+    region: v.optional(v.string()),
+    account: v.optional(v.string()),
+    location: v.optional(v.string()),
+    serverType: v.optional(v.string()),
+    image: v.optional(vImageArg),
     name: v.string(),
     tenant: v.optional(v.string()),
     bootParams: v.optional(vBootParams),
@@ -230,7 +369,6 @@ export const createServer = mutation({
   returns: v.string(),
   handler: async (ctx, { config, ...a }) => {
     assertFleetId(config.fleetId);
-    const account = accountOf(config, a.account);
     if (a.name === "") {
       throw new FleetError("VALIDATION", "a server needs a name");
     }
@@ -242,15 +380,104 @@ export const createServer = mutation({
     ) {
       throw new FleetError("VALIDATION", "a cost is a decimal string");
     }
-    const adapter = adapterFor(account.provider);
     const firewalls = declared("firewall", config.firewalls, a.firewalls);
     const keySets = declared("key set", config.keySets, a.keySets);
-    const base = typeof a.image === "string" ? undefined : a.image.base;
+    const pins = await pinsFor(ctx, {
+      ...(a.reservedIp === undefined ? {} : { reservedIp: a.reservedIp }),
+      ...(typeof a.image === "string" ? { image: a.image } : {}),
+    });
+    const token = newRowToken();
+    const common = {
+      pins,
+      token,
+      name: a.name,
+      tenant: a.tenant,
+      bootParams: a.bootParams,
+      firewalls,
+      keySets,
+      expiresAt: a.expiresAt,
+      protected: a.protected,
+      costAtCreation:
+        a.cost === undefined
+          ? undefined
+          : { ...a.cost, source: "app" as const },
+    };
+
+    if (a.region !== undefined) {
+      if (
+        a.account !== undefined ||
+        a.location !== undefined ||
+        a.serverType !== undefined
+      ) {
+        invalid(
+          "a region create names no account, location or server type: its candidates do",
+        );
+      }
+      const region = regionNamed(config, a.region);
+      // Names are checked against every candidate the pins leave, before
+      // any write, as a direct create's are.
+      for (const c of region.candidates) {
+        const account = config.accounts.find((x) => x.id === c.account);
+        if (!account) continue;
+        if (
+          candidateFit(pins, { account: account.id, location: c.location }) ===
+          "pinned"
+        ) {
+          continue;
+        }
+        checkNames(
+          adapterFor(account.provider).capabilities,
+          config.fleetId,
+          token,
+          { name: a.name, firewalls, keySets },
+        );
+      }
+      const { choice, skipped, pinned } = await choose(
+        ctx,
+        config,
+        region,
+        0,
+        {
+          name: a.name,
+          ...(a.image === undefined ? {} : { image: a.image }),
+          reservedIp: a.reservedIp !== undefined,
+          firewalls,
+          keySets,
+          token,
+        },
+        pins,
+      );
+      if (choice === null) throw noCandidate(region, skipped, pinned, pins);
+      await assertIpFree(ctx, pins);
+      await record(ctx, config);
+      return await insertServer(ctx, config, choice.account, {
+        ...common,
+        location: choice.candidate.location,
+        serverType: choice.candidate.serverType,
+        image: choice.image,
+        region: region.name,
+        attempt: { index: choice.index, of: region.candidates.length },
+        requestedImage: a.image,
+      });
+    }
+
+    if (
+      a.account === undefined ||
+      a.location === undefined ||
+      a.serverType === undefined ||
+      a.image === undefined
+    ) {
+      invalid(
+        "a create names a region, or an account, a location, a server type and an image",
+      );
+    }
+    const account = accountOf(config, a.account);
+    const adapter = adapterFor(account.provider);
     const missing = unsupported(adapter.capabilities, {
       firewalls,
       keySets,
       reservedIp: a.reservedIp !== undefined,
-      baseImage: base !== undefined,
+      baseImage: typeof a.image !== "string",
     });
     if (missing !== null) {
       throw new FleetError(
@@ -259,78 +486,138 @@ export const createServer = mutation({
         missing,
       );
     }
-    const pins = await pinsFor(ctx, {
-      ...(a.reservedIp === undefined ? {} : { reservedIp: a.reservedIp }),
-      ...(typeof a.image === "string" ? { image: a.image } : {}),
-    });
     assertAllowed(pins, { account: account.id, location: a.location });
-    if (pins.ipRow !== undefined) {
-      const holder = await holderOf(ctx, pins.ipRow._id);
-      if (holder !== null) {
-        invalid(
-          `reserved IP ${pins.ipRow._id} is held by server ${holder._id}`,
-        );
-      }
-    }
-    const token = newRowToken();
-    // Where names carry the fleet id, each name must leave room for it:
-    // the server's, and its declared firewalls' and keys' provider names.
-    const caps = adapter.capabilities;
-    if (caps.carriers.server === "name") {
-      nameWithCarrier(a.name, config.fleetId, token);
-    }
-    if (caps.carriers.firewall === "name") {
-      for (const f of firewalls) nameWithCarrier(f.name, config.fleetId, token);
-    }
-    if (caps.sshKeys === "object" && caps.carriers.sshKey === "name") {
-      for (const k of keySets) {
-        nameWithCarrier(keyName(k.name, "0".repeat(8)), config.fleetId, token);
-      }
-    }
-    await record(ctx, config);
-    const rowId = await ctx.db.insert(
-      "resources",
-      defined({
-        kind: "server" as const,
-        account: account.id,
-        provider: account.provider,
-        configHash: config.hash,
-        location: a.location,
-        tenant: a.tenant,
-        fleetId: config.fleetId,
-        token,
-        name: a.name,
-        status: "requested" as const,
-        desired: { present: true, power: "on" as const },
-        protected: a.protected ?? false,
-        adopted: false,
-        expiresAt: a.expiresAt,
-        serverType: a.serverType,
-        image:
-          base !== undefined
-            ? undefined
-            : (imageAt(pins, a.location) ?? (a.image as string)),
-        baseImage: base,
-        source: pins.imageRow?._id,
-        reservedIp: pins.ipRow?._id,
-        firewallNames:
-          firewalls.length > 0 ? firewalls.map((f) => f.name) : undefined,
-        keySetNames:
-          keySets.length > 0 ? keySets.map((k) => k.name) : undefined,
-        bootParams: a.bootParams,
-        // The app's own figure, until the catalog gives one at `created`.
-        costAtCreation:
-          a.cost === undefined
-            ? undefined
-            : { ...a.cost, source: "app" as const },
-        createdAt: Date.now(),
-      }),
-    );
-    await enqueueCreate(ctx, account.provider, {
-      rowId,
-      configHash: config.hash,
+    await assertIpFree(ctx, pins);
+    checkNames(adapter.capabilities, config.fleetId, token, {
+      name: a.name,
+      firewalls,
+      keySets,
     });
-    return rowId;
+    await record(ctx, config);
+    return await insertServer(ctx, config, account, {
+      ...common,
+      location: a.location,
+      serverType: a.serverType,
+      image: a.image,
+    });
+  },
+});
+
+/**
+ * Where a failed region attempt goes next: the next candidate (from the
+ * failed one's place on) that can take the create, re-derived from the
+ * stored config and the row; or, with none, why the chain ends.
+ */
+async function nextAttempt(
+  ctx: MutationCtx,
+  config: FleetConfig,
+  row: Row,
+): Promise<{ note: string; next?: () => Promise<unknown> }> {
+  if (row.region === undefined || row.attempt === undefined) {
+    return { note: "not a region create" };
+  }
+  if (!row.desired.present) {
+    return { note: "a delete was asked for, so no other candidate is tried" };
+  }
+  if (row.reservedIp !== undefined) {
+    return {
+      note: "a create pinned to a reserved IP never fails over to another candidate",
+    };
+  }
+  try {
+    const region = regionNamed(config, row.region);
+    const firewalls = declared("firewall", config.firewalls, row.firewallNames);
+    const keySets = declared("key set", config.keySets, row.keySetNames);
+    const image = row.requestedImage;
+    const pins = await pinsFor(ctx, typeof image === "string" ? { image } : {});
+    const token = newRowToken();
+    const { choice, skipped } = await choose(
+      ctx,
+      config,
+      region,
+      row.attempt.index + 1,
+      {
+        name: row.name,
+        ...(image === undefined ? {} : { image }),
+        reservedIp: false,
+        firewalls,
+        keySets,
+        token,
+      },
+      pins,
+    );
+    const passed =
+      skipped.length > 0
+        ? ` (skipped: ${skipped.map((s) => s.reason).join("; ")})`
+        : "";
+    if (choice === null) {
+      return { note: `no candidate is left in region ${region.name}${passed}` };
+    }
+    return {
+      note: `failing over to ${candidateName(choice.candidate, choice.index)}${passed}`,
+      next: () =>
+        insertServer(ctx, config, choice.account, {
+          location: choice.candidate.location,
+          serverType: choice.candidate.serverType,
+          image: choice.image,
+          pins,
+          token,
+          name: row.name,
+          tenant: row.tenant,
+          bootParams: row.bootParams,
+          firewalls,
+          keySets,
+          expiresAt: row.expiresAt,
+          protected: row.protected,
+          costAtCreation:
+            row.costAtCreation?.source === "app"
+              ? row.costAtCreation
+              : undefined,
+          region: region.name,
+          attempt: { index: choice.index, of: region.candidates.length },
+          attemptOf: row.attemptOf ?? row._id,
+          requestedImage: image,
+        }),
+    };
+  } catch (e) {
+    // The chain ends; the row's own failure still lands.
+    const message = e instanceof Error ? e.message : String(e);
+    return { note: `failover stopped: ${message}` };
+  }
+}
+
+/**
+ * A region attempt refused on a class it fails over on: the row is
+ * `failed` (it stays so), and in the same mutation the next candidate's
+ * row is written and its create queued, carrying only its row id and
+ * config hash. With no candidate left, or a delete asked for meanwhile,
+ * the chain ends here; the row's `failure` says which.
+ */
+export const failOver = internalMutation({
+  args: { ...vJob, reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { rowId, configHash, reason }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "requested" && row?.status !== "creating") {
+      return null;
+    }
+    const config = await configByHash(ctx, configHash);
+    const then =
+      config === null
+        ? { note: "its config is gone" }
+        : await nextAttempt(ctx, config, row);
+    await transition(
+      ctx,
+      row,
+      {
+        status: "failed",
+        failure: `${reason}; ${then.note}`,
+        nextCheckAt: undefined,
+      },
+      config,
+    );
+    await then.next?.();
+    return null;
   },
 });
 
@@ -1327,13 +1614,17 @@ export const noteFailure = internalMutation({
 // Reads
 // ---------------------------------------------------------------------------
 
+/**
+ * A resource by id. For the id a region create returned, its latest
+ * attempt (whose `attemptOf` is that id).
+ */
 export const get = query({
   args: { id: v.string() },
   returns: v.union(vResourceInfo, v.null()),
   handler: async (ctx, { id }) => {
     const rowId = ctx.db.normalizeId("resources", id);
     const row = rowId === null ? null : await ctx.db.get(rowId);
-    return row === null ? null : toInfo(row);
+    return row === null ? null : toInfo(await latestAttempt(ctx, row));
   },
 });
 

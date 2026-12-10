@@ -8,6 +8,7 @@ import type {
   ProviderReservedIp,
 } from "../providers/types.js";
 import {
+  type ErrorClass,
   isProviderCallError,
   ProviderCallError,
   RETRY_BEHAVIOR,
@@ -41,6 +42,7 @@ import {
 } from "./credentials.js";
 import { capOf } from "./leases.js";
 import { ensure } from "./materialise.js";
+import { failsOver } from "./regions.js";
 
 // ---------------------------------------------------------------------------
 // Pools: one per provider, so each provider has its own ceiling. This map is
@@ -339,14 +341,14 @@ export function createOutcome(
   e: unknown,
   adapter: FleetAdapter,
   secrets: string[],
-): { failed: string } | { ambiguous: string } {
+): { failed: string; cls?: ErrorClass } | { ambiguous: string } {
   if (fleetErrorData(e)) return { failed: describeError(e, secrets) };
   if (isProviderCallError(e)) {
     const err = scrubbed(e, secrets);
     const cls = adapter.classify(err);
     return cls === "transient" || cls === "unknown"
       ? { ambiguous: `${cls}: ${err.message}` }
-      : { failed: `${cls}: ${err.message}` };
+      : { failed: `${cls}: ${err.message}`, cls };
   }
   return { ambiguous: describeError(e, secrets) };
 }
@@ -411,7 +413,10 @@ function readOutcome(
  * provider refusal fails the row; a reply that never came, a transient or
  * unknown error, or a failure after the call leaves it `unknown`, for
  * reconciliation to find by its token (`failed` as `unverifiable` where
- * the kind carries no token).
+ * the kind carries no token). A region create refused on `capacity` or
+ * `quota`, where the adapter's matcher for it is proven, fails over: its
+ * row fails and the next candidate's row is written and queued
+ * (`resources.failOver`). An ambiguous outcome never fails over.
  */
 export const createServer = internalAction({
   args: vCreateJob,
@@ -621,8 +626,22 @@ async function create(
     });
   } catch (e) {
     const outcome = createOutcome(e, adapter, secrets);
-    if ("failed" in outcome) await fail(outcome.failed);
-    else await ambiguous(outcome.ambiguous);
+    if ("ambiguous" in outcome) {
+      await ambiguous(outcome.ambiguous);
+    } else if (
+      row.region !== undefined &&
+      outcome.cls !== undefined &&
+      failsOver(caps, outcome.cls)
+    ) {
+      // Fails the row and, in the same mutation, writes the next attempt's
+      // row and queues its create (carrying only its row id and config hash).
+      await ctx.runMutation(internal.resources.failOver, {
+        ...job,
+        reason: outcome.failed,
+      });
+    } else {
+      await fail(outcome.failed);
+    }
     return;
   }
 

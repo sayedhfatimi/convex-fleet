@@ -71,6 +71,12 @@ export const vRegionCandidate = v.object({
   image: v.optional(v.string()),
 });
 
+/**
+ * A server's image: a provider image id or a registered image's row id, or
+ * a base-image reference to resolve in its location.
+ */
+export const vImageArg = v.union(v.string(), v.object({ base: v.string() }));
+
 export const vRegionDecl = v.object({
   name: v.string(),
   candidates: v.array(vRegionCandidate),
@@ -172,6 +178,8 @@ export const vResourceInfo = v.object({
   providerId: v.optional(v.string()),
   group: v.optional(v.string()),
   region: v.optional(v.string()),
+  attempt: v.optional(v.object({ index: v.number(), of: v.number() })),
+  attemptOf: v.optional(v.string()),
   serverType: v.optional(v.string()),
   image: v.optional(v.string()),
   reservedIp: v.optional(v.string()),

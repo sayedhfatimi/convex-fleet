@@ -142,7 +142,11 @@ export type AccountDecl = {
   concurrency?: number;
 };
 
-/** A region candidate: tried in order, the next only on capacity or quota. */
+/**
+ * A region candidate: tried in order, the next only on capacity or quota.
+ * `image` is a base-image reference (`"debian-12"`), resolved in the
+ * candidate's location, for a create that names no image of its own.
+ */
 export type RegionCandidate = {
   account: string;
   location: string;
@@ -315,6 +319,13 @@ export type ResourceInfo = {
   providerId?: string;
   group?: string;
   region?: string;
+  /**
+   * A region create's attempt: its candidate's place in the region's
+   * declared list (`index`, from 0) and the list's length (`of`).
+   */
+  attempt?: { index: number; of: number };
+  /** On a region create's later attempts: the first attempt's id, which `createServer` returned. */
+  attemptOf?: string;
   serverType?: string;
   image?: string;
   /** The reserved IP's row id. */

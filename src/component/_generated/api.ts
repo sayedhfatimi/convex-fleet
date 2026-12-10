@@ -17,6 +17,7 @@ import type * as materialise from "../materialise.js";
 import type * as pinning from "../pinning.js";
 import type * as queries from "../queries.js";
 import type * as reconcile from "../reconcile.js";
+import type * as regions from "../regions.js";
 import type * as resources from "../resources.js";
 
 import type {
@@ -36,6 +37,7 @@ const fullApi: ApiFromModules<{
   pinning: typeof pinning;
   queries: typeof queries;
   reconcile: typeof reconcile;
+  regions: typeof regions;
   resources: typeof resources;
 }> = anyApi as any;
 

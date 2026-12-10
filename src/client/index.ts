@@ -59,20 +59,8 @@ export {
   vResourceInfo,
 } from "../shared/validators.js";
 
-/** What `createServer` takes. */
-export type CreateServerInput = {
-  /** A declared account's id. */
-  account: string;
-  location: string;
-  serverType: string;
-  /**
-   * A provider image id; or a registered image's row id (from `snapshot` or
-   * `copy`), which pins the create to the image's account, and where the
-   * provider's images are regional, to the locations it is held in; or
-   * `{ base }`, a provider base-image reference (`"debian-12"`), resolved
-   * in the create's location.
-   */
-  image: string | { base: string };
+/** What every `createServer` takes, wherever it goes. */
+type ServerFields = {
   /** The app's name for it; where names carry the fleet id, `[a-z0-9-]`, at most 26 characters. */
   name: string;
   tenant?: string;
@@ -81,7 +69,8 @@ export type CreateServerInput = {
   /**
    * A reserved IP's row id (from `createReservedIp`): the create is pinned
    * to its account and location, and the IP is bound to the server, at
-   * create or once it is ready, as the provider does it.
+   * create or once it is ready, as the provider does it. A region create
+   * pinned to an IP never fails over.
    */
   reservedIp?: string;
   /** Declared firewalls, by name, made in the account (or its region) on first need. */
@@ -95,6 +84,44 @@ export type CreateServerInput = {
   /** The app's own cost figure, where the catalog has none (recorded with source `"app"`). */
   cost?: Omit<Cost, "source">;
 };
+
+/**
+ * A provider image id; or a registered image's row id (from `snapshot` or
+ * `copy`), which pins the create to the image's account, and where the
+ * provider's images are regional, to the locations it is held in; or
+ * `{ base }`, a provider base-image reference (`"debian-12"`), resolved in
+ * the create's location.
+ */
+export type ImageInput = string | { base: string };
+
+/**
+ * What `createServer` takes: a declared account, a location, a server type
+ * and an image; or a declared `region`, whose candidates are tried in
+ * order, the next only when an attempt is refused on capacity or quota.
+ */
+export type CreateServerInput = ServerFields &
+  (
+    | {
+        /** A declared account's id. */
+        account: string;
+        location: string;
+        serverType: string;
+        image: ImageInput;
+        region?: never;
+      }
+    | {
+        /** A declared region's name. */
+        region: string;
+        /**
+         * Used by every attempt; absent, each candidate's own `image` (a
+         * base reference resolved in its location).
+         */
+        image?: ImageInput;
+        account?: never;
+        location?: never;
+        serverType?: never;
+      }
+  );
 
 /** What `createReservedIp` takes. */
 export type CreateReservedIpInput = {
@@ -315,6 +342,14 @@ export class Fleet {
    * the row `requested`. The row moves to `created` (or `failed`, or
    * `unknown` when the provider's answer was lost, for `tick` to resolve).
    * Throws `NO_FLEET_ID` without a fleet id.
+   *
+   * With a `region`, each attempt has its own row (`attempt`, and
+   * `attemptOf` pointing at the first). The id returned is the first
+   * attempt's; `get`, `delete` and `power` follow it to the latest attempt.
+   * A candidate the create's pins rule out, or that can't take the create
+   * (its provider lacks a capability, its location takes no boot script),
+   * is passed over without a row; `PINNED` (or the first passed-over
+   * candidate's error) when none is left.
    */
   async createServer(
     ctx: RunMutationCtx,

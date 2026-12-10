@@ -191,7 +191,11 @@ export function setup(o: SetupOptions = {}) {
 
   const { settle, until, advance } = clock(t);
 
-  type CreateInput = Parameters<Fleet["createServer"]>[1];
+  /** A direct create's input (a region create is written out in full). */
+  type CreateInput = Extract<
+    Parameters<Fleet["createServer"]>[1],
+    { account: string }
+  >;
   /** Registers a server create (account `main`, `loc-a`, `small`); doesn't run it. */
   const create = (input: Partial<CreateInput> = {}, by: Fleet = fleet) =>
     t.run((ctx) =>
