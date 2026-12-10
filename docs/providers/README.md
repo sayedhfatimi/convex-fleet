@@ -6,13 +6,19 @@ This page lists the five providers the component ships adapters for, each one's 
 
 | `provider`     | Provider        | Status       | Credentials                       |
 | -------------- | --------------- | ------------ | --------------------------------- |
-| `hetzner`      | Hetzner Cloud   | experimental | a project API token               |
+| `hetzner`      | Hetzner Cloud   | supported    | a project API token               |
 | `aws`          | Amazon EC2      | experimental | access keys (and a session token) |
 | `vultr`        | Vultr           | experimental | a personal API key                |
 | `linode`       | Linode (Akamai) | experimental | a personal access token           |
 | `digitalocean` | DigitalOcean    | experimental | a personal access token           |
 
-Every adapter is **experimental** until every capability it declares has passed its live test against a real account. Each adapter's live test ran on 2026-12-10, and [Verified live](../verified-live.md) lists what each one proved and what it didn't yet. An experimental adapter follows its provider's published API reference and what its live test recorded, and its suite runs against recorded replies.
+An adapter is **supported** once its live test against a real account has exercised every kind of resource and every operation it declares, and they passed; its failover may rest on codes its provider documents, and limits (a boot script's size, say) may rest on its reference. Until then it is **experimental**: it follows its provider's published API reference and what its live test recorded, and its suite runs against recorded replies. Each adapter's live test ran on 2026-12-10 ([Verified live](../verified-live.md)):
+
+- **Hetzner: supported.** Every resource kind and operation it declares passed live. Its capacity and quota failover rests on Hetzner's documented error codes, none of which could be provoked; outbound firewall rules and the 32 KiB boot script limit were not exercised.
+- **AWS: experimental.** A create pinned to a copied image's location is unit-tested only, and `VcpuLimitExceeded` was not reproduced.
+- **Vultr: experimental.** No quota refusal was recorded, and whether a snapshot reboots, the boot script limit and firewall group detach are unproven. `reserved_ipv4` at create was proven live but is not enabled: `afterReady` stays the 0.1.0 default.
+- **Linode: experimental.** Reserved IPs keep their tags and the tag filter finds them, but they don't carry the fleet id yet (`carriers.reservedIp` is `none`), and no quota refusal was recorded.
+- **DigitalOcean: experimental.** Power, snapshots and image transfers were not run live (that run's create was refused), and no quota refusal was recorded.
 
 Every adapter calls its provider's HTTP API with `fetch` in Convex's default runtime: no provider SDK and no Node actions. AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 

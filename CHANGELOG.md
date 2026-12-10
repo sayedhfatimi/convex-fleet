@@ -1,8 +1,31 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-10)
 
-The first release: a Convex component that creates, tracks and deletes cloud servers and the resources around them on Hetzner, AWS, Vultr, Linode and DigitalOcean. It provisions and records; it doesn't run a lifecycle. Every adapter is experimental until it passes its live test against a real account.
+The first release: a Convex component that creates, tracks and deletes cloud servers and the resources around them on Hetzner, AWS, Vultr, Linode and DigitalOcean. It provisions and records; it doesn't run a lifecycle.
+
+Every adapter ran its live test against a real, throwaway account on 2026-12-10 ([Verified live](https://convex-fleet.dev/verified-live/)). Hetzner is supported; AWS, Vultr, Linode and DigitalOcean stay experimental, each for the gaps its live test left.
+
+The live tests proved, on all five providers:
+
+- create with a boot script that called the booted URL;
+- firewalls and keys made on first need;
+- power, snapshots and reserved IPs kept through a delete and bound again (except DigitalOcean's power and snapshots, which were not run);
+- reconciliation of a lost reply by token;
+- the sweep, which deletes only this fleet's orphans and leaves other apps' objects in shared accounts alone;
+- AWS's image copy to a second region, and deregistering both copies leaving no snapshot.
+
+They also found what this release fixes:
+
+- **Every provider request** sends its body buffered (Convex sent a `Request`'s body chunked, which EC2 read as empty).
+- **Every provider request** times out (60 s; Linode 120 s), so a create left without a reply goes `unknown`, not `failed`.
+- **AWS:** a stopping instance is not `off`. An Elastic IP still held by a terminating instance is retried.
+- **DigitalOcean:** a reserved IP is deleted only once it is gone. A deleted resource's own tags go with it. "subnet status is not available" is transient.
+- **Linode:** "Linode busy." is busy.
+- **Vultr:** a reserved IP still held after its server's delete is busy.
+- **Capacity refusals** recorded live (a type or region the location can't take) fail over on Vultr, Linode and DigitalOcean. Quota refusals there don't, until one is recorded.
+
+What this release contains:
 
 - **The `Fleet` client**, with accounts, regions, firewalls and key sets declared in code and checked at construction, and three handles of the app's own: `credentials` (a query or an action, asked per provider call with the account, the purpose and the job's fleet id, never stored), `bootScript` and `onEvent` (`{ event }`).
 - **Five adapters** over `fetch` in Convex's default runtime, with no SDKs and no Node actions, each declaring its capabilities (`fleet.capabilities`); asking for an undeclared one throws `CAPABILITY`.
@@ -11,7 +34,7 @@ The first release: a Convex component that creates, tracks and deletes cloud ser
 - **Reserved IPs** that outlive their servers and pin the creates that use them, bound at create or once the server is ready, as each provider does it.
 - **Firewalls and SSH keys**, declared once and made in each account or location on first need, kept to their declared rules by `tick`, and never deleted while a row registers them (the sweep removes orphans carrying this fleet's id). A firewall's `outbound` omitted allows all outbound traffic; `outbound: []` denies all, or is `CAPABILITY` where the provider can't express it (Hetzner, Vultr).
 - **Images**: snapshots, copies where the provider copies images, base-image references resolved per location, and pinning by account and, where images are regional, by location.
-- **Regions with failover** on proven capacity and quota refusals only, each attempt its own row (`attempt`, `attemptOf`), and events carrying `attemptOf` and `failingOver`.
+- **Regions with failover** on capacity and quota refusals (both on Hetzner and AWS, from their documented codes; capacity on Vultr, Linode and DigitalOcean, recorded live), each attempt its own row (`attempt`, `attemptOf`), and events carrying `attemptOf` and `failingOver`.
 - **Boot scripts** encoded and size-checked per provider, a single-use boot token that the server POSTs to the booted URL served by `bootedHandler` (in the body or as a Bearer header, never in the URL), and `bootMissed` after `bootDeadline`.
 - **The sweep**: per account and kind, deleting only this deployment's orphans and expired resources past the grace, reporting the rest with a reason, with a dry run and `sweepReport`.
 - **Adoption** of existing resources as protected rows, with the fleet id written in place where the provider allows it, and `adoptReport`.

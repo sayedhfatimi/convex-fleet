@@ -276,3 +276,59 @@ Seconds, one or two runs each, as measured; not service levels.
 - **The retry window for attach, power and delete (8 attempts from 2 s, doubling, about 8.5 minutes)** covers the busy spells and release lags seen: Linode about 50 s, Vultr up to 124 s, EC2 about 27 s. DigitalOcean's 35-minute IP hold was longer, and is covered by `deleteStuck` and its 15-minute recheck, which retries until the resource is gone.
 - **The image miss window (24 hours) and the sweep grace (1 hour)**: no image took more than about 6 minutes to become available, and the grace made AWS's untimed security groups wait for a second sweep, as designed.
 - **Linode's delete while provisioning** went through at once, and a 5-minute `expiresAt` raised no `deleteStuck`.
+
+### Still unproven
+
+Everything the live tests did not prove, for the next round. None of these was run again.
+
+- **Every provider: quota.** No quota refusal was recorded anywhere. Hetzner's and AWS's quota failover rests on their documentation. `VcpuLimitExceeded` was not reproduced: an 8-vCPU type launched under a synced 5-vCPU quota. DigitalOcean's droplet limit (10) was not provoked.
+- **Hetzner and AWS: capacity.** Their capacity codes come from their documentation only: Hetzner's `resource_unavailable` and `placement_error`, and AWS's `InsufficientInstanceCapacity`, `InsufficientAddressCapacity` and `Unsupported`.
+- **Hetzner:**
+  - `423 locked` retried;
+  - `422 resource_in_use` for a firewall still applied;
+  - user data only for system images;
+  - the IPv6 `/64`;
+  - outbound firewall rules;
+  - the 32 KiB boot script limit;
+  - a create naming a primary IP before its release.
+- **AWS:**
+  - a create pinned to a copied image's location;
+  - Price List prices against the pricing page (`pricesComplete` stays `false`);
+  - ICMPv6 and IPv6 rule forms;
+  - `ModifyInstanceAttribute` replacing security groups;
+  - tags added after create to Elastic IPs and key pairs (adoption);
+  - `DescribeImages` paging;
+  - the catalog for a key limited to one region (a 0.1.x follow-up: read in the account's region).
+- **Vultr:**
+  - whether a snapshot reboots;
+  - the 64 KiB boot script limit;
+  - firewall group detach;
+  - how firewall rules echo back;
+  - a plan offered only with a private network;
+  - `reserved_ipv4` at create: proven, but not enabled in 0.1.0.
+- **Linode:**
+  - reserved IPs carrying the fleet id (their tags are kept and found, but the adapter doesn't read them yet);
+  - `X-Filter` boolean forms;
+  - a firewall on an account using Linode interfaces;
+  - labels starting with a digit;
+  - images keeping `cloud_init`;
+  - the boot script limit;
+  - region capability names;
+  - tag cleanup with a token that has the account scope (unit-tested; the test token lacked the scope);
+  - a create naming a reserved IP before its release.
+- **DigitalOcean:**
+  - power;
+  - snapshots and image transfers;
+  - ICMP rules without ports and `"0"` ports;
+  - the allow-all outbound rules echoed back;
+  - a pending snapshot in the listing;
+  - `?tag_name=` for an unknown tag;
+  - hourly price rounding;
+  - the locked-droplet 422 text;
+  - a droplet's keys read back.
+- **The component:**
+  - adoption;
+  - protection;
+  - usage against real billing;
+  - the booted token's absence from a cloud deployment's request logs (the self-hosted backend probe checks the logs it can read);
+  - two fleet ids sweeping one account at once.
