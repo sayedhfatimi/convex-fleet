@@ -8,13 +8,31 @@
  * @module
  */
 
+import type * as bootScript from "../bootScript.js";
+import type * as crons from "../crons.js";
+import type * as fleet from "../fleet.js";
+import type * as http from "../http.js";
+import type * as probes from "../probes.js";
+import type * as readmeExamples from "../readmeExamples.js";
+import type * as referenceNames from "../referenceNames.js";
+import type * as referenceSignatures from "../referenceSignatures.js";
+
 import type {
   ApiFromModules,
   FilterApi,
   FunctionReference,
 } from "convex/server";
 
-declare const fullApi: ApiFromModules<{}>;
+declare const fullApi: ApiFromModules<{
+  bootScript: typeof bootScript;
+  crons: typeof crons;
+  fleet: typeof fleet;
+  http: typeof http;
+  probes: typeof probes;
+  readmeExamples: typeof readmeExamples;
+  referenceNames: typeof referenceNames;
+  referenceSignatures: typeof referenceSignatures;
+}>;
 
 /**
  * A utility for referencing Convex functions in your app's public API.
