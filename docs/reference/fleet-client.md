@@ -34,7 +34,7 @@ Construct one `Fleet` per mount of the component, at module level in a file of y
 - `must name a private IP or a single-label host, not "`: a test endpoint names a public host.
 - `names undeclared account`: a region candidate names an account not declared.
 - `bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler`: `bootUrlBase` isn't one.
-- `invalid duration: "`: `sweep.grace` or `bootDeadline` isn't a duration.
+- `invalid duration: "`: `sweep.grace`, `bootDeadline`, `retention.rows` or `retention.sweep` isn't a duration.
 
 **Behaviour:**
 
@@ -211,6 +211,26 @@ How the sweep behaves. Optional.
 - `grace` (`string`), default `"1h"`. Nothing younger is touched or reported by the sweep, and an `unknown` server row is given up on (`failed`) only after it (an image row only after 24 hours, or the grace if longer). A duration such as `"30m"` or `"2h"`; [`DEFAULT_SWEEP_GRACE`](types.md#default_sweep_grace).
 
 **See also:** [The sweep](../the-sweep.md#a-dry-run-first).
+
+## `options.retention`
+
+```ts
+retention?: { rows?: string; sweep?: string };
+```
+
+What [`tick`](background.md#tick) purges, and after how long. Optional: without it, nothing is ever purged, and the register and the sweep's history grow for as long as the deployment runs.
+
+**Fields:**
+
+- `rows` (`string`), optional. A register row that became `deleted` or `failed` longer ago than this is purged. Never purged: a protected row; a live row; a row whose resource may still exist (a create whose outcome could never be known, `unverifiable`; a row failed because its token wasn't found, for 24 hours after; a row whose resource the sweep has seen since the row ended, such as a `late` image); and a failover chain while any attempt in it is live, which goes only whole. A duration such as `"30d"`.
+- `sweep` (`string`), optional. Sweep runs and adoption runs that finished longer ago than this are purged with their findings, and so are sightings the sweep hasn't listed for that long. A run still going is never purged. A duration such as `"90d"`.
+
+**Behaviour:**
+
+- Each `tick` purges in bounded batches after its reconciliation: at most 50 register writes and 50 sweep-history deletes, so a backlog clears over successive ticks and never delays reconciliation.
+- A row kept for one of the reasons above is looked at again a `rows` later.
+- A purged row drops out of [`usage`](register.md#usage): with `rows` set, `usage` over a period that ended longer ago than `rows` is incomplete. `get` of a purged row's id returns `null`; a surviving row that names it (a server's `reservedIp`, `firewalls` and `keyRows`, an image's `source` and `group`) keeps the id.
+- Rows that became `deleted` or `failed` before 0.1.1 are never purged.
 
 ## `options.bootDeadline`
 

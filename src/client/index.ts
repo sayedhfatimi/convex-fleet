@@ -464,6 +464,8 @@ function validateOptions(o: FleetOptions): void {
   };
   duration("sweep.grace", o.sweep?.grace);
   duration("bootDeadline", o.bootDeadline);
+  duration("retention.rows", o.retention?.rows);
+  duration("retention.sweep", o.retention?.sweep);
 }
 
 async function handleRef<Args extends Record<string, unknown>, Returns>(
@@ -514,6 +516,7 @@ export class Fleet {
         ? ((await createFunctionHandle(o.onEvent)) as string)
         : undefined,
       sweep: o.sweep,
+      retention: o.retention,
       bootDeadline: o.bootDeadline,
       bootUrlBase: o.bootUrlBase,
       testEndpoints: o.testEndpoints,

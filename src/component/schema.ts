@@ -125,6 +125,16 @@ export default defineSchema({
      */
     startedAt: v.optional(v.number()),
     deletedAt: v.optional(v.number()),
+    /** When the row became `failed` (unset on rows failed before 0.1.1). */
+    failedAt: v.optional(v.number()),
+    /**
+     * Retention's clock on a `deleted` or `failed` row: when it ended, or
+     * when retention last had to keep it (protected, its failover chain
+     * still live, its resource possibly still there). Retention looks at it
+     * once `retention.rows` has passed since. Unset on live rows, and on
+     * rows that ended before 0.1.1 (never purged).
+     */
+    retainedSince: v.optional(v.number()),
     /** Scrubbed. */
     failure: v.optional(v.string()),
     /**
@@ -157,7 +167,9 @@ export default defineSchema({
     .index("by_reserved_ip", ["reservedIp", "status"])
     // The locations an account's rows are in (the sweep lists each, where
     // the provider lists per location).
-    .index("by_account_location", ["account", "location"]),
+    .index("by_account_location", ["account", "location"])
+    // Retention: terminal rows by when their clock started.
+    .index("by_retained", ["retainedSince"]),
 
   /** Synced locations per account. `baseImages`: resolved base images by reference (the per-region AMI cache). */
   catalogLocations: defineTable({
@@ -232,7 +244,10 @@ export default defineSchema({
     providerId: v.string(),
     firstSeen: v.number(),
     lastSeen: v.number(),
-  }).index("by_provider_id", ["account", "kind", "providerId"]),
+  })
+    .index("by_provider_id", ["account", "kind", "providerId"])
+    // Retention: sightings by when they were last listed.
+    .index("by_last_seen", ["lastSeen"]),
 
   /**
    * One sweep run per account and kind. Where the provider lists per
@@ -259,7 +274,9 @@ export default defineSchema({
     incomplete: v.optional(v.string()),
     /** Why the run stopped (scrubbed). */
     failure: v.optional(v.string()),
-  }),
+  })
+    // Retention: finished runs by when they finished.
+    .index("by_finished", ["finishedAt"]),
 
   /** What a sweep run deleted, would have deleted (dry run) or reported, and why. */
   sweepFindings: defineTable({
@@ -277,7 +294,10 @@ export default defineSchema({
       v.literal("reported"),
     ),
     at: v.number(),
-  }).index("by_run", ["runId"]),
+  })
+    .index("by_run", ["runId"])
+    // Retention: what the sweep last found of a row's resource.
+    .index("by_row", ["id", "at"]),
 
   /**
    * One adoption: an account and kind's listing, matched against `match`,
@@ -309,7 +329,9 @@ export default defineSchema({
     pending: v.number(),
     incomplete: v.optional(v.string()),
     failure: v.optional(v.string()),
-  }),
+  })
+    // Retention: finished runs by when they finished.
+    .index("by_finished", ["finishedAt"]),
 
   /** What an adoption did with each resource it matched, and why. */
   adoptFindings: defineTable({

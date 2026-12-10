@@ -52,6 +52,7 @@ export const OPTIONS = [
   "bootScript",
   "onEvent",
   "sweep",
+  "retention",
   "bootDeadline",
   "bootUrlBase",
   "testEndpoints",

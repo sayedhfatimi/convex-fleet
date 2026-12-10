@@ -52,6 +52,7 @@ import {
   transition,
   UNKNOWN_RECHECK_MS,
 } from "./resources.js";
+import { retain } from "./retention.js";
 
 /** Rows one tick step takes on (each queues a job); more are left to a scheduled next step. */
 const TICK_BATCH = 100;
@@ -84,6 +85,7 @@ const DUE: readonly ResourceStatus[] = [
  * it is left, with a warning, and no longer taken on.
  * Each taken row's `nextCheckAt` moves on first, so a step never takes a
  * row twice; past `TICK_BATCH` rows the rest go to a scheduled next step.
+ * Then, with `retention` set, one bounded batch of retention (`retain`).
  */
 export const tick = mutation({
   args: { config: vFleetConfig },
@@ -92,6 +94,7 @@ export const tick = mutation({
     assertFleetId(config.fleetId);
     await record(ctx, config);
     await runTick(ctx, config);
+    await retain(ctx, config, Date.now());
     return null;
   },
 });

@@ -126,6 +126,15 @@ describe("Fleet options", () => {
   test("durations parse", () => {
     expect(() => build({ sweep: { grace: "soon" } })).toThrow(/sweep.grace/);
     expect(() => build({ bootDeadline: "later" })).toThrow(/bootDeadline/);
+    expect(() => build({ retention: { rows: "a while" } })).toThrow(
+      /retention.rows/,
+    );
+    expect(() => build({ retention: { sweep: "0d" } })).toThrow(
+      /retention.sweep/,
+    );
+    expect(() =>
+      build({ retention: { rows: "30d", sweep: "90d" } }),
+    ).not.toThrow();
   });
 });
 

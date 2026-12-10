@@ -303,6 +303,14 @@ export type FleetOptions = {
   onEvent?: FunctionReference<"mutation", "internal", OnEventArgs, null>;
   /** `dryRun` defaults to `false`, `grace` to `DEFAULT_SWEEP_GRACE`. */
   sweep?: { dryRun?: boolean; grace?: string };
+  /**
+   * Opt-in purging by `tick`, each a duration: `rows`, register rows
+   * `deleted` or `failed` longer ago (never a protected row, a live one, or
+   * one whose resource may still exist); `sweep`, sweep and adoption runs
+   * finished longer ago, with their findings, and sightings not seen for
+   * that long. Absent, nothing is ever purged.
+   */
+  retention?: { rows?: string; sweep?: string };
   /** Defaults to `DEFAULT_BOOT_DEADLINE`. */
   bootDeadline?: string;
   /** The URL the app mounts the booted handler at; servers POST their boot token to it. */
@@ -336,6 +344,7 @@ export type FleetConfig = {
   bootScript?: HandleRef;
   onEvent?: string;
   sweep?: { dryRun?: boolean; grace?: string };
+  retention?: { rows?: string; sweep?: string };
   bootDeadline?: string;
   bootUrlBase: string;
   testEndpoints?: Record<string, string>;

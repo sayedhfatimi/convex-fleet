@@ -122,6 +122,12 @@ export const vFleetConfig = v.object({
       grace: v.optional(v.string()),
     }),
   ),
+  retention: v.optional(
+    v.object({
+      rows: v.optional(v.string()),
+      sweep: v.optional(v.string()),
+    }),
+  ),
   bootDeadline: v.optional(v.string()),
   bootUrlBase: v.string(),
   testEndpoints: v.optional(v.record(v.string(), v.string())),
