@@ -43,6 +43,7 @@ import {
 } from "./credentials.js";
 import { recheckFirewall, record } from "./materialise.js";
 import {
+  backoffRecheckMs,
   becomeAmbiguous,
   DELETE_GUARD_MS,
   IMAGE_MISS_WINDOW_MS,
@@ -137,10 +138,7 @@ export function unknownRecheckMs(
   now: number,
 ): number {
   if (row.kind !== "image") return UNKNOWN_RECHECK_MS;
-  const age = now - row.createdAt;
-  if (age < 15 * 60_000) return UNKNOWN_RECHECK_MS;
-  if (age < 2 * 60 * 60_000) return 5 * 60_000;
-  return 15 * 60_000;
+  return backoffRecheckMs(now - row.createdAt);
 }
 
 async function take(
@@ -383,10 +381,13 @@ export const resolve = internalAction({
 });
 
 /**
- * An `unknown` row (or a `booted` one with no provider id) its token didn't
- * find: `failed` once the grace (at least `CONSISTENCY_WINDOW_MS`) has
- * passed since it was created, and that window since the create call went
- * out.
+ * An `unknown` row its token didn't find: `failed` once the grace (at
+ * least `CONSISTENCY_WINDOW_MS`) has passed since it was created, and that
+ * window since the create call went out. A `booted` row (with no provider
+ * id) is never failed by a miss: its server called its booted URL, so it
+ * exists. Past the same window the miss is noted on the row, which stays
+ * `booted` (live, so the sweep leaves its resource alone) and is looked up
+ * again, backing off (`lookUpBooted`).
  */
 export const missed = internalMutation({
   args: vJob,
@@ -412,6 +413,12 @@ export const missed = internalMutation({
         : Math.max(graceMs(config), CONSISTENCY_WINDOW_MS);
     if (now < row.createdAt + wait) return null;
     if (row.madeAt !== undefined && now < row.madeAt + CONSISTENCY_WINDOW_MS) {
+      return null;
+    }
+    if (row.status === "booted") {
+      await ctx.db.patch(row._id, {
+        failure: `${NOT_FOUND_BY_TOKEN} yet; it called its booted URL, so it is kept and looked up again`,
+      });
       return null;
     }
     await transition(

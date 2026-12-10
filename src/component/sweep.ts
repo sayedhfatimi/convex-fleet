@@ -693,6 +693,9 @@ async function decideOne(
     owner.expiresAt !== undefined &&
     owner.expiresAt <= now;
   if (owner !== null && !expired) return;
+  // The provider is already deleting it (a delete that landed, AWS's
+  // `shutting-down`): nothing to sweep, and no `sweepDeleted` to raise.
+  if (item.state === "deleting") return;
 
   const row =
     owner ??
@@ -730,7 +733,9 @@ async function decideOne(
     return;
   }
   const born = item.createdAt ?? (await firstSeen(ctx, run, item, now));
-  if (now - born < env.grace) return;
+  // Written to fail closed: a creation time that isn't a number (`NaN`)
+  // counts as young, never as old enough to delete.
+  if (!(now - born >= env.grace)) return;
 
   // Releasing an attached IP would take the address from a server: a
   // registered holder is named (`held`), any other server is `attached`.

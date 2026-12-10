@@ -108,6 +108,33 @@ describe("the sweep", () => {
     expect((await reportOf(s, ids, "server")).findings).toEqual([]);
   });
 
+  test("a resource the provider is already deleting is not swept again", async () => {
+    const s = setup();
+    s.fake.seed("server", {
+      createdAt: OLD,
+      state: "deleting",
+      carrier: { fleetId: "dev", token: TOKEN },
+    });
+    const ids = await sweep(s);
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect(sweepEvents()).toEqual([]);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([]);
+  });
+
+  test("a resource whose creation time isn't a number counts as young (fails closed)", async () => {
+    const s = setup();
+    s.fake.seed("server", {
+      createdAt: Number.NaN,
+      carrier: { fleetId: "dev", token: TOKEN },
+    });
+    const ids = await sweep(s);
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect(callsOf(s, "servers.delete")).toEqual([]);
+    expect(sweepEvents()).toEqual([]);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([]);
+  });
+
   test("reports unlabelled", async () => {
     const s = setup();
     const bare = s.fake.seed("server", { createdAt: OLD });
@@ -632,27 +659,25 @@ describe("review fixes", () => {
     // Two pages of servers.
     for (let i = 0; i < 60; i++) s.fake.seed("server", { createdAt: OLD });
     await s.advance(5 * MINUTE);
-    // The first run's second page fails once, so its missing pass comes
-    // after a second run has listed (and finished) in between.
+    // The first run's second page is refused with a two-minute Retry-After,
+    // so it is queued again for then: its missing pass comes after a second
+    // run has listed (and finished) in between, whatever the pool's timing.
     let lists = 0;
     s.fake.onCall = (call) => {
       if (call.method === "servers.list" && ++lists === 2) {
-        throw new Error("connection reset");
+        s.fake.fail("servers.list", 1, {
+          ...FAKE_ERRORS.rateLimited,
+          retryAfter: 120,
+        });
       }
     };
-    // Workpool logs the failed attempt.
-    for (const level of ["log", "info", "warn", "error"] as const) {
-      vi.spyOn(console, level).mockImplementation(() => {});
-    }
-    // Pages come about 200 ms apart; the retry comes at least 500 ms after
-    // the failure.
     await s.t.run((ctx) => s.fleet.sweep(ctx));
-    await s.settle(300);
+    await s.settle(MINUTE);
     expect(lists).toBe(2);
     await s.t.run((ctx) => s.fleet.sweep(ctx));
-    await s.settle(450);
+    await s.settle(MINUTE);
     expect(lists).toBe(4);
-    await s.settle();
+    await s.advance(5 * MINUTE);
     expect(lists).toBe(5);
     const observed = (await s.row(id))?.observed as { missing?: true };
     expect(observed).toMatchObject({ state: "running" });

@@ -19,7 +19,7 @@ import { emit } from "./events.js";
 // inside functions. (A cycle through resources.ts once had it read
 // calls.ts's job validator while calls.ts was still loading, which broke
 // every function when the sweep was the first module loaded.)
-import { chainOf, transition, UNKNOWN_RECHECK_MS } from "./resources.js";
+import { backoffRecheckMs, chainOf, transition } from "./resources.js";
 
 // The booted signal. Each server create makes a single-use token
 // (`newBootToken`, in `shared/tokens.ts`), stores only its SHA-256 on the
@@ -70,14 +70,18 @@ export async function armDeadline(
 /**
  * A booted server whose provider id isn't known yet (it called before its
  * create's reply was recorded, or the reply was lost): it is looked up by
- * its token now, and from `nextCheckAt` on each tick until it is found.
+ * its token now, and from `nextCheckAt` on each tick until it is found,
+ * less often as the row ages (`backoffRecheckMs`). A miss never fails it.
  */
 export async function lookUpBooted(
   ctx: MutationCtx,
   row: Row,
   configHash: string,
 ): Promise<void> {
-  await ctx.db.patch(row._id, { nextCheckAt: Date.now() + UNKNOWN_RECHECK_MS });
+  const now = Date.now();
+  await ctx.db.patch(row._id, {
+    nextCheckAt: now + backoffRecheckMs(now - row.createdAt),
+  });
   await enqueueResolve(ctx, row.provider, { rowId: row._id, configHash });
 }
 

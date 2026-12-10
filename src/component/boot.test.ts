@@ -628,6 +628,54 @@ describe("boot", () => {
     expect(found).toMatchObject({ status: "created" });
     expect(deadlineOf(found)).toBe((found?.madeAt as number) + 15 * MINUTE);
   });
+
+  test("a booted server its token lookup keeps missing stays booted and isn't swept", async () => {
+    const { t, fake, fleet, created, row, settle, advance } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    // The provider lists it, but the token lookup never finds it (an
+    // unproven filter form, say).
+    const lookup = vi
+      .spyOn(fake.servers as NonNullable<typeof fake.servers>, "findByToken")
+      .mockResolvedValue(null);
+    expect((await post(t, tokenOf())).status).toBe(204);
+    await settle();
+
+    // Well past the grace (one hour), ticking as the app's cron does.
+    for (let i = 0; i < 18; i++) {
+      await advance(10 * MINUTE);
+      await t.run((ctx) => fleet.tick(ctx));
+      await settle();
+    }
+    const kept = await row(id);
+    expect(kept).toMatchObject({ status: "booted" });
+    expect(kept?.providerId).toBeUndefined();
+    expect(kept?.failure).toMatch(
+      /^not found at the provider by its token yet/,
+    );
+    // Still looked up, backing off: every 15 minutes once two hours old.
+    expect((kept?.nextCheckAt as number) - Date.now()).toBeGreaterThan(
+      10 * MINUTE,
+    );
+    const lookups = lookup.mock.calls.length;
+    expect(lookups).toBeGreaterThan(5);
+    expect(lookups).toBeLessThan(18);
+    expect(
+      eventsOf("status").map((e) => (e as { status: string }).status),
+    ).toEqual(["creating", "unknown", "booted"]);
+
+    // The sweep finds it by its token and records it; nothing is deleted.
+    await t.run((ctx) => fleet.sweep(ctx));
+    await settle();
+    expect(fake.resources("server")).toHaveLength(1);
+    expect(callsOf(fake, "servers.delete")).toEqual([]);
+    expect(script.events.filter((e) => e.type === "sweepDeleted")).toEqual([]);
+    const swept = await row(id);
+    expect(swept).toMatchObject({
+      status: "booted",
+      providerId: fake.resources("server")[0]?.providerId,
+    });
+  }, 60_000);
 });
 
 describe("boot events from a failover chain", () => {

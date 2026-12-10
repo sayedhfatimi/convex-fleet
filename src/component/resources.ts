@@ -93,6 +93,17 @@ import {
 export { CREATING_STUCK_MS };
 /** An `unknown` row is looked up by its token this often. */
 export const UNKNOWN_RECHECK_MS = 60_000;
+
+/**
+ * How soon a token lookup that may keep missing for a long time is made
+ * again, by the row's age: every minute until 15 minutes old, every 5
+ * until 2 hours, then every 15.
+ */
+export function backoffRecheckMs(age: number): number {
+  if (age < 15 * 60_000) return UNKNOWN_RECHECK_MS;
+  if (age < 2 * 60 * 60_000) return 5 * 60_000;
+  return 15 * 60_000;
+}
 /** A `deleting` row whose delete is in flight is left alone this long. */
 export const DELETE_GUARD_MS = 30 * 60_000;
 /** A delete that ran out of retries (`deleteStuck`) is tried again after this. */
