@@ -39,6 +39,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - capacity (`failover.capacity`): `InsufficientInstanceCapacity`, `InsufficientAddressCapacity` and `Unsupported`, from AWS's documentation only;
   - a create from the copied image in its second region (`images.regional`), and a security group and key pair made there: IAM denied creates in eu-west-1;
   - outbound and ICMPv6 rules, and the IPv6 form security groups store (`firewalls.outbound`);
+  - deny all outbound, `outbound: []`, the default egress rule revoked (`firewalls.denyAllOutbound`);
   - whether `CreateImage` reboots a running instance (`images.snapshotReboots`);
   - the reserved IP and image carriers (`carriers.reservedIp`, `carriers.image`), not checked live;
   - `ModifyInstanceAttribute` replacing an instance's security groups;
@@ -61,6 +62,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - the stock signal (`stock`), and prices in `id-cgk` and `br-gru` against the pricing page;
   - key-set scope (`scope.sshKey`): keys go inline, so there is no key object to scope;
   - outbound firewall rules (`firewalls.outbound`);
+  - deny all outbound, `outbound: []`, as an outbound policy of `DROP` with no rules (`firewalls.denyAllOutbound`);
   - the image carrier (`carriers.image`), not checked live; reserved IPs carrying the fleet id (`carriers.reservedIp`: their tags are kept and found, but the adapter doesn't read them yet);
   - a region without `Metadata` taking no boot script, and the region capability names;
   - tag cleanup after a delete (unit-tested only: the live test's token lacked the account scope);
@@ -72,6 +74,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - snapshots and image transfers (`images.regional`, `images.copy`, `images.snapshotReboots`, `carriers.image`), and a pending snapshot in the listing;
   - the stock signal (`stock`) and the catalog's limits (`quotas`);
   - outbound rules, and the allow-all outbound rules echoed back (`firewalls.outbound`); ICMP rules without ports and `"0"` ports;
+  - deny all outbound, `outbound: []`, as a firewall with no outbound rules (`firewalls.denyAllOutbound`);
   - the SSH key carrier (`carriers.sshKey`), not checked live, and a droplet's keys read back;
   - a region without `metadata` taking no boot script;
   - a droplet deleted while its firewall stays: the selector tag is kept (unit-tested only; live, the firewall went first);

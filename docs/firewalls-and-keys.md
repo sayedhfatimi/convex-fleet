@@ -29,9 +29,9 @@ A firewall is a name and its rules; a key set is a name and its public keys:
 - A rule ([`FirewallRule`](reference/types.md#firewallrule)) is a protocol (`tcp`, `udp` or `icmp`), the ports (`"22"`, or a range such as `"8000-8100"`; absent, every port) and its sources as CIDRs.
 - `outbound` is optional, and means the same on every provider; on an outbound rule, the CIDRs are the destinations.
   - Omitted: the provider's default, all outbound traffic allowed.
-  - `outbound: []`: all outbound traffic denied. Linode drops all outbound, AWS revokes the security group's default allow-all egress, and DigitalOcean gets a firewall with no outbound rules. Hetzner allows all outbound when a firewall has no outbound rules, so it can't express this: it is refused with `CAPABILITY "firewalls.outbound"` before any request.
+  - `outbound: []`: all outbound traffic denied. Linode drops all outbound, AWS revokes the security group's default allow-all egress, and DigitalOcean gets a firewall with no outbound rules. Hetzner allows all outbound when a firewall has no outbound rules, so it can't express this (`firewalls.denyAllOutbound` is `false`): a create there is refused at the call with `CAPABILITY "firewalls.outbound"`, before any write or request.
   - A list of rules: outbound traffic to those destinations only.
-  - Vultr's firewall groups take no outbound side at all, so a firewall that declares `outbound` (rules or `[]`) can't be made on Vultr (`CAPABILITY "firewalls.outbound"`), and a region's Vultr candidates are skipped for a create that names it. A region's Hetzner candidates aren't skipped for `[]`: the create there fails with that `CAPABILITY`, so don't put Hetzner in a region whose creates name such a firewall.
+  - Vultr's firewall groups take no outbound side at all, so a firewall that declares `outbound` (rules or `[]`) can't be made on Vultr (`CAPABILITY "firewalls.outbound"`), and a region's Vultr candidates are skipped for a create that names it. A region's Hetzner candidates are skipped the same way for a create naming a firewall with `outbound: []`, and the create goes to the next candidate that can deny all outbound.
 - Names must be unique among firewalls, and among key sets; the constructor refuses a duplicate.
 
 ## Made where they are needed
@@ -61,7 +61,7 @@ How a firewall reaches a server is the adapter's business: named in the create o
 
 ## Kept to the declared rules
 
-Change a firewall's rules in the declarations and deploy: the next [`tick`](reference/background.md#tick) finds every copy made from an older declaration and updates its rules at the provider. An update the provider refuses is noted on the row's `failure` and retried with a growing pause, up to an hour apart, until it lands. An adopted firewall's rules are never rewritten: they are its owner's ([Adoption](adoption.md)).
+Change a firewall's rules in the declarations and deploy: the next [`tick`](reference/background.md#tick) finds every copy made from an older declaration and updates its rules at the provider. An update the provider refuses is noted on the row's `failure` and retried with a growing pause, up to an hour apart, until it lands. One that can never land is retried the same way: a Hetzner firewall already made, then declared with `outbound: []`, fails each update with `CAPABILITY "firewalls.outbound"` (only creates are checked at the call), so give it outbound rules again, or declare a new firewall. An adopted firewall's rules are never rewritten: they are its owner's ([Adoption](adoption.md)).
 
 While two deployed versions of the app with different rules for one firewall both run (a rollout), each one's calls queue an update back to its own rules, so the rules flap until the old version stops calling. Finish a rollout before you judge a firewall's rules.
 

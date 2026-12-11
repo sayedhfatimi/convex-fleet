@@ -353,7 +353,7 @@ export type FirewallDecl = {
 A declared firewall: its name, inbound rules and optional outbound rules. The same rule holds on every provider:
 
 - `outbound` omitted: the provider's default, all outbound traffic allowed.
-- `outbound: []`: all outbound traffic denied. A provider that can't express that refuses it with `CAPABILITY "firewalls.outbound"` before any request (Hetzner and Vultr).
+- `outbound: []`: all outbound traffic denied. A provider that can't express that (`firewalls.denyAllOutbound` false: Hetzner and Vultr) refuses it with `CAPABILITY "firewalls.outbound"` at the call, before any write or request, and a region create skips that candidate.
 - A list of rules: outbound traffic to those destinations only, on a provider that takes outbound rules.
 
 ### `FirewallRule`
