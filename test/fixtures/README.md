@@ -107,6 +107,9 @@ values throughout, public addresses from the documentation ranges.
 | `gcp/zonesList.json` | Built: `zones.list`'s `compute#zoneList`, three zones `UP` and one `DOWN`. |
 | `gcp/machineTypesAggregatedList.json` | Built: `machineTypes.aggregatedList`'s `compute#machineTypeAggregatedList` over three zones and a warning scope: a shared-core type (`isSharedCpu`), x86 types, an `ARM64` type, an Arm type without an `architecture` field, a type with `accelerators`, and a type deprecated in every zone it is in, each zone with its own dates. |
 | `gcp/projectsGet.json` | Built: `projects.get`'s `compute#project`, with its project-wide `quotas[]` (`metric`, `limit`, `usage`). |
+| `gcp/regionsGet.quotaWarning.json` | Built: `regions.get`'s `compute#region` for us-central1 with an empty `quotas[]` and the documented `quotaStatusWarning` (`code`, `message`, `data[]`; sample values), as Google returns when it can't read a region's quotas. |
+| `gcp/networksGet.auto.json` | Built: `networks.get`'s `compute#network`, an auto-mode network (`autoCreateSubnetworks: true`) listing one subnetwork per region as full URLs. UNVERIFIED until a `networks.get` reply is recorded. |
+| `gcp/networksGet.custom.json` | Built: a custom-mode network (`autoCreateSubnetworks: false`) with two subnetworks in us-central1 and one in europe-west4. UNVERIFIED likewise. |
 | `gcp/servicesSkusList.json` | Built from the Cloud Billing Catalog API reference: one `services.skus.list` page of Compute Engine's SKUs (service `6F81-5844-456A`), with descriptions after the SKU names Google's pricing pages use and sample prices, not Google's: E2, N1 predefined and N2 core and RAM SKUs per region, an ambiguous pair, a core with no RAM, and Spot, commitment, sole-tenancy, custom, extended-memory and GPU SKUs that must never match. |
 
 ### GCP, recorded

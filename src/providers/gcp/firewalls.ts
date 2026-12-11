@@ -24,6 +24,7 @@ import {
   compute,
   gcpName,
   listPage,
+  networkOf,
   orNull,
   timeOf,
 } from "./http.js";
@@ -45,11 +46,13 @@ const isAmbiguous = (e: Parameters<typeof classify>[0]) => {
  * every rule targets the group's selector network tag
  * (`convex-fleet-fw-<row token>`, the group's `providerId`), is named
  * `<selector>-<part>`, and ends its description in the carrier (rules have
- * no labels). Ingress: one allow per declared rule and address family at
- * priority 1000, and a deny-all at 65000, which overrides the `default`
- * network's 65534 allows. Egress: rules and a deny-all likewise; `[]`
- * the deny-all only; omitted, an explicit allow-all at 1000, so two
- * firewalls on one server keep the union of what they allow.
+ * no labels), and is made on the account's network (`gcp.network`, else
+ * `default`; `update` never moves a rule between networks). Ingress: one
+ * allow per declared rule and address family at priority 1000, and a
+ * deny-all at 65000, which overrides the `default` network's 65534
+ * allows. Egress: rules and a deny-all likewise; `[]` the deny-all only;
+ * omitted, an explicit allow-all at 1000, so two firewalls on one server
+ * keep the union of what they allow.
  */
 
 /** The selector tag's prefix; a group's rules are named after it. */
@@ -62,8 +65,6 @@ export const DENY_PRIORITY = 65_000;
 
 /** Pages of firewall rules read: a project's rule quota is a few hundred. */
 const LIST_CAP = 10;
-
-const NETWORK = "global/networks/default";
 
 /** The selector tag (and group id) for a row token. */
 export function selectorFor(token: string): string {
@@ -101,11 +102,15 @@ function protocolOf(r: FirewallRule, family: Family): Protocol {
     : { IPProtocol, ports: [r.ports] };
 }
 
-/** The rules a declaration becomes, by name: the group's desired state. */
+/**
+ * The rules a declaration becomes, by name: the group's desired state, on
+ * `network` (a network's name; the `default` network unless given).
+ */
 export function rulesFor(
   selector: string,
   description: string,
   rules: FirewallRules,
+  network = "default",
 ): RawRule[] {
   const out: RawRule[] = [];
   const base = (
@@ -115,7 +120,7 @@ export function rulesFor(
     ranges: string[],
   ): RawRule => ({
     name: gcpName(`${selector}-${part}`),
-    network: NETWORK,
+    network: `global/networks/${gcpName(network)}`,
     direction,
     priority,
     targetTags: [selector],
@@ -404,7 +409,7 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   async create(ctx: AdapterContext, i: CreateFirewallInput) {
     const selector = selectorFor(i.token);
     const description = nameWithCarrier(i.name, i.fleetId, i.token);
-    const rules = rulesFor(selector, description, i);
+    const rules = rulesFor(selector, description, i, networkOf(ctx));
     const made: string[] = [];
     const budget = waitBudget();
     try {
@@ -464,7 +469,7 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
     }
     // In `rulesFor`'s order: deny-alls before allows, so an update cut
     // short fails closed.
-    const want = rulesFor(selector, description, rules);
+    const want = rulesFor(selector, description, rules, networkOf(ctx));
     const byName = new Map(have.map((r) => [r.name, r]));
     const budget = waitBudget();
     for (const rule of want) {

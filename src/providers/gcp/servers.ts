@@ -26,6 +26,7 @@ import {
   gcpName,
   lastSegment,
   listPage,
+  networkOf,
   orNull,
   regionOf,
   regionOfLocation,
@@ -183,18 +184,70 @@ function getRaw(ctx: AdapterContext, id: string): Promise<RawInstance> {
   return compute<RawInstance>(ctx, "GET", instancePath(id));
 }
 
+/** A subnetwork URL's region and name (`…/regions/<r>/subnetworks/<s>`). */
+const SUBNETWORK =
+  /\/regions\/([a-z][-a-z0-9]*)\/subnetworks\/([a-z](?:[-a-z0-9]*[a-z0-9])?)$/;
+
+/** A server's network interface, before its access config. */
+type Nic = { network: string; subnetwork?: string };
+
 /**
- * The `default` network, read before an insert (settled, contract item 6:
- * no other network in 0.2.0). A project without one is `VALIDATION`.
+ * The network a server in `zone` goes on, read before the insert.
+ * Without the account's `gcp` options, the project's `default` network, as
+ * in 0.2.0 (no subnetwork sent; a project without it is `VALIDATION`).
+ * With them, `gcp.network`, and a subnetwork in the zone's region:
+ * `gcp.subnetworks[region]` if declared, else the only one the network
+ * lists there (an auto-mode network has one per region); none, or
+ * several, is `VALIDATION` naming `gcp.subnetworks`. A legacy (non-VPC)
+ * network lists none, so it is refused here.
  */
-async function requireDefaultNetwork(ctx: AdapterContext): Promise<void> {
-  const got = await orNull(compute(ctx, "GET", "global/networks/default"));
+async function networkFor(ctx: AdapterContext, zone: string): Promise<Nic> {
+  const gcp = ctx.account?.gcp;
+  if (gcp === undefined) {
+    const got = await orNull(compute(ctx, "GET", "global/networks/default"));
+    if (got === null) {
+      throw new FleetError(
+        "VALIDATION",
+        "this GCP project has no `default` network; convex-fleet creates servers only on it",
+      );
+    }
+    return { network: "global/networks/default" };
+  }
+  const name = networkOf(ctx);
+  const network = `global/networks/${name}`;
+  const got = await orNull(
+    compute<{ subnetworks?: unknown }>(ctx, "GET", network),
+  );
   if (got === null) {
     throw new FleetError(
       "VALIDATION",
-      "this GCP project has no `default` network; convex-fleet creates servers only on it",
+      `this GCP project has no network "${name}" (gcp.network)`,
     );
   }
+  const region = regionOf(zone);
+  const declared = gcp.subnetworks?.[region];
+  if (declared !== undefined) {
+    return {
+      network,
+      subnetwork: `regions/${region}/subnetworks/${gcpName(declared)}`,
+    };
+  }
+  const listed = (Array.isArray(got.subnetworks) ? got.subnetworks : [])
+    .map((url) => (typeof url === "string" ? SUBNETWORK.exec(url) : null))
+    .filter((m) => m !== null && m[1] === region)
+    .map((m) => m?.[2] as string);
+  if (listed.length === 1) {
+    return {
+      network,
+      subnetwork: `regions/${region}/subnetworks/${listed[0]}`,
+    };
+  }
+  throw new FleetError(
+    "VALIDATION",
+    listed.length === 0
+      ? `GCP network "${name}" has no subnetwork in ${region} (a legacy network has none); name one in gcp.subnetworks`
+      : `GCP network "${name}" has ${listed.length} subnetworks in ${region}; name one in gcp.subnetworks`,
+  );
 }
 
 const POWER = { on: "start", off: "stop", reboot: "reset" } as const;
@@ -270,19 +323,16 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
             },
           },
         ],
-        networkInterfaces: [
-          {
-            network: "global/networks/default",
-            accessConfigs: [accessConfig],
-          },
-        ],
+        // Set once the network is read, below (in this key's place).
+        networkInterfaces: [],
         labels: { [GCP_LABEL_FLEET]: i.fleetId, [GCP_LABEL_TOKEN]: i.token },
         serviceAccounts: [],
       };
       if (tags.length > 0) body.tags = { items: [...new Set(tags)] };
       if (metadata.length > 0) body.metadata = { items: metadata };
       try {
-        await requireDefaultNetwork(ctx);
+        const nic = await networkFor(ctx, zone);
+        body.networkInterfaces = [{ ...nic, accessConfigs: [accessConfig] }];
       } catch (e) {
         throw beforeInsert(e, classify);
       }

@@ -10,6 +10,10 @@
  * - `instancesAggregatedList`: `instances.aggregatedList`'s
  *   `compute#instanceAggregatedList`, with a `NO_RESULTS_ON_PAGE` warning
  *   scope.
+ * - `networksGet.auto` / `.custom`: the `compute#network` resource
+ *   (`networks.get`), auto mode (one subnetwork per region, full URLs in
+ *   `subnetworks[]`) and custom mode (two in us-central1). UNVERIFIED: no
+ *   `networks.get` reply has been recorded yet (plan Task 9 (c)).
  * - Operations (`doneOp`) are the `compute#operation` resource; errors
  *   (`googleError`) Google's JSON error shape.
  */
@@ -379,6 +383,112 @@ describe("servers.create", () => {
     await expect(servers.create(ctx, input())).rejects.toThrow(
       /this GCP project has no `default` network/,
     );
+  });
+
+  describe("a declared network (ctx.account.gcp)", () => {
+    const account = (gcp: {
+      network: string;
+      subnetworks?: Record<string, string>;
+    }) => ({
+      account: { id: "g", provider: "gcp" as const, gcp },
+    });
+    const network = (reply: Expected["reply"], status?: number): Expected => ({
+      method: "GET",
+      path: "global/networks/net1",
+      reply,
+      ...(status === undefined ? {} : { status }),
+    });
+    const insert = (subnetwork: string): Expected => ({
+      method: "POST",
+      path: `zones/${ZONE}/instances`,
+      body: insertBody({
+        networkInterfaces: [
+          {
+            network: "global/networks/net1",
+            subnetwork,
+            accessConfigs: [{ type: "ONE_TO_ONE_NAT", name: "External NAT" }],
+          },
+        ],
+      }),
+      reply: doneOp({ zone: ZONE }),
+    });
+    const read: Expected = {
+      method: "GET",
+      path: `zones/${ZONE}/instances/${NAME}`,
+      reply: "instancesGet",
+    };
+    const refused = async (
+      over: ReturnType<typeof account>,
+      reply: Expected["reply"],
+      status?: number,
+    ) => {
+      const { ctx, left } = stub([network(reply, status)], over);
+      const e = await servers.create(ctx, input()).catch((x: unknown) => x);
+      expect(left()).toBe(0);
+      return e as FleetError;
+    };
+
+    test("an auto-mode network's one subnetwork in the zone's region", async () => {
+      const { ctx, left } = stub(
+        [
+          network("networksGet.auto"),
+          insert("regions/us-central1/subnetworks/net1"),
+          read,
+        ],
+        account({ network: "net1" }),
+      );
+      await servers.create(ctx, input());
+      expect(left()).toBe(0);
+    });
+
+    test("a declared subnetwork for the region wins, whatever the network lists", async () => {
+      const { ctx, left } = stub(
+        [
+          network("networksGet.custom"),
+          insert("regions/us-central1/subnetworks/sub1"),
+          read,
+        ],
+        account({ network: "net1", subnetworks: { "us-central1": "sub1" } }),
+      );
+      await servers.create(ctx, input());
+      expect(left()).toBe(0);
+    });
+
+    test("several subnetworks in the region and none declared: VALIDATION, no insert", async () => {
+      const e = await refused(
+        account({ network: "net1" }),
+        "networksGet.custom",
+      );
+      expect(e.data).toEqual({
+        code: "VALIDATION",
+        message:
+          'GCP network "net1" has 2 subnetworks in us-central1; name one in gcp.subnetworks',
+      });
+    });
+
+    test("no subnetwork in the region (or a legacy network): VALIDATION, no insert", async () => {
+      const e = await refused(account({ network: "net1" }), {
+        kind: "compute#network",
+        name: "net1",
+      });
+      expect(e.data).toEqual({
+        code: "VALIDATION",
+        message:
+          'GCP network "net1" has no subnetwork in us-central1 (a legacy network has none); name one in gcp.subnetworks',
+      });
+    });
+
+    test("a missing network is VALIDATION naming it", async () => {
+      const e = await refused(
+        account({ network: "net1" }),
+        googleError(404, "notFound", "not found"),
+        404,
+      );
+      expect(e.data).toEqual({
+        code: "VALIDATION",
+        message: 'this GCP project has no network "net1" (gcp.network)',
+      });
+    });
   });
 
   test("refused before any request", async () => {

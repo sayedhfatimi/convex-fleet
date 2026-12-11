@@ -334,6 +334,15 @@ export function timeOf(s: unknown): number | undefined {
   return Number.isFinite(t) ? t : undefined;
 }
 
+/**
+ * The account's VPC network, by name: `gcp.network` where its declaration
+ * names one, else the project's `default` network.
+ */
+export function networkOf(ctx: AdapterContext): string {
+  const network = ctx.account?.gcp?.network;
+  return network === undefined ? "default" : gcpName(network);
+}
+
 /** `name` itself, or `VALIDATION` naming why: GCP names start with a letter. */
 export function gcpName(name: string): string {
   if (!GCP_NAME.test(name)) {

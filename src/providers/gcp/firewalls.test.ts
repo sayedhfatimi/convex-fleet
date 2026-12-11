@@ -511,6 +511,105 @@ describe("firewalls.update", () => {
   });
 });
 
+describe("a declared network (ctx.account.gcp)", () => {
+  const net1 = {
+    account: { id: "g", provider: "gcp" as const, gcp: { network: "net1" } },
+  };
+  const onNet1 = <T extends { network?: string }>(r: T) => ({
+    ...r,
+    network: "global/networks/net1",
+  });
+
+  test("rulesFor puts every rule on the network it is given, else default", () => {
+    const decl = {
+      inbound: [{ protocol: "tcp" as const, sources: ["0.0.0.0/0"] }],
+    };
+    expect(new Set(rulesFor(SEL, DESC, decl).map((r) => r.network))).toEqual(
+      new Set(["global/networks/default"]),
+    );
+    expect(
+      new Set(rulesFor(SEL, DESC, decl, "net1").map((r) => r.network)),
+    ).toEqual(new Set(["global/networks/net1"]));
+  });
+
+  test("create makes the group on the account's network", async () => {
+    const decl = {
+      inbound: [
+        { protocol: "tcp" as const, ports: "22", sources: ["0.0.0.0/0"] },
+      ],
+    };
+    const want = rulesFor(SEL, DESC, decl).map(onNet1);
+    const denies = want.filter((r) => r.denied);
+    const allows = want.filter((r) => !r.denied);
+    const { ctx, left } = stub(
+      [...denies, ...allows].map((r) => ({
+        method: "POST",
+        path: "global/firewalls",
+        body: r,
+        reply: doneOp({}),
+      })),
+      net1,
+    );
+    await firewalls.create(ctx, {
+      ...decl,
+      name: "web",
+      fleetId: FLEET,
+      token: T_FW,
+    });
+    expect(left()).toBe(0);
+  });
+
+  test("update inserts a missing rule on the account's network, and never patches one only for its network", async () => {
+    // The listed group is on `default`; the account now names net1. Its
+    // matching rules stay where they are; a newly declared rule goes on
+    // net1, so the group is split (documented: declare a new account).
+    const want = rulesFor(
+      SEL,
+      DESC,
+      {
+        inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+        outbound: [],
+      },
+      "net1",
+    );
+    const byName = (n: string) => want.find((r) => r.name === `${SEL}-${n}`);
+    const { ctx, left } = stub(
+      [
+        LIST,
+        {
+          method: "POST",
+          path: "global/firewalls",
+          body: byName("outdenyv4"),
+          reply: doneOp({}),
+        },
+        {
+          method: "POST",
+          path: "global/firewalls",
+          body: byName("outdenyv6"),
+          reply: doneOp({}),
+        },
+        {
+          method: "DELETE",
+          path: `global/firewalls/${SEL}-outallv4`,
+          reply: accepted,
+        },
+        {
+          method: "DELETE",
+          path: `global/firewalls/${SEL}-outallv6`,
+          reply: accepted,
+        },
+      ],
+      net1,
+    );
+    expect(byName("outdenyv4")?.network).toBe("global/networks/net1");
+    await firewalls.update(ctx, SEL, {
+      inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+      outbound: [],
+    });
+    expect(left()).toBe(0);
+  });
+});
+
 describe("attach, detach and delete", () => {
   test("attach adds the selector tag with the fingerprint; detach removes it", async () => {
     const { ctx } = stub([
