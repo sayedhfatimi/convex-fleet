@@ -448,8 +448,10 @@ async function syncFirewalls(
 /**
  * Brings a firewall row (this fleet's, not adopted) to its declaration
  * (`hash`, its `firewallHash`). Already there: nothing to send, and a
- * refusal it carried is cleared. A declaration its provider can never take
- * (`lacking`) is not sent (`refuseForGood`). The first time, the row is
+ * refusal of other rules it carried (its `failure`, refusal mark and
+ * backoff count) is cleared, once any backoff of it is over. A
+ * declaration its provider can never take (`lacking`) is not sent
+ * (`refuseForGood`). The first time, the row is
  * marked refused (`refusedDeclHash`), the reason goes on `failure`, any
  * recheck is dropped and `updateRefused` is raised (once per declaration,
  * `reportedDeclHashes`). Refused again, a recheck and backoff that another
@@ -475,10 +477,19 @@ async function toDeclaration(
         nextCheckAt: undefined,
         reportedDeclHashes: [],
       });
-    } else if (row.refusedDeclHash !== undefined) {
+    } else if (
+      (row.refusedDeclHash !== undefined ||
+        row.failure !== undefined ||
+        row.updateFailures !== undefined) &&
+      !backingOff(row)
+    ) {
+      // A refusal of another declaration's rules, which no longer apply.
+      // One still backing off keeps its reason until it is due (a rollout
+      // may push that declaration again); `tick` then rechecks the row.
       await ctx.db.patch(row._id, {
         refusedDeclHash: undefined,
         failure: undefined,
+        updateFailures: undefined,
       });
     }
     return "current";
@@ -504,6 +515,13 @@ async function toDeclaration(
   }
   await enqueueUpdate(ctx, row, config.hash, force);
   return "queued";
+}
+
+/** Whether a firewall row's refused update is backing off, not yet due. */
+function backingOff(row: Doc<"resources">): boolean {
+  return (
+    row.updateFailures !== undefined && (row.nextCheckAt ?? 0) > Date.now()
+  );
 }
 
 /**
@@ -561,9 +579,7 @@ async function refuseForGood(
     // Another declaration's refused update is backing off: the row keeps
     // that reason until it is due (and is not marked refused, so should
     // that update land, nothing stale is left on it).
-    const backingOff =
-      row.updateFailures !== undefined && (row.nextCheckAt ?? 0) > Date.now();
-    if (backingOff) return;
+    if (backingOff(row)) return;
     if (row.refusedDeclHash !== hash || row.failure !== reason) {
       await ctx.db.patch(row._id, { refusedDeclHash: hash, failure: reason });
     }
