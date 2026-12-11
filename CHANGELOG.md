@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.1 (unreleased)
+## 0.2.1 (2026-12-11)
 
 - **Rules a provider can take are no longer held up by 0.1.2's retries of rules it can't.** A firewall 0.1.2 left retrying a declaration its provider could never take (on Hetzner, `outbound: []`), backing off up to an hour, made rules it can take, declared in the same deploy, wait out that backoff. The new rules are now sent at the first `tick` or call after the upgrade; should the provider refuse them, they back off as any refused update does.
 - **A rollout's refused declaration no longer hides why the other is failing.** While two deployed versions of the app both run, one declaring rules the provider can't take and the other rules it can, an update of the second version's rules that is backing off a refusal (expired credentials, say) keeps that refusal's reason on the row's `failure`; before, each call of the first version replaced it with the `CAPABILITY` reason until the rollout ended. Once the backoff is over and the first version's rules are still the ones declared, the row shows the `CAPABILITY` reason as before ([Firewalls and keys](https://convex-fleet.dev/firewalls-and-keys/#kept-to-the-declared-rules)).
