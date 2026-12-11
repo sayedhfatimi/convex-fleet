@@ -143,7 +143,7 @@ The component calls each provider's HTTP API directly with `fetch`; there is no 
 - **DigitalOcean:** a personal access token with read and write.
 - **Google Compute Engine (GCP):** a service account, as its JSON key file's text (`serviceAccountKey`), or as an OAuth access token your app mints for it (`accessToken`, with the `projectId` it acts on). With a key, the project is the key's `project_id` unless `projectId` names another.
 
-The scopes above follow each provider's documentation; the live tests (2026-12-10, [Verified live](verified-live.md)) ran with them. One gap showed: a Linode token without the account scope can't read or delete tags, so it leaves deleted resources' empty `convex-fleet-token:` tags behind ([Providers](providers/README.md#notes-by-provider)).
+The scopes above follow each provider's documentation; the live tests (2026-12-10, [Verified live](verified-live.md)) ran with them, on every provider but GCP, whose live test hasn't run. One gap showed: a Linode token without the account scope can't read or delete tags, so it leaves deleted resources' empty `convex-fleet-token:` tags behind ([Providers](providers/README.md#notes-by-provider)).
 
 ## Simulated accounts
 

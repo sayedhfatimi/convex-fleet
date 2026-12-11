@@ -12,7 +12,8 @@ export const GCP_CAPABILITIES: Capabilities = deepFreeze({
   // (`accessConfigs[0].natIP`), so there is no window with an ephemeral
   // IP. The pin is the exact zone the address was asked for.
   reservedIps: { attach: "atCreate", pinsLocation: true },
-  // VPC firewall rules and project images are global; SSH keys go inline.
+  // VPC firewall rules are global, so declared firewalls are made once per
+  // account; key sets go inline and make no provider object.
   scope: { firewall: "account", sshKey: "account" },
   // A declared firewall is a group of VPC firewall rules applying to
   // instances that carry its selector network tag; egress rules and a

@@ -352,6 +352,14 @@ describe("GCP credentials from the app's handle", () => {
     ["a key with an empty project", { serviceAccountKey: KEY, projectId: "" }],
     ["an access token with no project", { accessToken: "ya29.x" }],
     ["an empty access token", { accessToken: "", projectId: "p" }],
+    [
+      "a key mixed with an access token",
+      { serviceAccountKey: KEY, accessToken: "ya29.x" },
+    ],
+    [
+      "a token mixed with an access token",
+      { token: "t", accessToken: "a", projectId: "p" },
+    ],
   ] as const) {
     test(`${what} fails the row CREDENTIALS`, async () => {
       const s = setup({ provider: "gcp" });
@@ -359,7 +367,8 @@ describe("GCP credentials from the app's handle", () => {
       const id = await s.created();
       expect(await s.row(id)).toMatchObject({
         status: "failed",
-        failure: expect.stringMatching(/^CREDENTIALS: /),
+        failure:
+          'CREDENTIALS: credentials callback returned no usable credentials for account "main"',
       });
       expect(s.fake.calls).toEqual([]);
     });

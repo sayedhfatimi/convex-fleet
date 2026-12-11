@@ -346,7 +346,7 @@ Live test: not yet run.
 | Protection                              |               | unit-tested only |
 | Usage against real billing              |               | unit-tested only |
 
-GCP's live test hasn't run, so no row is proven live: every one rests on the adapter's suite, against Google's documented replies.
+GCP's live test hasn't run, so no row is proven live: every one rests on the adapter's and the component's suites.
 
 ## Notes by provider
 

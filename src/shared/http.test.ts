@@ -435,6 +435,16 @@ describe("credentialSecrets", () => {
     ).toEqual(["k", "s", "t"]);
   });
 
+  test("every secret field of an object mixing shapes", () => {
+    expect(
+      credentialSecrets({
+        token: "x",
+        accessToken: "t",
+        projectId: "p",
+      } as never),
+    ).toEqual(["x", "t"]);
+  });
+
   test("a GCP access token", () => {
     expect(
       credentialSecrets({ accessToken: "ya29.tok", projectId: "proj-1" }),

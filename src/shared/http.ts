@@ -73,14 +73,25 @@ export type ProviderFetchOptions = {
  * it would hold it), never its project id.
  */
 export function credentialSecrets(c: ProviderCredentials): string[] {
-  if ("token" in c) return [c.token];
-  if ("accessToken" in c) return [c.accessToken];
-  if ("serviceAccountKey" in c) {
-    return [c.serviceAccountKey, ...privateKeyOf(c.serviceAccountKey)];
+  // Every secret field present, whatever the shape, so an object carrying
+  // two shapes' fields is scrubbed of both.
+  const o = c as Record<string, unknown>;
+  const out: string[] = [];
+  for (const field of [
+    "token",
+    "accessKeyId",
+    "secretAccessKey",
+    "sessionToken",
+    "accessToken",
+    "serviceAccountKey",
+  ]) {
+    const v = o[field];
+    if (typeof v === "string" && v !== "") out.push(v);
   }
-  return [c.accessKeyId, c.secretAccessKey, c.sessionToken].filter(
-    (s): s is string => typeof s === "string",
-  );
+  if (typeof o.serviceAccountKey === "string") {
+    out.push(...privateKeyOf(o.serviceAccountKey));
+  }
+  return out;
 }
 
 /** A key file's `private_key`, if the text parses and holds one. */

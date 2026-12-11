@@ -263,9 +263,9 @@ const EXPECTED_STATUS: Record<ProviderName, "supported" | "experimental"> = {
 /** How a line names each adapter, for the status checks. */
 const NAMED: Record<ProviderName, RegExp> = {
   hetzner: /\bhetzner\b/i,
-  aws: /\baws\b/i,
+  aws: /\b(aws|amazon)\b/i,
   vultr: /\bvultr\b/i,
-  linode: /\blinode\b/i,
+  linode: /\b(linode|akamai)\b/i,
   digitalocean: /\bdigitalocean\b/i,
   gcp: /\b(gcp|google)\b/i,
 };
@@ -496,7 +496,41 @@ function statusLines(markdown: string): string[] {
   return found;
 }
 
+/** Words naming every adapter, or adapters in general, rather than one. */
+const EVERY_ADAPTER = /\b(all (five|six)|every adapter|adapters)\b/i;
+
+/**
+ * Whether a line names only experimental adapters: one of `experimental`,
+ * no other adapter, and no adapters in general.
+ */
+function experimentalOnly(line: string, experimental: ProviderName[]) {
+  return (
+    experimental.some((p) => NAMED[p].test(line)) &&
+    !PROVIDERS.some((p) => !experimental.includes(p) && NAMED[p].test(line)) &&
+    !EVERY_ADAPTER.test(line)
+  );
+}
+
 describe("adapter status", () => {
+  test("only a line naming experimental adapters alone may call one experimental", () => {
+    const ok = [
+      "The GCP adapter (Google Compute Engine) is experimental until its live test passes.",
+      "| `gcp` | Google Compute Engine | experimental | a key |",
+    ];
+    const refused = [
+      "All six adapters are experimental, GCP included.",
+      "Every adapter is experimental (GCP too).",
+      "GCP and Amazon EC2 are experimental.",
+      "GCP and Akamai's adapters stay experimental.",
+      "Vultr is experimental.",
+    ];
+    for (const line of ok)
+      expect(experimentalOnly(line, ["gcp"]), line).toBe(true);
+    for (const line of refused) {
+      expect(experimentalOnly(line, ["gcp"]), line).toBe(false);
+    }
+  });
+
   const STATUS =
     "supported, with the capabilities proven live listed per provider";
 
@@ -574,9 +608,7 @@ describe("adapter status", () => {
     const supported = PROVIDERS.filter(
       (p) => EXPECTED_STATUS[p] === "supported",
     );
-    const allowed = (line: string) =>
-      experimental.some((p) => NAMED[p].test(line)) &&
-      !supported.some((p) => NAMED[p].test(line));
+    const allowed = (line: string) => experimentalOnly(line, experimental);
     const texts: [string, string][] = [
       ["README.md", pages["../../README.md"] ?? ""],
       ["CHANGELOG.md", changelog ?? ""],

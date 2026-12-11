@@ -77,9 +77,20 @@ export async function renderBootScript(
 
 const isText = (x: unknown): x is string => typeof x === "string" && x !== "";
 
+/** The secret field each credential shape is told apart by. */
+const SHAPE_FIELDS = [
+  "token",
+  "accessKeyId",
+  "serviceAccountKey",
+  "accessToken",
+] as const;
+
 function isProviderCredentials(x: unknown): x is ProviderCredentials {
   if (typeof x !== "object" || x === null) return false;
   const c = x as Record<string, unknown>;
+  // One shape only: an object carrying two shapes' fields could be read
+  // as one here and used as the other by an adapter.
+  if (SHAPE_FIELDS.filter((f) => f in c).length !== 1) return false;
   if ("token" in c) return isText(c.token);
   // GCP: the key's JSON is parsed by the adapter, not here.
   if ("serviceAccountKey" in c) {
