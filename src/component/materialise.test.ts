@@ -848,6 +848,38 @@ describe("declared firewalls and key sets", () => {
     expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
   });
 
+  test("a row 0.1.2 left backing off a capability refusal is cleared when declared back to the rules it has", async () => {
+    // Under 0.1.2 the rules landed, then outbound [] was declared and
+    // refused, backing off. After the upgrade the app declares the rules
+    // the row already has.
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    await s.inComponent((ctx) =>
+      ctx.db.patch(fw?._id as string, {
+        failure:
+          "CAPABILITY: Hetzner firewalls can't deny all outbound traffic: with no outbound rules, all outbound is allowed",
+        updateFailures: 5,
+        nextCheckAt: Date.now() + HOUR,
+      }),
+    );
+    for (let i = 0; i < 3; i++) {
+      await s.t.run((ctx) => s.fleet.tick(ctx));
+      await s.settle();
+      await s.advance(HOUR);
+    }
+    expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
+    const after = await s.row(fw?._id as string);
+    expect(after?.declHash).toEqual(fw?.declHash);
+    expect(after?.failure).toBeUndefined();
+    expect(after?.updateFailures).toBeUndefined();
+    expect(after?.nextCheckAt).toBeUndefined();
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
+  });
+
   test("a capability backoff is passed over once: a refusal after it backs off", async () => {
     // Should the provider refuse rules its capabilities say it takes, that
     // refusal backs off like any other, not one send per config push.

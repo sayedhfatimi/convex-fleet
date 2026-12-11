@@ -466,7 +466,16 @@ async function toDeclaration(
   force: boolean,
 ): Promise<"current" | "refused" | "queued"> {
   if (row.declHash === hash) {
-    if (row.refusedDeclHash !== undefined) {
+    if (leftByCapability(row)) {
+      // 0.1.2's retrying of rules since declared away: nothing is due.
+      await ctx.db.patch(row._id, {
+        refusedDeclHash: undefined,
+        failure: undefined,
+        updateFailures: undefined,
+        nextCheckAt: undefined,
+        reportedDeclHashes: [],
+      });
+    } else if (row.refusedDeclHash !== undefined) {
       await ctx.db.patch(row._id, {
         refusedDeclHash: undefined,
         failure: undefined,
