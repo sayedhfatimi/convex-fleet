@@ -545,7 +545,8 @@ async function shedRefusals(
   const legacy =
     row.refusedDeclHash !== undefined &&
     row.updateFailure === undefined &&
-    row.failure?.startsWith("CAPABILITY:") === true;
+    row.failure?.startsWith("CAPABILITY:") === true &&
+    !backingOff(row);
   if (row.refusedDeclHash !== undefined) patch.refusedDeclHash = undefined;
   if (shed || legacy) {
     patch.failure = undefined;
@@ -575,7 +576,8 @@ function backingOff(row: Doc<"resources">): boolean {
 /**
  * Whether a firewall row's count of refused updates in a row is stale: no
  * refusal for `UPDATE_FAILURES_STALE_MS`, and none backing off. A count
- * written before 0.3.1 (no `updateFailedAt`) is kept, as then.
+ * written before 0.3.1 (no `updateFailedAt`) is not stale until
+ * `shedRefusals` has given it a time.
  */
 function staleFailures(row: Doc<"resources">): boolean {
   return refusedLongAgo(row) && !backingOff(row);

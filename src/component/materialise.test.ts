@@ -1451,6 +1451,28 @@ describe("a firewall declared back to the rules it has", () => {
     expect((await s.row(id))?.failure).toEqual(refused?.failure);
   });
 
+  test("a 0.3.0 refusal mark over a reason still backing off keeps the reason", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    // As 0.3.0 could leave it: another declaration's mark, and an update
+    // refused at run time with a CAPABILITY reason, backing off.
+    const reason = "CAPABILITY: the adapter refused it at run time";
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        refusedDeclHash: "another",
+        failure: reason,
+        updateFailures: 1,
+        nextCheckAt: Date.now() + UPDATE_GUARD_MS,
+        reportedDeclHashes: ["another"],
+      }),
+    );
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(reason);
+  });
+
   test("an update's own ownership refusal stays", async () => {
     const s = setup({ options: { firewalls: [WEB] } });
     await s.created({ firewalls: ["web"] });
