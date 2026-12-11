@@ -749,6 +749,12 @@ export type FleetEvent =
   | { type: "deleteRefused"; id: string; reason: string }
   /** A delete ran out of retries; it is rechecked slowly. */
   | { type: "deleteStuck"; id: string; reason: string }
+  /**
+   * A firewall's rules update can never succeed (its provider lacks a
+   * capability the declaration needs): it is not sent, and is tried again
+   * only once the firewall's declaration changes.
+   */
+  | { type: "updateRefused"; id: string; reason: string }
   /** The sweep deleted a provider resource (`id`: its row, if it had one). */
   | {
       type: "sweepDeleted";

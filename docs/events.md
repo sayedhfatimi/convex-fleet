@@ -71,6 +71,8 @@ function summary(event: FleetEvent): string {
       return `${event.id}: delete refused: ${event.reason}`;
     case "deleteStuck":
       return `${event.id}: delete stuck: ${event.reason}`;
+    case "updateRefused":
+      return `${event.id}: rules update refused: ${event.reason}`;
     case "sweepDeleted":
       return `sweep ${event.runId} deleted ${event.kind} ${event.providerId} in ${event.account}`;
     case "sweepReported":

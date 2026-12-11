@@ -362,6 +362,11 @@ export const vFleetEvent = v.union(
     reason: v.string(),
   }),
   v.object({
+    type: v.literal("updateRefused"),
+    id: v.string(),
+    reason: v.string(),
+  }),
+  v.object({
     type: v.literal("sweepDeleted"),
     account: v.string(),
     kind: vResourceKind,

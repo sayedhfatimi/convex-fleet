@@ -252,6 +252,16 @@ describe("FleetOptions", () => {
   });
 });
 
+describe("events", () => {
+  test("a firewall rules update refused for good is an event", () => {
+    expectTypeOf<{
+      type: "updateRefused";
+      id: string;
+      reason: string;
+    }>().toExtend<FleetEvent>();
+  });
+});
+
 describe("validators mirror the types", () => {
   test("each validator infers its type exactly", () => {
     expectTypeOf<Infer<typeof vFleetEvent>>().toEqualTypeOf<FleetEvent>();
