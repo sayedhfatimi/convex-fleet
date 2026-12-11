@@ -509,7 +509,11 @@ async function toDeclaration(
 /**
  * Whether a firewall row is backing off a capability refusal that no 0.2
  * version has handled (`reportedDeclHashes` unset), as 0.1.2 left one: it
- * retried a declaration its provider could never take.
+ * retried a declaration its provider could never take. It can't tell that
+ * from a 0.2 `updateFailed` whose reason is a `CAPABILITY` error an adapter
+ * threw at run time (`describeError` formats both alike). That costs at
+ * most one reset backoff and one extra send per row: the marker the
+ * callers set (`reportedDeclHashes: []`) stops it after that.
  */
 function leftByCapability(row: Doc<"resources">): boolean {
   return (
