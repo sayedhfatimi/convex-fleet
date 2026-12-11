@@ -75,7 +75,7 @@ Nothing else fails over. A rate limit (a 429, or AWS's `RequestLimitExceeded`) q
 
 Before any write, the create leaves out the candidates that can't take it, without a row:
 
-- a candidate whose provider lacks what the create needs: firewalls, outbound firewall rules, SSH keys, reserved IPs or images;
+- a candidate whose provider lacks what the create needs: firewalls, outbound firewall rules, denying all outbound (`outbound: []` on Hetzner and Vultr), SSH keys, reserved IPs or images;
 - a candidate whose location takes no boot script, where the provider's boot scripts depend on the location (Linode and DigitalOcean) and the app has a `bootScript` handle. The catalog says which locations take one, so this needs a synced catalog; a location the catalog hasn't synced yet is tried, and the provider decides;
 - a candidate where the create's image is still pending ([Images](images.md#an-image-pins-a-create)).
 

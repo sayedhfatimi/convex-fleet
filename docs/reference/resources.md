@@ -35,7 +35,7 @@ Registers a server and queues its create; returns the row's id at once, with the
 
 - `NO_FLEET_ID`: the options have no fleet id.
 - `VALIDATION`: the create can't be served as written: both or neither of a place and a region, an undeclared account, region, firewall or key set, a bad name or cost, a reserved IP that isn't `created` or that a live server holds, an image that isn't a created image row, a region candidate with no image for a create naming none, or a provider image id for a region spanning providers.
-- `CAPABILITY`: the provider can't do what the create needs (a reserved IP, firewalls, outbound rules, keys); `data.capability` names it. On a region create, the first passed-over candidate's error, when no candidate can take it.
+- `CAPABILITY`: the provider can't do what the create needs (a reserved IP, firewalls, outbound rules, denying all outbound, keys); `data.capability` names it. On a region create, the first passed-over candidate's error, when no candidate can take it.
 - `PINNED`: the reserved IP or image rules out the place, or every candidate of the region.
 
 **Behaviour:**
