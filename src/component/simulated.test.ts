@@ -27,7 +27,7 @@ afterEach(() => {
 });
 
 /** What one adapter call was given: its method, credentials and endpoint. */
-type Seen = Pick<AdapterContext, "credentials" | "endpoint"> & {
+type Seen = Pick<AdapterContext, "credentials" | "endpoint" | "account"> & {
   method: string;
 };
 
@@ -51,6 +51,7 @@ function recordContexts(provider: ProviderName, fake: FakeAdapter): Seen[] {
                 method: `${group}.${name}`,
                 credentials: ctx.credentials,
                 endpoint: ctx.endpoint,
+                account: ctx.account,
               });
               return fn.call(methods, ctx, ...rest);
             }
@@ -130,6 +131,7 @@ describe("simulated accounts", () => {
         method: call.method,
         credentials: { token: "simulated" },
         endpoint: SIM_ENDPOINT,
+        account: simulated("hetzner"),
       });
     }
   });
@@ -197,6 +199,33 @@ describe("simulated accounts", () => {
         credentials: { token: TEST_TOKEN },
       });
     }
+  });
+
+  test("the account's declaration reaches the adapter context", async () => {
+    // A real account's declaration, provider options included.
+    const decl: AccountDecl = {
+      id: "main",
+      provider: "gcp",
+      gcp: { network: "net1", subnetworks: { "us-central1": "sub1" } },
+    };
+    const s = setup({ provider: "gcp", options: { accounts: [decl] } });
+    const seen = recordContexts("gcp", s.fake);
+    const id = await s.created();
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(seen.length).toBeGreaterThan(0);
+    for (const call of seen) expect(call.account, call.method).toEqual(decl);
+
+    // A delete under a later config that no longer declares the account
+    // gets no declaration.
+    seen.length = 0;
+    const later = s.makeFleet({
+      accounts: [{ id: "other", provider: "gcp" }],
+    });
+    await s.t.run((ctx) => later.delete(ctx, id));
+    await s.settle();
+    expect(await s.row(id)).toMatchObject({ status: "deleted" });
+    expect(seen.map((c) => c.method)).toContain("servers.delete");
+    for (const call of seen) expect(call.account, call.method).toBeUndefined();
   });
 
   test("the adapter context gets the endpoint as parsed, not as written", async () => {

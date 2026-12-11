@@ -1,6 +1,7 @@
 import type { ErrorClass, ProviderHttpError } from "../shared/classify.js";
 import type { Carrier } from "../shared/tokens.js";
 import type {
+  AccountDecl,
   Capabilities,
   FirewallRule,
   ProviderCredentials,
@@ -25,6 +26,12 @@ export type AdapterContext = {
   now: number;
   /** Overrides the provider's API base URL (tests). */
   endpoint?: string;
+  /**
+   * The account's declaration, where the config still declares it
+   * (provider options such as `gcp`); absent for an account the config no
+   * longer declares.
+   */
+  account?: AccountDecl;
   warn(message: string): void;
 };
 
@@ -305,6 +312,15 @@ export interface FleetAdapter {
       token: string,
       location?: string,
     ): Promise<void>;
+    /**
+     * Where an address binds anywhere in a region rather than at one
+     * location (GCP: a zone's region): the region a reserved IP at
+     * `location` can be bound in, or `null` for a location the adapter
+     * doesn't recognise. A reserved IP then pins a create to any location
+     * of its region, and a region create pinned to it fails over within
+     * that region. Absent, the pin is the IP's exact location.
+     */
+    regionOf?(location: string): string | null;
   };
 
   firewalls?: {
@@ -413,5 +429,15 @@ export interface FleetAdapter {
     types(ctx: AdapterContext, filter: CatalogFilter): Promise<CatalogType[]>;
     /** Where `capabilities.quotas`. */
     quotas?(ctx: AdapterContext, location?: string): Promise<CatalogQuota[]>;
+    /**
+     * Limits that apply at one location, for a provider that also has
+     * account-wide ones and doesn't list per location (GCP: a zone's region
+     * quotas). Read once per candidate and catalog location, beside the
+     * account-wide `quotas`; ignored where the provider lists per location.
+     */
+    locationQuotas?(
+      ctx: AdapterContext,
+      location: string,
+    ): Promise<CatalogQuota[]>;
   };
 }

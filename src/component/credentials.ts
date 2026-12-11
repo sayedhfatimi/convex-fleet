@@ -15,6 +15,7 @@ import {
 } from "../shared/http.js";
 import { scrub } from "../shared/scrub.js";
 import {
+  type AccountDecl,
   type BootScriptArgs,
   type CredentialPurpose,
   type FleetConfig,
@@ -107,8 +108,16 @@ function isProviderCredentials(x: unknown): x is ProviderCredentials {
   );
 }
 
-/** What one provider call goes with: its credentials, and the API base URL that replaces the provider's, if any. */
-export type Access = { credentials: ProviderCredentials; endpoint?: string };
+/**
+ * What one provider call goes with: its credentials, the API base URL that
+ * replaces the provider's, if any, and the account's declaration where the
+ * config still declares it.
+ */
+export type Access = {
+  credentials: ProviderCredentials;
+  endpoint?: string;
+  account?: AccountDecl;
+};
 
 /**
  * What one provider call for `account` goes with. Every provider call gets
@@ -148,6 +157,7 @@ export async function forAccount(
     return {
       credentials: simulatedCredentials(decl.provider),
       endpoint: normalEndpoint(decl.endpoint),
+      account: decl,
     };
   }
   const endpoint = config.testEndpoints?.[account];
@@ -158,9 +168,11 @@ export async function forAccount(
     }
   }
   const credentials = await fromHandle(ctx, config, account, purpose);
-  return endpoint === undefined
-    ? { credentials }
-    : { credentials, endpoint: normalEndpoint(endpoint) };
+  return {
+    credentials,
+    ...(endpoint === undefined ? {} : { endpoint: normalEndpoint(endpoint) }),
+    ...(decl === undefined ? {} : { account: decl }),
+  };
 }
 
 /**

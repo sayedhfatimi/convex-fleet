@@ -34,6 +34,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -139,6 +140,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -270,6 +272,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -327,6 +330,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -381,6 +385,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -436,6 +441,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -494,6 +500,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -558,6 +565,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -753,6 +761,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -806,6 +815,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
@@ -893,6 +903,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
+              gcp?: { network: string; subnetworks?: Record<string, string> };
               id: string;
               provider:
                 "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";

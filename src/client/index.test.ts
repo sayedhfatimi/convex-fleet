@@ -113,6 +113,42 @@ describe("Fleet options", () => {
     ).toThrow(/concurrency/);
   });
 
+  test("gcp options are for a GCP account, and name GCP resources", () => {
+    const gcp = (over: Partial<FleetOptions["accounts"][number]>) =>
+      build({
+        accounts: [{ id: "g", provider: "gcp", ...over }],
+        regions: [],
+      });
+    expect(() =>
+      build({
+        accounts: [{ id: "hz", provider: "hetzner", gcp: { network: "n" } }],
+        regions: [],
+      }),
+    ).toThrow('account "hz": gcp options are only for a GCP account');
+    expect(() => gcp({ gcp: { network: "Net_1" } })).toThrow(
+      'account "g": gcp.network "Net_1" is not a GCP name',
+    );
+    expect(() =>
+      gcp({
+        gcp: { network: "net1", subnetworks: { "US-central1": "sub1" } },
+      }),
+    ).toThrow(
+      'account "g": gcp.subnetworks key "US-central1" is not a GCP name',
+    );
+    const long = `s${"a".repeat(63)}`;
+    expect(() =>
+      gcp({ gcp: { network: "net1", subnetworks: { "us-central1": long } } }),
+    ).toThrow(
+      `account "g": gcp.subnetworks.us-central1 "${long}" is not a GCP name`,
+    );
+    expect(() =>
+      gcp({
+        gcp: { network: "net1", subnetworks: { "us-central1": "sub-1" } },
+      }),
+    ).not.toThrow();
+    expect(() => gcp({ gcp: { network: "default" } })).not.toThrow();
+  });
+
   test("the booted URL base is an http(s) URL without a query", () => {
     for (const bootUrlBase of [
       "not a url",

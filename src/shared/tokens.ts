@@ -31,6 +31,12 @@ export const GCP_LABEL_TOKEN = "convex-fleet-token";
 /** Which label keys hold the fleet id and the token. */
 export type LabelKeys = { fleet: string; token: string };
 
+/**
+ * A resource name GCP takes (`[a-z]([-a-z0-9]*[a-z0-9])?`, 1 to 63): its
+ * adapter's names, and the client's check of an account's `gcp` options.
+ */
+export const GCP_NAME = /^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
+
 /** GCP's label keys, for `carrierFromLabels`. */
 export const GCP_LABEL_KEYS: LabelKeys = Object.freeze({
   fleet: GCP_LABEL_FLEET,

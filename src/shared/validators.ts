@@ -65,6 +65,12 @@ export const vAccountDecl = v.object({
   concurrency: v.optional(v.number()),
   simulated: v.optional(v.literal(true)),
   endpoint: v.optional(v.string()),
+  gcp: v.optional(
+    v.object({
+      network: v.string(),
+      subnetworks: v.optional(v.record(v.string(), v.string())),
+    }),
+  ),
 });
 
 export const vRegionCandidate = v.object({

@@ -17,7 +17,7 @@ import {
   testEndpointProblem,
 } from "../shared/endpoints.js";
 import { canonical, sha256Hex } from "../shared/hash.js";
-import { assertFleetId, BOOT_TOKEN } from "../shared/tokens.js";
+import { assertFleetId, BOOT_TOKEN, GCP_NAME } from "../shared/tokens.js";
 import {
   type AdoptMatch,
   type AdoptReport,
@@ -361,6 +361,31 @@ async function cappedText(
  */
 const RECORD_KEY = /^[\x20-\x23\x25-\x5e\x60-\x7e][\x20-\x7e]{0,1023}$/;
 
+/**
+ * An account's `gcp` options: a GCP account's only, and every network,
+ * region and subnetwork a GCP name.
+ */
+function validateGcp(
+  a: FleetOptions["accounts"][number],
+  gcp: NonNullable<FleetOptions["accounts"][number]["gcp"]>,
+): void {
+  if (a.provider !== "gcp") {
+    invalid(`account "${a.id}": gcp options are only for a GCP account`);
+  }
+  const name = (field: string, value: string) => {
+    if (!GCP_NAME.test(value)) {
+      invalid(
+        `account "${a.id}": gcp.${field} ${JSON.stringify(value)} is not a GCP name`,
+      );
+    }
+  };
+  name("network", gcp.network);
+  for (const [region, subnetwork] of Object.entries(gcp.subnetworks ?? {})) {
+    name("subnetworks key", region);
+    name(`subnetworks.${region}`, subnetwork);
+  }
+}
+
 /** A type filter entry: a name, or a prefix ending in one `*`. */
 const TYPE_FILTER = /^[^*]+\*?$/;
 
@@ -368,7 +393,7 @@ const TYPE_FILTER = /^[^*]+\*?$/;
  * Checks the app's options once, at construction: the fleet id's format
  * (an empty one is left for the component to refuse at create and delete),
  * unique names, region candidates naming declared accounts, catalog filters,
- * concurrency caps, the booted URL base and durations.
+ * concurrency caps, GCP options, the booted URL base and durations.
  */
 function validateOptions(o: FleetOptions): void {
   if (o.fleetId !== "") assertFleetId(o.fleetId);
@@ -400,6 +425,7 @@ function validateOptions(o: FleetOptions): void {
     }
     const problem = accountEndpointProblem(a);
     if (problem !== null) invalid(`account "${a.id}": ${problem}`);
+    if (a.gcp !== undefined) validateGcp(a, a.gcp);
   }
   const accounts = new Set(o.accounts.map((a) => a.id));
   for (const [id, url] of Object.entries(o.testEndpoints ?? {})) {

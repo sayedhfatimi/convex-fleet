@@ -20,6 +20,7 @@ import type {
   ProviderSshKey,
 } from "../providers/types.js";
 import type {
+  AccountDecl,
   AdoptMatch,
   AdoptReport,
   Capabilities,
@@ -280,6 +281,23 @@ describe("validators mirror the types", () => {
     expectTypeOf<AdoptMatch>().toExtend<Infer<typeof vAdoptMatch>>();
     expectTypeOf<Infer<typeof vCost>>().toEqualTypeOf<Cost>();
     expectTypeOf<Infer<typeof vFleetConfig>>().toEqualTypeOf<FleetConfig>();
+    // GCP's options are optional, so a 0.2.x declaration still fits.
+    expectTypeOf({
+      id: "g",
+      provider: "gcp",
+      gcp: { network: "n" },
+    } as const).toExtend<AccountDecl>();
+    expectTypeOf({
+      id: "h",
+      provider: "hetzner",
+    } as const).toExtend<AccountDecl>();
+    // A hand-built adapter's context needs no account.
+    expectTypeOf({
+      credentials: { token: "t" },
+      fetch,
+      now: 0,
+      warn: (_: string) => {},
+    }).toExtend<AdapterContext>();
     expectTypeOf<
       Infer<typeof vCatalogLocation>
     >().toEqualTypeOf<CatalogLocation>();

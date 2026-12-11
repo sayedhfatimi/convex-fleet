@@ -166,6 +166,7 @@ The provider accounts the fleet uses. Required; it may be empty. Each ([`Account
 - `concurrency` (`number`), default `4`. The most provider calls in flight for the account at once.
 - `simulated` (`true`), optional. The account talks to a stand-in at `endpoint`, never to the provider, and the `credentials` handle is never asked for it.
 - `endpoint` (`string`), optional. A simulated account's stand-in: an `http` or `https` URL without a query or fragment. Required with `simulated`, refused without it.
+- `gcp` (`{ network: string; subnetworks?: Record<string, string> }`), optional. A GCP account's VPC network, by name, and a subnetwork per region; without it, servers go on the project's `default` network. Refused on another provider's account. See [what each account needs](../accounts-and-credentials.md#what-each-account-needs).
 
 **See also:** [Accounts and credentials](../accounts-and-credentials.md).
 

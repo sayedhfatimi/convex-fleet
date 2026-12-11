@@ -299,16 +299,18 @@ const REQUEUE_MS = 1000;
 export const requeueDelay = () => REQUEUE_MS + Math.floor(Math.random() * 2000);
 
 /**
- * What an adapter call gets: the credentials and endpoint `forAccount` gave
- * (the only way to them), the action's `fetch`, and a scrubbed `warn`.
+ * What an adapter call gets: the credentials, endpoint and account
+ * declaration `forAccount` gave (the only way to them), the action's
+ * `fetch`, and a scrubbed `warn`.
  */
 export function adapterContext(
-  { credentials, endpoint }: Access,
+  { credentials, endpoint, account }: Access,
   secrets: string[],
 ): AdapterContext {
   return {
     credentials,
     ...(endpoint === undefined ? {} : { endpoint }),
+    ...(account === undefined ? {} : { account }),
     fetch: ((input: RequestInfo | URL, init?: RequestInit) =>
       fetch(input, init)) as typeof fetch,
     now: Date.now(),

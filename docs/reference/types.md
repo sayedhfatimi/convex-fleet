@@ -313,6 +313,13 @@ export type AccountDecl = {
   concurrency?: number;
   simulated?: true;
   endpoint?: string;
+  /**
+   * A GCP account's VPC network (a network's name in the account's
+   * project), and its subnetwork per region (`{ "us-central1": "web" }`).
+   * Absent, servers go on the `default` network. Refused on another
+   * provider's account.
+   */
+  gcp?: { network: string; subnetworks?: Record<string, string> };
 };
 ```
 

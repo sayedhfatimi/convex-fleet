@@ -5,6 +5,7 @@ import {
   completeItems,
   malformedReply,
 } from "../../shared/paging.js";
+import { GCP_NAME } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext, Page } from "../types.js";
 import { accessFor, forgetToken, googleUrl } from "./auth.js";
@@ -333,12 +334,9 @@ export function timeOf(s: unknown): number | undefined {
   return Number.isFinite(t) ? t : undefined;
 }
 
-/** A resource name GCP takes: `[a-z]([-a-z0-9]*[a-z0-9])?`, 1 to 63. */
-const NAME = /^[a-z](?:[-a-z0-9]{0,61}[a-z0-9])?$/;
-
 /** `name` itself, or `VALIDATION` naming why: GCP names start with a letter. */
 export function gcpName(name: string): string {
-  if (!NAME.test(name)) {
+  if (!GCP_NAME.test(name)) {
     throw new FleetError(
       "VALIDATION",
       "a GCP resource name starts with a lower-case letter and has at most 63 lower-case letters, digits and hyphens",
