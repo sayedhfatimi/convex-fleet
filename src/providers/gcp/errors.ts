@@ -46,6 +46,13 @@ export const CODES: Record<string, ErrorClass> = {
   invalid_grant: "credentials",
   unauthorized_client: "credentials",
   invalid_client: "credentials",
+  // Operation errors' SCREAMING_SNAKE spellings of the reasons above
+  // (UNVERIFIED: inferred from QUOTA_EXCEEDED's form).
+  RESOURCE_ALREADY_EXISTS: "unknown",
+  RESOURCE_OPERATION_RATE_EXCEEDED: "rateLimited",
+  RESOURCE_NOT_READY: "busy",
+  RESOURCE_IN_USE_BY_ANOTHER_RESOURCE: "busy",
+  RESOURCE_NOT_FOUND: "notFound",
   backendError: "transient",
   internalError: "transient",
 };

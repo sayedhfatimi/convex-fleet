@@ -14,6 +14,7 @@ import { FleetError } from "../../shared/types.js";
 import type { AdapterContext } from "../types.js";
 import {
   accessFor,
+  forgetToken,
   parseServiceAccountKey,
   resetTokenCache,
   SCOPE,
@@ -22,6 +23,7 @@ import {
 import { classify } from "./errors.js";
 
 let keyText: string;
+let otherKeyText: string;
 let publicKey: CryptoKey;
 const EMAIL = "fleet@proj-1.iam.gserviceaccount.com";
 const NOW = Date.parse("2026-12-11T12:00:00Z");
@@ -51,6 +53,21 @@ beforeAll(async () => {
     client_email: EMAIL,
     client_id: "1234567890",
     token_uri: TOKEN_URL,
+  });
+  const other = await crypto.subtle.generateKey(
+    {
+      name: "RSASSA-PKCS1-v1_5",
+      modulusLength: 2048,
+      publicExponent: new Uint8Array([1, 0, 1]),
+      hash: "SHA-256",
+    },
+    true,
+    ["sign"],
+  );
+  otherKeyText = JSON.stringify({
+    ...JSON.parse(keyText),
+    private_key_id: "kid9999",
+    private_key: pem(await crypto.subtle.exportKey("pkcs8", other.privateKey)),
   });
 });
 beforeEach(() => resetTokenCache());
@@ -198,18 +215,18 @@ describe("accessFor", () => {
     expect((await accessFor(ctx)).projectId).toBe("proj-other");
   });
 
-  test("the token is cached until five minutes before it expires", async () => {
+  test("the token is cached until fifteen minutes before it expires", async () => {
     const first = ctxWith([
       { body: TOKEN_REPLY },
       { body: { ...TOKEN_REPLY, access_token: "ya29.second" } },
     ]);
     await accessFor(first.ctx);
     // A later call within the hour: no request.
-    const later = { ...first.ctx, now: NOW + 54 * 60_000 };
+    const later = { ...first.ctx, now: NOW + 44 * 60_000 };
     expect((await accessFor(later)).token).toBe(TOKEN_REPLY.access_token);
     expect(first.urls).toHaveLength(1);
-    // Within five minutes of expiry: a fresh exchange.
-    const late = { ...first.ctx, now: NOW + 55 * 60_000 };
+    // Within fifteen minutes of expiry: a fresh exchange.
+    const late = { ...first.ctx, now: NOW + 45 * 60_000 };
     expect((await accessFor(late)).token).toBe("ya29.second");
     expect(first.urls).toHaveLength(2);
   });
@@ -222,6 +239,51 @@ describe("accessFor", () => {
     });
     await accessFor(b.ctx);
     expect(b.urls).toEqual(["http://127.0.0.1:9999/fake/token"]);
+    // With an endpoint, the assertion's audience is the stand-in's, so it
+    // is worth nothing at Google.
+    const claims = (b.bodies[0]?.get("assertion") ?? "").split(".")[1] ?? "";
+    expect(json(claims).aud).toBe("http://127.0.0.1:9999/fake/token");
+    const c = ctxWith([{ body: { ...TOKEN_REPLY, access_token: "ya29.c" } }], {
+      credentials: { serviceAccountKey: otherKeyText },
+    });
+    expect((await accessFor(c.ctx)).token).toBe("ya29.c");
+  });
+
+  test("forgetToken drops a token Google refused", async () => {
+    const s = ctxWith([
+      { body: TOKEN_REPLY },
+      { body: { ...TOKEN_REPLY, access_token: "ya29.after" } },
+    ]);
+    await accessFor(s.ctx);
+    forgetToken(TOKEN_REPLY.access_token);
+    expect((await accessFor(s.ctx)).token).toBe("ya29.after");
+  });
+
+  test("an error echoing the assertion or the key is scrubbed of both", async () => {
+    const { ctx, bodies } = ctxWith([
+      {
+        status: 400,
+        body: { error: "invalid_grant", error_description: "PLACEHOLDER" },
+      },
+    ]);
+    // The stub can't know the assertion before it is sent: echo it back.
+    const fetch = ctx.fetch;
+    ctx.fetch = (async (...a: Parameters<typeof fetch>) => {
+      const res = await fetch(...a);
+      const assertion = bodies[0]?.get("assertion") ?? "";
+      const pk = JSON.parse(keyText).private_key as string;
+      return new Response(
+        JSON.stringify({
+          error: "invalid_grant",
+          error_description: `bad ${assertion} for ${pk} in ${keyText}`,
+        }),
+        { status: res.status },
+      );
+    }) as typeof fetch;
+    const e = (await accessFor(ctx).catch((x: unknown) => x)) as Error;
+    expect(e.message).toContain("bad ");
+    expect(e.message).not.toContain(bodies[0]?.get("assertion") ?? "?");
+    expect(e.message).not.toContain("BEGIN PRIVATE KEY");
   });
 
   test("invalid_grant and unauthorized_client are credentials, scrubbed", async () => {

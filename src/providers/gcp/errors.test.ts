@@ -1,3 +1,10 @@
+/**
+ * The GCP classifier's table. Codes are Google's documented ones (2026-12-11;
+ * the `RESOURCE_*` operation-error spellings are inferred from the
+ * operation codes' SCREAMING_SNAKE form): UNVERIFIED until the recording
+ * run and the live test show which codes HTTP replies and operation errors
+ * carry.
+ */
 import { describe, expect, test } from "vitest";
 import type { ErrorClass } from "../../shared/classify.js";
 import { classify } from "./errors.js";
@@ -25,6 +32,11 @@ const TABLE: [string, number, ErrorClass][] = [
   ["SERVICE_DISABLED", 403, "credentials"],
   ["invalid_grant", 400, "credentials"],
   ["unauthorized_client", 400, "credentials"],
+  ["RESOURCE_ALREADY_EXISTS", 409, "unknown"],
+  ["RESOURCE_OPERATION_RATE_EXCEEDED", 403, "rateLimited"],
+  ["RESOURCE_NOT_READY", 400, "busy"],
+  ["RESOURCE_IN_USE_BY_ANOTHER_RESOURCE", 400, "busy"],
+  ["RESOURCE_NOT_FOUND", 404, "notFound"],
   ["backendError", 503, "transient"],
   ["internalError", 500, "transient"],
 ];

@@ -6,7 +6,7 @@
  * reference, 2026-12-11). Built from documented fields, UNVERIFIED until
  * the recording run.
  */
-import { describe, expect, test } from "vitest";
+import { describe, expect, onTestFinished, test, vi } from "vitest";
 import {
   ACCESS_TOKEN,
   COMPUTE,
@@ -20,13 +20,14 @@ import { classify } from "./errors.js";
 import {
   aggregatedPage,
   compute,
+  google,
   lastSegment,
   listPage,
   orNull,
   regionOf,
   zoneOf,
 } from "./http.js";
-import { MAX_WAITS, settle } from "./operations.js";
+import { settle } from "./operations.js";
 
 async function thrown(p: Promise<unknown>) {
   try {
@@ -121,6 +122,45 @@ describe("compute", () => {
     expect(c).toMatchObject({ status: 404, code: "NOT_FOUND" });
   });
 
+  test("a minted token is scrubbed from an error", async () => {
+    const pair = await crypto.subtle.generateKey(
+      {
+        name: "RSASSA-PKCS1-v1_5",
+        modulusLength: 2048,
+        publicExponent: new Uint8Array([1, 0, 1]),
+        hash: "SHA-256",
+      },
+      true,
+      ["sign"],
+    );
+    const der = new Uint8Array(
+      await crypto.subtle.exportKey("pkcs8", pair.privateKey),
+    );
+    const key = JSON.stringify({
+      type: "service_account",
+      project_id: PROJECT,
+      private_key_id: "k1",
+      private_key: `-----BEGIN PRIVATE KEY-----\n${btoa(String.fromCharCode(...der))}\n-----END PRIVATE KEY-----\n`,
+      client_email: "sa@proj-1.iam.gserviceaccount.com",
+    });
+    const minted = "ya29.minted-token-not-in-credentials";
+    const replies = [
+      new Response(JSON.stringify({ access_token: minted, expires_in: 3600 })),
+      new Response(
+        JSON.stringify(googleError(400, "invalid", `echo Bearer ${minted}`)),
+        { status: 400 },
+      ),
+    ];
+    const ctx = {
+      ...stub([]).ctx,
+      credentials: { serviceAccountKey: key },
+      fetch: (async () => replies.shift()) as unknown as typeof fetch,
+    };
+    const e = await thrown(compute(ctx, "GET", "global/images/i"));
+    expect((e as Error).message).toContain("echo Bearer");
+    expect((e as Error).message).not.toContain(minted);
+  });
+
   test("the access token is scrubbed from an error", async () => {
     const { ctx } = stub([
       {
@@ -174,7 +214,7 @@ describe("listings", () => {
         method: "GET",
         path: "global/images",
         query: { maxResults: "500", pageToken: "tok2" },
-        reply: {},
+        reply: { kind: "compute#imageList" },
       },
     ]);
     expect(await listPage(ctx, "global/images")).toEqual({
@@ -185,6 +225,30 @@ describe("listings", () => {
     expect(await listPage(ctx, "global/images", "tok2")).toEqual({
       items: [],
     });
+  });
+
+  test("a 2xx that isn't a list is a malformed reply, never an empty listing", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/images",
+        query: { maxResults: "500" },
+        reply: {},
+      },
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true" },
+        reply: { items: [] },
+      },
+    ]);
+    expect(await thrown(listPage(ctx, "global/images"))).toMatchObject({
+      status: 0,
+      code: "malformed_reply",
+    });
+    expect(
+      await thrown(aggregatedPage(ctx, "aggregated/instances", "instances")),
+    ).toMatchObject({ code: "malformed_reply" });
   });
 
   test("aggregatedPage flattens scopes and skips warnings", async () => {
@@ -242,6 +306,21 @@ describe("listings", () => {
   });
 });
 
+describe("google", () => {
+  test("refuses a URL that isn't an https Google API before sending the token", async () => {
+    const { ctx } = stub([]);
+    for (const url of [
+      "http://cloudbilling.googleapis.com/v1/x",
+      "https://evil.example/v1/x",
+      "https://googleapis.com.evil.example/v1/x",
+    ]) {
+      expect(await thrown(google(ctx, url)), url).toMatchObject({
+        data: { code: "VALIDATION" },
+      });
+    }
+  });
+});
+
 describe("zones and regions", () => {
   test("a zone's region", () => {
     expect(regionOf("europe-west4-a")).toBe("europe-west4");
@@ -271,6 +350,13 @@ describe("operations", () => {
   });
 
   test("waits on its zone, region or global scope until DONE", async () => {
+    // Each wait seems to take ten seconds: no pause between them.
+    let clock = 1_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => {
+      clock += 10_000;
+      return clock;
+    });
+    onTestFinished(() => spy.mockRestore());
     for (const [scope, path] of [
       [{ zone: "us-central1-a" }, "zones/us-central1-a/operations/op1/wait"],
       [{ region: "us-central1" }, "regions/us-central1/operations/op1/wait"],
@@ -319,6 +405,32 @@ describe("operations", () => {
     if (isProviderCallError(e)) expect(classify(e)).toBe("capacity");
   });
 
+  test("a quick reply that isn't DONE is followed by a pause", async () => {
+    vi.useFakeTimers();
+    onTestFinished(() => {
+      vi.useRealTimers();
+    });
+    const running = { ...doneOp({}, "op8"), status: "RUNNING" };
+    const { ctx } = stub([
+      { method: "POST", path: "global/operations/op8/wait", reply: running },
+      {
+        method: "POST",
+        path: "global/operations/op8/wait",
+        reply: doneOp({}, "op8"),
+      },
+    ]);
+    const done = settle(ctx, running as never);
+    await vi.advanceTimersByTimeAsync(1_999);
+    let settled = false;
+    void done.then(() => {
+      settled = true;
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(settled).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(await done).toMatchObject({ status: "DONE" });
+  });
+
   test("an error with no status is a 400", async () => {
     const failed = doneOp({}, "op3", {
       error: {
@@ -329,21 +441,92 @@ describe("operations", () => {
     expect(e).toMatchObject({ status: 400, code: "QUOTA_EXCEEDED" });
   });
 
-  test("a wait that never ends throws transient", async () => {
+  test("waits share one deadline per adapter call; past it, transient", async () => {
     const running = { ...doneOp({}, "op4"), status: "RUNNING" };
-    const { ctx } = stub(
-      Array.from({ length: MAX_WAITS }, () => ({
-        method: "POST",
-        path: "global/operations/op4/wait",
-        reply: running,
-      })),
-    );
-    const e = await thrown(settle(ctx, running as never));
-    expect(e).toMatchObject({ status: 0, code: "operation_pending" });
-    if (isProviderCallError(e)) expect(classify(e)).toBe("transient");
+    let clock = 1_000_000;
+    const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
+    try {
+      const { ctx } = stub([
+        {
+          method: "POST",
+          path: "global/operations/op4/wait",
+          reply: running,
+        },
+        {
+          method: "POST",
+          path: "global/operations/op4/wait",
+          reply: running,
+        },
+      ]);
+      // Each wait takes two minutes, as Google's does at most.
+      const fetch = ctx.fetch;
+      ctx.fetch = (async (...a: Parameters<typeof fetch>) => {
+        clock += 2 * 60_000;
+        return await fetch(...a);
+      }) as typeof fetch;
+      const e = await thrown(settle(ctx, running as never));
+      expect(e).toMatchObject({ status: 0, code: "operation_pending" });
+      if (isProviderCallError(e)) expect(classify(e)).toBe("transient");
+      // A second operation in the same call has no budget left.
+      const again = await thrown(settle(ctx, running as never));
+      expect(again).toMatchObject({ code: "operation_pending" });
+    } finally {
+      spy.mockRestore();
+    }
   });
 
-  test("the project in the operation is ours", () => {
-    expect(PROJECT).toBe("proj-1");
+  test("a wait request that fails is ambiguous, never a refusal", async () => {
+    const running = {
+      ...doneOp({ zone: "us-central1-a" }, "op5"),
+      status: "RUNNING",
+    };
+    for (const [status, reason] of [
+      [403, "rateLimitExceeded"],
+      [401, "authError"],
+      [404, "notFound"],
+    ] as const) {
+      const { ctx } = stub([
+        {
+          method: "POST",
+          path: "zones/us-central1-a/operations/op5/wait",
+          status,
+          reply: googleError(status, reason, `wait refused ${ACCESS_TOKEN}`),
+        },
+      ]);
+      const e = await thrown(settle(ctx, running as never));
+      expect(e, reason).toMatchObject({
+        status: 0,
+        code: "operation_wait_failed",
+      });
+      expect((e as Error).message).not.toContain(ACCESS_TOKEN);
+    }
+  });
+
+  test("an operation error is scrubbed of the bearer token and the endpoint", async () => {
+    const endpoint = "http://127.0.0.1:9999/secret-stand-in-path";
+    const failed = doneOp({}, "op6", {
+      error: {
+        errors: [
+          {
+            code: "QUOTA_EXCEEDED",
+            message: `quota ${ACCESS_TOKEN} at ${endpoint}`,
+          },
+        ],
+      },
+    });
+    const e = await thrown(settle(stub([], { endpoint }).ctx, failed as never));
+    expect((e as Error).message).not.toContain(ACCESS_TOKEN);
+    expect((e as Error).message).not.toContain(endpoint);
+  });
+
+  test("a wait reply that isn't an operation is a malformed reply", async () => {
+    const running = { ...doneOp({}, "op7"), status: "RUNNING" };
+    const { ctx } = stub([
+      { method: "POST", path: "global/operations/op7/wait", reply: [] },
+    ]);
+    expect(await thrown(settle(ctx, running as never))).toMatchObject({
+      status: 0,
+      code: "malformed_reply",
+    });
   });
 });

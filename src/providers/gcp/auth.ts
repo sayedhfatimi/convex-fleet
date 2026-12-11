@@ -17,8 +17,12 @@ export const SCOPE = "https://www.googleapis.com/auth/cloud-platform";
 /** How long an assertion asks a token for: the documented maximum. */
 const LIFETIME_S = 3600;
 
-/** A cached token is renewed this long before it expires. */
-const REFRESH_EARLY_MS = 5 * 60_000;
+/**
+ * A cached token is renewed this long before it expires: longer than an
+ * action may run (ten minutes), since every request of one adapter call
+ * checks the cache against the same `ctx.now`, the call's start.
+ */
+const REFRESH_EARLY_MS = 15 * 60_000;
 
 /** What the exchange needs from a service-account key file. */
 export type ServiceAccountKey = {
@@ -89,6 +93,7 @@ const utf8 = (s: string) => new TextEncoder().encode(s);
 export async function signedAssertion(
   key: ServiceAccountKey,
   now: number,
+  aud: string = TOKEN_URL,
 ): Promise<string> {
   let signer: CryptoKey;
   try {
@@ -108,7 +113,7 @@ export async function signedAssertion(
   const claims = {
     iss: key.clientEmail,
     scope: SCOPE,
-    aud: TOKEN_URL,
+    aud,
     iat,
     exp: iat + LIFETIME_S,
   };
@@ -132,6 +137,13 @@ const cache = new Map<string, { token: string; expiresAt: number }>();
 /** Drops every cached token (tests). */
 export function resetTokenCache(): void {
   cache.clear();
+}
+
+/** Drops a token Google refused (a 401), so the next call mints another. */
+export function forgetToken(token: string): void {
+  for (const [id, entry] of cache) {
+    if (entry.token === token) cache.delete(id);
+  }
 }
 
 /** `ctx.endpoint` (tests, a stand-in) replaces every Google host. */
@@ -162,14 +174,17 @@ async function exchange(
   ctx: AdapterContext,
   key: ServiceAccountKey,
 ): Promise<{ token: string; expiresAt: number }> {
-  const assertion = await signedAssertion(key, ctx.now);
+  // With a stand-in endpoint, the assertion's audience is the stand-in's
+  // token URL, so a real key's assertion is worth nothing at Google.
+  const tokenUrl = googleUrl(ctx, TOKEN_URL);
+  const assertion = await signedAssertion(key, ctx.now, tokenUrl);
   const form = new URLSearchParams({
     grant_type: "urn:ietf:params:oauth:grant-type:jwt-bearer",
     assertion,
   });
   const res = await providerFetch(
     ctx,
-    new Request(googleUrl(ctx, TOKEN_URL), {
+    new Request(tokenUrl, {
       method: "POST",
       headers: {
         "Content-Type": "application/x-www-form-urlencoded",
@@ -199,7 +214,7 @@ async function exchange(
 /**
  * The bearer token and project for one adapter call. An access token is
  * used as given. A key's token comes from this isolate's cache, or from a
- * fresh exchange once it is within five minutes of expiry. Credentials of
+ * fresh exchange once it is within fifteen minutes of expiry. Credentials of
  * another shape are `CREDENTIALS`, before any request.
  */
 export async function accessFor(ctx: AdapterContext): Promise<GcpAccess> {

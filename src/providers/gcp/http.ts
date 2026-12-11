@@ -1,16 +1,14 @@
-import {
-  isProviderCallError,
-  ProviderCallError,
-} from "../../shared/classify.js";
+import { isProviderCallError } from "../../shared/classify.js";
 import { pathSegment, providerFetch } from "../../shared/http.js";
 import {
   boundedPages,
   completeItems,
   MAY_BE_INCOMPLETE,
+  malformedReply,
 } from "../../shared/paging.js";
 import { FleetError } from "../../shared/types.js";
 import type { AdapterContext, Page } from "../types.js";
-import { accessFor, googleUrl } from "./auth.js";
+import { accessFor, forgetToken, googleUrl } from "./auth.js";
 
 /** The Compute Engine API's v1 base; `ctx.endpoint` replaces its host. */
 export const COMPUTE_BASE = "https://compute.googleapis.com/compute/v1";
@@ -90,12 +88,29 @@ export async function compute<T>(
   return await send<T>(ctx, method, url, access.token, call);
 }
 
-/** Calls another Google API at `real` (a full URL) with the account's token. */
+/**
+ * Calls another Google API at `real` (a full URL) with the account's
+ * token: only an `https` URL on a `googleapis.com` host, checked before
+ * the token is attached.
+ */
 export async function google<T>(
   ctx: AdapterContext,
   real: string,
   query: Record<string, string> = {},
 ): Promise<T> {
+  let host = "";
+  let protocol = "";
+  try {
+    ({ host, protocol } = new URL(real));
+  } catch {
+    // Refused below.
+  }
+  if (protocol !== "https:" || !host.endsWith(".googleapis.com")) {
+    throw new FleetError(
+      "VALIDATION",
+      "a Google API URL is https on a googleapis.com host",
+    );
+  }
   const access = await accessFor(ctx);
   const url = new URL(googleUrl(ctx, real));
   for (const [k, v] of Object.entries(query)) url.searchParams.set(k, v);
@@ -118,21 +133,30 @@ async function send<T>(
     headers["Content-Type"] = "application/json";
     init.body = JSON.stringify(call.body);
   }
-  const res = await providerFetch(ctx, new Request(url, init), {
-    secrets: [token, ...(call.secrets ?? [])],
-    parseError: googleError,
-    ...(call.timeoutMs === undefined ? {} : { timeoutMs: call.timeoutMs }),
-  });
+  let res: Response;
+  try {
+    res = await providerFetch(ctx, new Request(url, init), {
+      secrets: [token, ...(call.secrets ?? [])],
+      parseError: googleError,
+      ...(call.timeoutMs === undefined ? {} : { timeoutMs: call.timeoutMs }),
+    });
+  } catch (e) {
+    // A token Google refused is not used again.
+    if (isProviderCallError(e) && e.status === 401) forgetToken(token);
+    throw e;
+  }
   const text = await res.text();
   if (text.trim() === "") return undefined as T;
   try {
     return JSON.parse(text) as T;
   } catch {
-    throw new ProviderCallError({
-      status: 0,
-      message: `${method} ${url.pathname} replied with a body that is not JSON`,
-    });
+    throw malformedReply(`${method} ${url.pathname}: not JSON`);
   }
+}
+
+/** Whether a 2xx body is a JSON object, as every Compute reply read here is. */
+function isObject(body: unknown): body is Record<string, unknown> {
+  return typeof body === "object" && body !== null && !Array.isArray(body);
 }
 
 /** A read whose 404 means "not there": `null`. */
@@ -144,8 +168,6 @@ export async function orNull<T>(p: Promise<T>): Promise<T | null> {
     throw e;
   }
 }
-
-type ListReply = { items?: unknown; nextPageToken?: unknown };
 
 /** The page query: `maxResults`, the cursor, and the caller's own. */
 function pageQuery(
@@ -170,11 +192,21 @@ export async function listPage<T>(
   cursor?: string,
   query: Record<string, string> = {},
 ): Promise<Page<T>> {
-  const body = await compute<ListReply | undefined>(ctx, "GET", path, {
+  const body = await compute<unknown>(ctx, "GET", path, {
     query: pageQuery(cursor, query),
   });
-  const items = Array.isArray(body?.items) ? (body.items as T[]) : [];
-  const next = body?.nextPageToken;
+  // Google leaves `items` out of an empty page, but every list carries its
+  // `kind`: a body with neither is no listing (a proxy's page, a cut
+  // reply), never an empty one.
+  if (
+    !isObject(body) ||
+    (body.items === undefined && typeof body.kind !== "string") ||
+    (body.items !== undefined && !Array.isArray(body.items))
+  ) {
+    throw malformedReply(`GET ${path}: not a list`);
+  }
+  const items = (body.items ?? []) as T[];
+  const next = body.nextPageToken;
   return typeof next === "string" && next !== ""
     ? { items, cursor: next }
     : { items };
@@ -194,24 +226,26 @@ export async function aggregatedPage<T>(
   cursor?: string,
   opts: { whole?: boolean; query?: Record<string, string> } = {},
 ): Promise<Page<T>> {
-  const body = await compute<
-    (ListReply & { unreachables?: unknown }) | undefined
-  >(ctx, "GET", path, {
+  const body = await compute<unknown>(ctx, "GET", path, {
     query: pageQuery(cursor, {
       ...opts.query,
       returnPartialSuccess: "true",
     }),
   });
+  if (
+    !isObject(body) ||
+    (body.items === undefined && typeof body.kind !== "string") ||
+    (body.items !== undefined && !isObject(body.items))
+  ) {
+    throw malformedReply(`GET ${path}: not an aggregated list`);
+  }
   const items: T[] = [];
-  const scopes =
-    typeof body?.items === "object" && body.items !== null
-      ? Object.values(body.items as Record<string, unknown>)
-      : [];
+  const scopes = isObject(body.items) ? Object.values(body.items) : [];
   for (const scope of scopes) {
     const list = (scope as Record<string, unknown> | null)?.[key];
     if (Array.isArray(list)) items.push(...(list as T[]));
   }
-  const unreachable = Array.isArray(body?.unreachables)
+  const unreachable = Array.isArray(body.unreachables)
     ? body.unreachables.filter((u): u is string => typeof u === "string")
     : [];
   if (unreachable.length > 0) {
@@ -219,7 +253,7 @@ export async function aggregatedPage<T>(
     if (opts.whole) completeItems({ items, complete: false }, what);
     ctx.warn(`${what}; ${MAY_BE_INCOMPLETE}`);
   }
-  const next = body?.nextPageToken;
+  const next = body.nextPageToken;
   return typeof next === "string" && next !== ""
     ? { items, cursor: next }
     : { items };
@@ -238,6 +272,7 @@ export async function allPages<T>(
   const listed = await boundedPages(fetchPage, {
     cap,
     onWarn: (m) => ctx.warn(m),
+    pageSize: MAX_RESULTS,
   });
   return opts.complete === undefined
     ? listed.items
