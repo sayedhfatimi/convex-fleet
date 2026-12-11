@@ -112,6 +112,7 @@ import {
   isProviderCallError,
   type ProviderHttpError,
 } from "../../shared/classify.js";
+import { MAY_BE_INCOMPLETE } from "../../shared/paging.js";
 import type { FleetError } from "../../shared/types.js";
 import { deleteOwned } from "../guard.js";
 import type { AdapterContext, CreateServerInput } from "../types.js";
@@ -2619,6 +2620,63 @@ describe("catalog", () => {
         pricesComplete: true,
       },
     ]);
+  });
+
+  test("types: a price walk cut short prices that type nowhere, and doesn't call the catalog incomplete", async () => {
+    const warnings: string[] = [];
+    // A repeated token cuts the walk; the page before it was read.
+    const repeating = JSON.stringify({
+      ...JSON.parse(getProducts),
+      NextToken: "again",
+    });
+    const s = stub([
+      {
+        action: "DescribeInstanceTypes",
+        region: "us-east-1",
+        reply: ok(describeInstanceTypes),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "eu-west-1",
+        reply: ok(describeInstanceTypeOfferings),
+      },
+      {
+        action: "DescribeInstanceTypeOfferings",
+        region: "us-east-1",
+        reply: ok(describeInstanceTypeOfferingsUsEast1),
+      },
+      {
+        target: "AWSPriceListService.GetProducts",
+        region: "us-east-1",
+        service: "pricing",
+        reply: ok('{"FormatVersion":"aws_v1","PriceList":[]}'),
+      },
+      {
+        target: "AWSPriceListService.GetProducts",
+        region: "us-east-1",
+        service: "pricing",
+        reply: ok(repeating),
+      },
+      {
+        target: "AWSPriceListService.GetProducts",
+        region: "us-east-1",
+        service: "pricing",
+        reply: ok(repeating),
+      },
+    ]);
+    const types = await awsAdapter.catalog.types(
+      s.ctx({ warn: (m) => warnings.push(m) }),
+      { types: ["c7i.large", "c7g*"], locations: ["eu-west-1", "us-east-1"] },
+    );
+    expect(s.left()).toBe(0);
+    // A price problem must not stop the sync removing withdrawn types.
+    for (const w of warnings) expect(w).not.toContain(MAY_BE_INCOMPLETE);
+    // The types are all there; only c7i.large's prices are missing.
+    expect(types.map((t) => t.type)).toEqual(["c7g.large", "c7i.large"]);
+    const c7i = types.find((t) => t.type === "c7i.large");
+    expect(c7i?.locations.map((l) => l.hourly)).toEqual([undefined, undefined]);
+    expect(c7i?.pricesComplete).toBe(false);
+    expect(warnings.join("\n")).toContain("c7i.large");
   });
 
   test("types: a listing past its page cap throws a transient incomplete_listing error", async () => {

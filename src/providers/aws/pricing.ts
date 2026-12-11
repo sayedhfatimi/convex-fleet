@@ -1,5 +1,5 @@
 import { isProviderCallError } from "../../shared/classify.js";
-import { boundedPages } from "../../shared/paging.js";
+import { boundedPages, MAY_BE_INCOMPLETE } from "../../shared/paging.js";
 import type { AdapterContext } from "../types.js";
 import { awsJson, HOME_REGION, type JsonApi } from "./query.js";
 
@@ -79,7 +79,8 @@ function priceOf(
 
 /**
  * Hourly USD prices for each type in each of `regions`, best effort: a
- * failed call is warned about (the type gets no prices), never thrown.
+ * failed call or a price list cut short is warned about (the type gets no
+ * prices), never thrown.
  */
 export async function hourlyPrices(
   ctx: AdapterContext,
@@ -90,6 +91,10 @@ export async function hourlyPrices(
   const out = new Map<string, Map<string, string>>();
   for (const type of types) {
     let entries: string[];
+    // A walk cut short prices this type nowhere (a page not read could make
+    // a price ambiguous), and its warning leaves out the phrase that keeps
+    // the catalog sync from removing withdrawn types: the types are whole.
+    let cut: string | undefined;
     try {
       ({ items: entries } = await boundedPages(
         async (cursor) => {
@@ -110,11 +115,22 @@ export async function hourlyPrices(
               : {}),
           };
         },
-        { cap: PAGE_CAP, onWarn: ctx.warn },
+        {
+          cap: PAGE_CAP,
+          onWarn: (m) => {
+            cut = m.replace(`, ${MAY_BE_INCOMPLETE}`, "");
+          },
+        },
       ));
     } catch (e) {
       if (!isProviderCallError(e)) throw e;
       ctx.warn(`no AWS prices for ${type}: ${e.message}`);
+      continue;
+    }
+    if (cut !== undefined) {
+      ctx.warn(
+        `no AWS prices for ${type}: its price list was cut short (${cut})`,
+      );
       continue;
     }
     const byRegion = new Map<string, string>();
