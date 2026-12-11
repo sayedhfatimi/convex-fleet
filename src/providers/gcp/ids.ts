@@ -1,5 +1,5 @@
 import { FleetError } from "../../shared/types.js";
-import { gcpName, isRegion, regionOf, seg, zoneOf } from "./http.js";
+import { gcpName, isRegion, seg, zoneOf } from "./http.js";
 
 /**
  * Provider ids. Names are unique only per zone (instances), per region
@@ -49,7 +49,6 @@ export function addressId(region: string, name: string): string {
 /** A reserved IP id's region and name, or `VALIDATION`. */
 export function parseAddressId(id: string): { region: string; name: string } {
   const [region, name] = scoped(id, "reserved IP (<region>/<name>)");
-  if (!isRegion(region)) regionOf(region);
   if (!isRegion(region)) {
     throw new FleetError(
       "VALIDATION",

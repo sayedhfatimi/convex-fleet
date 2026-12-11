@@ -4,10 +4,10 @@
  * Fixtures (`test/fixtures/gcp/`) are built from the documented fields of
  * the Compute Engine v1 REST reference (read 2026-12-11), not recorded:
  * UNVERIFIED until the recording run replaces them (plan Contract 17).
- * - `instance[.foreign]`: the `compute#instance` resource (`instances.get`);
+ * - `instancesGet[.foreign]`: the `compute#instance` resource (`instances.get`);
  *   the name and labels carry the test run's carrier (`.foreign`: another
  *   fleet's, `TERMINATED`, no external IP).
- * - `aggregatedInstances`: `instances.aggregatedList`'s
+ * - `instancesAggregatedList`: `instances.aggregatedList`'s
  *   `compute#instanceAggregatedList`, with a `NO_RESULTS_ON_PAGE` warning
  *   scope.
  * - Operations (`doneOp`) are the `compute#operation` resource; errors
@@ -110,7 +110,7 @@ describe("servers.create", () => {
       {
         method: "GET",
         path: `zones/${ZONE}/instances/${NAME}`,
-        reply: "instance",
+        reply: "instancesGet",
       },
     ]);
     expect(await servers.create(ctx, input())).toEqual({
@@ -163,7 +163,7 @@ describe("servers.create", () => {
       {
         method: "GET",
         path: `zones/${ZONE}/instances/${NAME}`,
-        reply: "instance",
+        reply: "instancesGet",
       },
     ]);
     await servers.create(
@@ -207,7 +207,7 @@ describe("servers.create", () => {
       {
         method: "GET",
         path: `zones/${ZONE}/instances/${NAME}`,
-        reply: "instance",
+        reply: "instancesGet",
       },
     ]);
     await servers.create(ctx, input({ serverType: "c4-standard-2" }));
@@ -238,6 +238,64 @@ describe("servers.create", () => {
       status: 503,
       code: "ZONE_RESOURCE_POOL_EXHAUSTED",
     });
+  });
+
+  test("the boot script is scrubbed from an insert error and an operation error", async () => {
+    const script = "#!/bin/sh\necho SECRET-BOOT-MARKER\n";
+    const body = insertBody({
+      metadata: {
+        items: [
+          { key: "startup-script", value: script },
+          { key: "ssh-keys", value: `fleet:${KEY}` },
+        ],
+      },
+    });
+    const { ctx } = stub([
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body,
+        status: 400,
+        reply: googleError(400, "invalid", `bad metadata ${script}`),
+      },
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body,
+        reply: doneOp({ zone: ZONE }, "op-s", {
+          error: { errors: [{ code: "invalid", message: `bad ${script}` }] },
+        }),
+      },
+    ]);
+    for (let n = 0; n < 2; n++) {
+      const e = (await servers
+        .create(ctx, input({ bootScript: script }))
+        .catch((x: unknown) => x)) as Error;
+      expect(e.message).toContain("bad");
+      expect(e.message).not.toContain("SECRET-BOOT-MARKER");
+    }
+  });
+
+  test("findByToken falls back to a client-side match if the filter is refused", async () => {
+    const q = { maxResults: "500", returnPartialSuccess: "true" };
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { ...q, filter: `labels.convex-fleet-token = "${T_SRV}"` },
+        status: 400,
+        reply: googleError(400, "invalid", "Invalid value for field 'filter'"),
+      },
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: q,
+        reply: "instancesAggregatedList",
+      },
+    ]);
+    expect((await servers.findByToken(ctx, T_SRV))?.providerId).toBe(ID);
   });
 
   test("a project with no default network is VALIDATION, naming it", async () => {
@@ -306,7 +364,7 @@ describe("servers reads", () => {
       {
         method: "GET",
         path: `zones/${ZONE}/instances/${NAME}`,
-        reply: "instance.foreign",
+        reply: "instancesGet.foreign",
       },
       {
         method: "GET",
@@ -342,7 +400,7 @@ describe("servers reads", () => {
         method: "GET",
         path: "aggregated/instances",
         query: { maxResults: "500", returnPartialSuccess: "true" },
-        reply: "aggregatedInstances",
+        reply: "instancesAggregatedList",
       },
     ]);
     const page = await servers.list(ctx, {});
@@ -359,7 +417,7 @@ describe("servers reads", () => {
         method: "GET",
         path: `zones/${ZONE}/instances`,
         query: { maxResults: "500", pageToken: "c1" },
-        reply: { items: [fx("instance")], nextPageToken: "c2" },
+        reply: { items: [fx("instancesGet")], nextPageToken: "c2" },
       },
     ]);
     const page = await servers.list(ctx, { location: ZONE, cursor: "c1" });
@@ -374,7 +432,7 @@ describe("servers reads", () => {
         method: "GET",
         path: "aggregated/instances",
         query: { maxResults: "500", returnPartialSuccess: "true", filter },
-        reply: "aggregatedInstances",
+        reply: "instancesAggregatedList",
       },
       {
         method: "GET",
@@ -402,7 +460,7 @@ describe("servers reads", () => {
       states.map(([status]) => ({
         method: "GET",
         path: `zones/${ZONE}/instances/${NAME}`,
-        reply: { ...(fx("instance") as object), status },
+        reply: { ...(fx("instancesGet") as object), status },
       })),
     );
     for (const [status, state] of states) {
@@ -446,7 +504,7 @@ describe("servers actions", () => {
 
   test("setCarrier sets the two labels with the fingerprint, keeping others", async () => {
     const got = {
-      ...(fx("instance.foreign") as object),
+      ...(fx("instancesGet.foreign") as object),
       labels: { env: "prod" },
       labelFingerprint: "fp1",
     };

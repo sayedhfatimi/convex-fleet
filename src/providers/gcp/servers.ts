@@ -1,4 +1,5 @@
 import { encodeBootScript } from "../../shared/bootScript.js";
+import { isProviderCallError } from "../../shared/classify.js";
 import {
   carrierFromLabels,
   carrierToken,
@@ -37,6 +38,9 @@ export const SSH_USER = "fleet";
 
 /** Pages `findByToken` reads; the label filter leaves one instance. */
 const FIND_CAP = 3;
+
+/** Pages an unfiltered token lookup reads (500 instances a page). */
+const SCAN_CAP = 20;
 
 type AccessConfig = { natIP?: string; externalIpv6?: string };
 
@@ -295,22 +299,35 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
       return { ...page, items: page.items.map(toServer) };
     },
 
-    /** One aggregated listing filtered on the token label, matched exactly. */
+    /**
+     * One aggregated listing filtered on the token label, matched exactly.
+     * The filter's syntax for a hyphenated label key is UNVERIFIED: if
+     * Google refuses it (400), the listing is read unfiltered, up to
+     * `SCAN_CAP` pages, and matched here.
+     */
     async findByToken(ctx: AdapterContext, token: string, location?: string) {
       carrierToken("a", token);
-      const all = await allPages(
-        ctx,
-        FIND_CAP,
-        (cursor) =>
-          aggregatedPage<RawInstance>(
-            ctx,
-            "aggregated/instances",
-            "instances",
-            cursor,
-            { whole: true, query: { filter: tokenFilter(token) } },
-          ),
-        { complete: "GET aggregated/instances by token" },
-      );
+      const read = (cap: number, query: Record<string, string>) =>
+        allPages(
+          ctx,
+          cap,
+          (cursor) =>
+            aggregatedPage<RawInstance>(
+              ctx,
+              "aggregated/instances",
+              "instances",
+              cursor,
+              { whole: true, query },
+            ),
+          { complete: "GET aggregated/instances by token" },
+        );
+      let all: RawInstance[];
+      try {
+        all = await read(FIND_CAP, { filter: tokenFilter(token) });
+      } catch (e) {
+        if (!isProviderCallError(e) || e.status !== 400) throw e;
+        all = await read(SCAN_CAP, {});
+      }
       const hit = all
         .map(toServer)
         .find(
