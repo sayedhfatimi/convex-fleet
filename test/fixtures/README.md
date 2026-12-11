@@ -8,10 +8,14 @@ offline against what a provider really sends.
 Every fixture is a real reply, from one of three sources:
 
 - **Recorded**: captured from the provider's live API by the integration
-  run (`bun run test:integration`, with `FLEET_TEST_ACCOUNTS` set).
+  run (`bun run test:integration`, with `FLEET_TEST_ACCOUNTS` set), by a
+  live test, or by a recording run (for GCP, each call made once with
+  `gcloud … --log-http` against a throwaway project, then redacted).
 - **Documented**: copied from the provider's own documented example for the
   operation, and extended only with elements the same reply documents
-  elsewhere. The fixture's entry below says so.
+  elsewhere. Where the reference gives no example, the reply is built from
+  its documented fields, and the test's header marks it UNVERIFIED until a
+  recording or a live test replaces it. The fixture's entry below says so.
 
 - **Field evidence**: an error body taken from the provider's own GitHub
   issues or community answers, used only where the docs give none, and
@@ -26,7 +30,7 @@ a test pass.
 `<provider>/<operation>[.<case>].json|xml`
 
 - `<provider>`: the provider's name as in `ProviderName` (`hetzner`, `aws`,
-  `vultr`, `linode`, `digitalocean`).
+  `vultr`, `linode`, `digitalocean`, `gcp`).
 - `<operation>`: the provider's own name for the call, in camelCase
   (`describeInstances`, `listServers`).
 - `<case>`: optional, for a second reply of the same call (`.empty`,
@@ -56,7 +60,8 @@ rules above.
 
 Keep everything else byte for byte: element order, whitespace (or its
 absence), nesting and unknown fields are what the parsers must cope with.
-Fleet carriers (`convex-fleet/fleet`, `convex-fleet/token`, `cf-<fleet>-<token>`)
+Fleet carriers (`convex-fleet/fleet`, `convex-fleet/token`, GCP's
+`convex-fleet-fleet` and `convex-fleet-token`, `cf-<fleet>-<token>`)
 stay, with the fleet id and token of the test run.
 
 ## Fixtures
@@ -79,6 +84,35 @@ stay, with the fleet id and token of the test run.
 | `digitalocean/createDroplet.sizeUnavailable.json` | Recorded, byte for byte: `POST /v2/droplets` for `s-1vcpu-1gb-amd` in `fra1`, which doesn't offer it; status 422. |
 | `linode/postShutdownLinodeInstance.busy.json` | Recorded, byte for byte: `POST /v4/linode/instances/{id}/shutdown` sent right after a reboot: status 400, this body byte for byte. Linode kept answering it for about 50 s. |
 
+### GCP, built from documented fields
+
+Every GCP fixture is built from the documented fields of the Compute Engine
+v1 REST reference or the Cloud Billing Catalog v1 API reference (read
+2026-12-11), not recorded: each test's header marks it UNVERIFIED until the
+recording run replaces it with a Recorded reply. Project `proj-1`, sample
+values throughout, public addresses from the documentation ranges.
+
+| File | Source |
+| --- | --- |
+| `gcp/instancesGet.json` | Built: the `compute#instance` resource from `instances.get`, `RUNNING` in `us-central1-a`, with an external `natIP`, a boot disk, and the test run's carrier in its name and labels. |
+| `gcp/instancesGet.foreign.json` | Built: the same resource for another fleet's instance, `TERMINATED` in `europe-west4-a`, with no external IP. |
+| `gcp/instancesAggregatedList.json` | Built: `instances.aggregatedList`'s `compute#instanceAggregatedList`, both instances above under their zones and a `NO_RESULTS_ON_PAGE` warning scope. |
+| `gcp/addressesGet.json` | Built: the `compute#address` resource from `addresses.get`, `IN_USE` in `us-central1`, its name ending in the test run's carrier and `users` naming the instance above. |
+| `gcp/addressesGet.foreign.json` | Built: an address with no carrier, `RESERVED` in `europe-west4`, used by nothing. |
+| `gcp/addressesAggregatedList.json` | Built: `addresses.aggregatedList`, with the fleet's external address, an `INTERNAL` address (never a reserved IP), the foreign address and a warning scope. |
+| `gcp/firewallsList.json` | Built: `firewalls.list`'s `compute#firewallList`, with the `default` network's `default-allow-ssh` (priority 65534) and one rule group of the test run's (`web`: inbound 22 from `0.0.0.0/0`, its deny-all ingress rules, and the allow-all egress rules of `outbound` omitted). |
+| `gcp/imagesGet.json` | Built: the `compute#image` resource from `images.get`, `READY`, the test run's carrier in its name and labels. |
+| `gcp/imagesList.json` | Built: `images.list`, with the image above and a foreign image labelled `team: ops`. |
+| `gcp/imagesGetFromFamily.json` | Built: `images.getFromFamily` for `debian-cloud/debian-12`, the family's current image. |
+| `gcp/zonesList.json` | Built: `zones.list`'s `compute#zoneList`, three zones `UP` and one `DOWN`. |
+| `gcp/machineTypesAggregatedList.json` | Built: `machineTypes.aggregatedList`'s `compute#machineTypeAggregatedList` over three zones and a warning scope: a shared-core type (`isSharedCpu`), x86 types, an `ARM64` type, an Arm type without an `architecture` field, a type with `accelerators`, and a type deprecated in every zone it is in, each zone with its own dates. |
+| `gcp/projectsGet.json` | Built: `projects.get`'s `compute#project`, with its project-wide `quotas[]` (`metric`, `limit`, `usage`). |
+| `gcp/servicesSkusList.json` | Built from the Cloud Billing Catalog API reference: one `services.skus.list` page of Compute Engine's SKUs (service `6F81-5844-456A`), with descriptions after the SKU names Google's pricing pages use and sample prices, not Google's: E2, N1 predefined and N2 core and RAM SKUs per region, an ambiguous pair, a core with no RAM, and Spot, commitment, sole-tenancy, custom, extended-memory and GPU SKUs that must never match. |
+
+Error bodies and operations in the GCP tests are written inline in Google's
+documented JSON error shape and the `compute#operation` resource, not as
+fixture files.
+
 ### Sources by provider
 
 | Provider | Documented source | Field evidence |
@@ -88,3 +122,4 @@ stay, with the fleet id and token of the test run.
 | `vultr` | Vultr API v2 OpenAPI spec embedded in https://www.vultr.com/api/ (read 2026-12-10), the response example of the operation named. Error replies document only that a 4xx body is JSON with an `error` attribute. | `vultr/deleteInstance.locked`, `vultr/getInstance.unauthorizedIp`, `vultr/createInstance.invalidPlan` |
 | `linode` | `linode-api-openapi` 4.229.1 (github.com/linode/linode-api-openapi, `openapi.json`), the example reply of the named operation, adapted as the test header's table lists. | `linode/postLinodeInstance.regionRestricted`, `linode/postShutdownLinodeInstance.busy` (live run, above) |
 | `digitalocean` | `digitalocean/openapi` at main `f2177fe` (2026-12-09), files under `specification/`: the operation's response example, or the schema's per-field examples where the reply documents none. | `digitalocean/createDroplet.subnetUnavailable` (live run, above) |
+| `gcp` | Compute Engine v1 REST reference (https://cloud.google.com/compute/docs/reference/rest/v1) and Cloud Billing Catalog v1 API reference (`services.skus.list`), read 2026-12-11: the reference gives schemas, not example replies, so every reply is built from its documented fields and marked UNVERIFIED in each test header until the recording run replaces it as Recorded. Error bodies follow Google's documented JSON error shape; the capacity error codes follow "Troubleshoot resource availability errors". | none |

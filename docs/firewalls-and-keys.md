@@ -29,7 +29,7 @@ A firewall is a name and its rules; a key set is a name and its public keys:
 - A rule ([`FirewallRule`](reference/types.md#firewallrule)) is a protocol (`tcp`, `udp` or `icmp`), the ports (`"22"`, or a range such as `"8000-8100"`; absent, every port) and its sources as CIDRs.
 - `outbound` is optional, and means the same on every provider; on an outbound rule, the CIDRs are the destinations.
   - Omitted: the provider's default, all outbound traffic allowed.
-  - `outbound: []`: all outbound traffic denied. Linode drops all outbound, AWS revokes the security group's default allow-all egress, and DigitalOcean gets a firewall with no outbound rules. Hetzner allows all outbound when a firewall has no outbound rules, so it can't express this (`firewalls.denyAllOutbound` is `false`): a create there is refused at the call with `CAPABILITY "firewalls.outbound"` (`this provider can't serve this create: it can't deny all outbound`), before any write or request.
+  - `outbound: []`: all outbound traffic denied. Linode drops all outbound, AWS revokes the security group's default allow-all egress, DigitalOcean gets a firewall with no outbound rules, and GCP gets a deny-all egress rule. Hetzner allows all outbound when a firewall has no outbound rules, so it can't express this (`firewalls.denyAllOutbound` is `false`): a create there is refused at the call with `CAPABILITY "firewalls.outbound"` (`this provider can't serve this create: it can't deny all outbound`), before any write or request.
   - A list of rules: outbound traffic to those destinations only.
   - Vultr's firewall groups take no outbound side at all, so a firewall that declares `outbound` (rules or `[]`) can't be made on Vultr (`CAPABILITY "firewalls.outbound"`), and a region's Vultr candidates are skipped for a create that names it. A region's Hetzner candidates are skipped the same way for a create naming a firewall with `outbound: []`, and the create goes to the next candidate that can deny all outbound.
 - Names must be unique among firewalls, and among key sets; the constructor refuses a duplicate.
@@ -38,8 +38,8 @@ A firewall is a name and its rules; a key set is a name and its public keys:
 
 A server create names firewalls and key sets (`firewalls: ["web"]`, `keySets: ["ops"]`). Before the server create, the component makes each one in the server's account, or on AWS in its location (security groups and key pairs belong to a region), if it isn't there yet, and registers each provider object as a row of its own, grouped under the declared name. So a region create that fails over to another provider carries the same rules and keys there.
 
-- A firewall is one provider object, kind `firewall`, `group` the declared name.
-- A key set is one provider object per public key, kind `sshKey`, `group` the set's name, named `<set>-<8 characters of the key's hash>`. On Linode keys go inline in the server create, so a key set makes no provider object and no row there.
+- A firewall is one provider object, kind `firewall`, `group` the declared name. On GCP it is a group of VPC firewall rules, still one row ([below](#gcp-rule-groups-and-inline-keys)).
+- A key set is one provider object per public key, kind `sshKey`, `group` the set's name, named `<set>-<8 characters of the key's hash>`. On Linode and GCP keys go inline in the server create, so a key set makes no provider object and no row there.
 - List a declaration's copies with [`list`](reference/register.md#list) by `group` and `kind`:
 
 ```ts
@@ -57,7 +57,7 @@ export const webFirewalls = internalQuery({
 });
 ```
 
-How a firewall reaches a server is the adapter's business: named in the create on Hetzner, AWS, Vultr and Linode, and on DigitalOcean by a tag the firewall selects, which the server is created with.
+How a firewall reaches a server is the adapter's business: named in the create on Hetzner, AWS, Vultr and Linode, and on DigitalOcean and GCP by a tag the firewall selects (a network tag on GCP), which the server is created with.
 
 ## Kept to the declared rules
 
@@ -71,10 +71,30 @@ The component never deletes a firewall or key that a live row registers, even wh
 
 A `created` firewall or key row whose provider object was deleted outside the fleet is still reused, and the next server create that names it fails at the provider. Delete the row, and the next create makes a new object.
 
+## GCP rule groups and inline keys
+
+A VPC firewall rule on GCP has one direction, one set of address ranges and a priority, and applies to every instance carrying one of its network tags. So a declared firewall is made as a group of rules, all targeting one network tag, the group's selector `convex-fleet-fw-<row token>`, which is also the firewall row's provider id. A server carries the selector tags of the firewalls it names from its create. The group holds:
+
+- an allow rule at priority 1000 for each declared inbound rule and address family (a rule's IPv4 and IPv6 sources go in separate rules), and a deny-all ingress rule per family at priority 65000;
+- with `outbound` rules, an allow at 1000 for each rule and family, and a deny-all egress per family at 65000; with `outbound: []`, the deny-all egress only; with `outbound` omitted, an explicit allow-all egress per family at 1000. So two firewalls on one server allow the union of what each allows: one's deny-all at 65000 never overrides the other's allows at 1000.
+
+What that means for a server:
+
+- **The `default` network's own rules are overridden.** It ships `default-allow-ssh`, `default-allow-rdp`, `default-allow-icmp` and `default-allow-internal` at priority 65534 for every instance. A server behind a fleet firewall meets the group's deny-all ingress at 65000 first, so only what the firewall declares gets in. That includes `default-allow-internal`: servers behind a fleet firewall can't reach each other on their internal addresses unless a declared inbound rule allows it (a rule with source `10.128.0.0/9`, the `default` network's ranges, say).
+- **A server with no fleet firewall is open.** The `default` network's rules apply to it as they stand, so while the project keeps `default-allow-ssh` it takes SSH from anywhere. Name a firewall in every GCP server create.
+- **A group is not made at once.** Its rules are made one by one, the deny-all rules first and the allows after, so a group cut short fails closed: it denies what it hasn't yet allowed. A create that fails deletes the rules it made; if that fails too, the row goes `unknown`, reconciliation finds the rules by token, and the sweep removes an orphan's. An update syncs the group to the declaration rule by rule, patching, adding and deleting rules, so while it runs a server may have a few more or fewer allows than either declaration.
+- **Each group uses several rules of the project's firewall-rule quota**: four (the deny-all or allow-all rules), plus one for each declared rule and address family among its sources. The catalog's limits show the quota (`FIREWALLS`).
+- **Rules have no labels.** Each rule's description ends in the fleet id and the row's token, and the group carries them only when every one of its rules agrees.
+
+SSH keys go inline as well: the server create puts each key of its key sets in the instance's `ssh-keys` metadata as a line for the user `fleet`, so log in as `fleet`. A key set makes no provider object and no row. Two GCP settings change who can log in:
+
+- **Project-wide keys apply too.** Keys in the project's own `ssh-keys` metadata also log in to every fleet server, since the adapter doesn't set `block-project-ssh-keys`.
+- **OS Login ignores metadata keys.** Where OS Login is enabled (`enable-oslogin` in the project's or the instance's metadata), a key set's keys don't log in at all; access goes through OS Login's IAM roles instead.
+
 ## Provider limits
 
 - **Vultr and Linode take one firewall per server.** A create naming more than one fails with `VALIDATION`.
 - **AWS takes one key pair per instance.** A key set of more than one key fails an AWS create with `VALIDATION`; declare a one-key set for AWS.
 - **Hetzner names and key fingerprints are unique per project.** Two fleets (dev and prod) in one Hetzner project can't register the same public key: the second is refused with `VALIDATION`. Use one Hetzner project per fleet, or a distinct key per fleet.
 - **DigitalOcean refuses the same public key twice in one account.** Two fleets (dev and prod) sharing a DigitalOcean account can't both register one public key: the second fleet's create is refused with `VALIDATION`. Use one DigitalOcean account (or team) per fleet, or a distinct key per fleet.
-- **Names carry the fleet id on some providers** (Hetzner's firewall and key names, Vultr's key names and firewall descriptions, DigitalOcean's firewall and key names), so keep firewall names to 1 to 26 lower-case letters, digits and hyphens, and key-set names to 17, to leave room for the key's hash.
+- **Names carry the fleet id on some providers** (Hetzner's firewall and key names, Vultr's key names and firewall descriptions, DigitalOcean's firewall and key names, GCP's firewall rule descriptions), so keep firewall names to 1 to 26 lower-case letters, digits and hyphens, and key-set names to 17, to leave room for the key's hash.

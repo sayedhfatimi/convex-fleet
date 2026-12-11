@@ -48,7 +48,7 @@ It receives [`BootScriptArgs`](reference/types.md#bootscriptargs):
 - `bootToken`: the server's single-use token, which it sends there in the request's body or `Authorization` header, never in the URL;
 - `params`: the create's `bootParams`, plain data stored on the row.
 
-It returns the script as a string: cloud-init, or anything else the provider's image runs from its user data. The adapter encodes it for the provider and checks its size. The script is never stored, logged or put in an event, and it is scrubbed from any provider error text kept on the row. Each attempt of a region create renders its own, with its own token.
+It returns the script as a string: cloud-init, or anything else the provider's image runs from its user data (on GCP, a shell script: see [below](#provider-limits)). The adapter encodes it for the provider and checks its size. The script is never stored, logged or put in an event, and it is scrubbed from any provider error text kept on the row. Each attempt of a region create renders its own, with its own token.
 
 `bootParams` are stored on the row, so they are for plain data (a role, a version, a region label), never a secret: see [Security](security.md#boot-scripts).
 
@@ -61,10 +61,12 @@ It returns the script as a string: cloud-init, or anything else the provider's i
 | Vultr        | base64   | 65,536 bytes                | every location                              |
 | Linode       | base64   | 49,149 bytes                | regions with the `Metadata` capability      |
 | DigitalOcean | plain    | 65,536 bytes                | regions whose `features` include `metadata` |
+| GCP          | plain    | 262,144 bytes               | every zone                                  |
 
 - A script over its provider's limit fails the create with `BOOT_SCRIPT_TOO_LARGE`, naming the size and the limit.
 - Linode's limit is 65,535 bytes once encoded, read strictly; Vultr documents none, and 64 KiB is the adapters' assumption. Both are for the live tests to settle ([Verified live](verified-live.md)).
 - On Linode and DigitalOcean only some locations take a boot script. The catalog records which (`bootScript` on each location), and a region create passes over a candidate whose location takes none, once the catalog has synced it.
+- **GCP runs the script at every boot.** It goes in the instance's `startup-script` metadata, which Google's guest environment runs as a shell script each time the server starts, not once as cloud-init's user data does. So a `#cloud-config` document is not applied there, and the script must be idempotent: a power off and on, or a reboot, runs it again. Its booted call is then made a second time, and refused harmlessly with a `404`, since the token is single use; with `curl -f` that call exits non-zero, so make it the script's last step or let it fail without stopping anything after it.
 - **Hetzner runs boot scripts only on its system images.** A server created from a snapshot (or any image other than a Hetzner system image) may never run its script, and shows up only as `bootMissed`. Use base images for servers that need a boot script on Hetzner.
 
 ## The booted URL

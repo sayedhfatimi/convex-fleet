@@ -10,6 +10,8 @@ The component never stores a credential. Your `credentials` handle hands one ove
 - whatever your handle throws is dropped, since its message may carry a secret: the row says `CREDENTIALS` and nothing more;
 - events carry ids and reasons only.
 
+A GCP service-account key is the one case where the component holds something derived from a credential beyond the call: the access token it mints from the key is cached in memory, in the running isolate only, until shortly before it expires, so later calls skip the exchange. It is never written anywhere, and the key's text, its private key and the token are scrubbed from error text like any credential.
+
 Keys can come from environment variables ([`envCredentials`](reference/hooks.md#envcredentials)), from your own tables, or from a secret store through an action handle ([Accounts and credentials](accounts-and-credentials.md#credentials-that-need-a-network-call)). Give the fleet its own provider tokens, scoped to what it does, and narrower ones per purpose where the provider allows it.
 
 ## Boot scripts
@@ -19,7 +21,12 @@ Keys can come from environment variables ([`envCredentials`](reference/hooks.md#
 - Put plain configuration in it, and the booted URL and the server's single-use boot token.
 - Let real secrets reach the server afterwards through your app's own channel, once the server has proved itself, for example by its booted call, or by a short-lived token your app issues to that server and revokes once used.
 - `bootParams` are stored on the row, readable by anything that reads the register, so they are for plain data too.
+- On GCP the boot script is the instance's `startup-script` metadata and the SSH keys its `ssh-keys` metadata: any process on the server can read both from the metadata server, and anyone allowed to read the instance in the project sees them. The script also runs again at every boot ([Boot scripts](boot-scripts.md#provider-limits)).
 - Only whole secrets are scrubbed: the credentials, the boot script and the boot token, each as the full string. A provider error that echoes part of a boot script (a line of it, say) is kept as it is, so any other secret your app embedded in the script can surface in a row's `failure`, an event or a log. One more reason to keep secrets out of boot scripts.
+
+## No Google credentials on a GCP server
+
+A GCP server is created with no service account, so nothing on it can fetch Google credentials from the metadata server: a process on the box can't call Google's APIs as the project. (Compute Engine's default service account often holds the Editor role on its project, which is why it isn't attached.) The fleet's own service account therefore needs no permission to act as another service account. Give a server the Google access it needs through your app's own channel, as with any other secret.
 
 ## The boot token is single use
 

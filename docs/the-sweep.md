@@ -4,7 +4,7 @@ This page covers the sweep: a scheduled comparison of the register with what eac
 
 ## Running it
 
-[`sweep`](reference/background.md#sweep) starts one run per declared account and resource kind, including accounts with no rows left, and returns the runs' ids. Each run lists the provider page by page as scheduled steps on the provider's work pool, one location at a time where the provider lists per location (AWS). Run it daily from a cron:
+[`sweep`](reference/background.md#sweep) starts one run per declared account and resource kind, including accounts with no rows left, and returns the runs' ids. Each run lists the provider page by page as scheduled steps on the provider's work pool, one location at a time where the provider lists per location (AWS). On GCP each run reads one aggregated listing for the account and kind (every zone's servers, every region's reserved IPs) or the project's global list (images, firewall rules); a zone or region Google reports unreachable fails that listing, so nothing in it is taken as gone. Run it daily from a cron:
 
 ```ts
 /** Daily (`crons.ts`): compares the register with every declared account. */
@@ -45,7 +45,7 @@ Everything else of interest is reported, as a finding on the run and a `sweepRep
 | `missing`     | a live row whose resource the provider no longer lists                                                    |
 | `refused`     | a delete the provider or the fleet-id check refused, or whose retries ran out                             |
 
-Reports repeat on every sweep while their condition holds. To quiet an `unlabelled` resource you mean to keep, [adopt](adoption.md) it: a live adopted row is silent. A `late` image is quieted the same way: adopt it to keep it, or delete it at the provider.
+Reports repeat on every sweep while their condition holds. On GCP the `default` network's own firewall rules (`default-allow-ssh` and the rest) are among them, `unlabelled`, as any rule made outside the fleet is. To quiet an `unlabelled` resource you mean to keep, [adopt](adoption.md) it: a live adopted row is silent. A `late` image is quieted the same way: adopt it to keep it, or delete it at the provider.
 
 A live row whose resource is missing gets `observed.missing` and `missingSince`, the time it was first found missing, which [usage](usage.md#how-time-is-counted) stops counting at. The missing check runs only after a complete listing, and skips rows made within the last minute. A row is never deleted for being missing: your app decides.
 

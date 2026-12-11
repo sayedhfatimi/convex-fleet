@@ -26,7 +26,7 @@ Each account's `catalog` declaration sets its scope:
 
 - `locations`: the location codes to keep. Every location a declared region candidate names is kept too, even outside this list, because the boot-script check and the base-image cache need it.
 - `types`: server types, each a name or a prefix ending in one `*` (`"t3.*"`).
-- Without `types`, Hetzner, Vultr, Linode and DigitalOcean list every type, in a call or two. AWS, whose API answers per region with hundreds of types and a separate price list, takes the server types its candidates in the declared regions name; an AWS account no region names lists no types, and the sync warns. Declare `types` for AWS.
+- Without `types`, Hetzner, Vultr, Linode and DigitalOcean list every type, in a call or two. AWS, whose API answers per region with hundreds of types and a separate price list, takes the server types its candidates in the declared regions name; an AWS account no region names lists no types, and the sync warns. Declare `types` for AWS. GCP lists every type in every zone from one aggregated listing, filtered to the scope afterwards; a listing longer than the adapter's page cap fails the sync rather than being read in part.
 
 The scope limits what the catalog holds, not what can be created: a type outside it can still be created directly, the provider validates it, and its cost is recorded if known. Narrowing the scope drops what falls outside it, silently.
 
@@ -66,7 +66,7 @@ export const cheapest = query({
 });
 ```
 
-- Each location ([`CatalogLocationInfo`](reference/types.md#cataloglocationinfo)) has its code, tidied city, country code, continent and coordinates where the provider gives them, for your own region maps, and `bootScript`: whether it takes a boot script.
+- Each location ([`CatalogLocationInfo`](reference/types.md#cataloglocationinfo)) has its code, tidied city, country code, continent and coordinates where the provider gives them, for your own region maps, and `bootScript`: whether it takes a boot script. GCP's locations are its zones that are `UP`, with no city, country or coordinates (the zone resource has none), and every one takes a boot script.
 - Each type ([`CatalogTypeInfo`](reference/types.md#catalogtypeinfo)) has its CPUs, memory, disk, architecture and family, a deprecation where the provider announced one, and per location its prices, its stock signal and that location's own deprecation.
 - A read returns at most 1,000 locations and 1,000 types; `more` says it was cut. Narrow it by account or location.
 
@@ -74,16 +74,25 @@ export const cheapest = query({
 
 Prices are what the provider charges, net, excluding VAT, never a selling price:
 
-- **Net** on every provider: `hourly` and `monthly`, as decimal strings (never floats) in the account's billing currency, `currency`. Hetzner bills in EUR or USD, following the project owner's account; the others bill in USD.
+- **Net** on every provider: `hourly` and `monthly`, as decimal strings (never floats) in the account's billing currency, `currency`, except on GCP, which gives `hourly` only. Hetzner bills in EUR or USD, following the project owner's account; the others bill in USD.
 - **`gross`**, the tax-inclusive price as billed, where the provider reports it (Hetzner). It depends on the account owner's tax status.
-- **`pricesComplete: false`** where a type lacks a price in a location it is offered in. AWS's prices come from its Price List API, best effort: only declared types are priced (the first 50 a sync), so an AWS type may have none, and is then `pricesComplete: false`; one priced in every location is `true`. The other four price every type.
+- **`pricesComplete: false`** where a type lacks a price in a location it is offered in. AWS's prices come from its Price List API, best effort: only declared types are priced (the first 50 a sync), so an AWS type may have none, and is then `pricesComplete: false`; one priced in every location is `true`. GCP's prices are best effort too: see [below](#gcp-prices). Hetzner, Vultr, Linode and DigitalOcean price every type.
 
 A server's row records the net price at its creation (`costAtCreation`): a provider can raise prices for new servers only, so a running server keeps the price it was made at. Where the catalog has no price, a create may give its own `cost` (recorded with source `"app"`); otherwise the cost is unknown, and [usage](usage.md) counts the row's hours unpriced, never at zero.
 
+### GCP prices
+
+Google's Cloud Billing Catalog prices machines per family, not per type, so the GCP adapter builds each type's price from it, read once a sync: for each machine family and region, the one on-demand core SKU (per vCPU hour) and the one RAM SKU (per GiB hour), and a type's hourly price is its vCPUs times the first plus its memory in GiB times the second, in USD, computed exactly. What that leaves out:
+
+- **The machine only.** The boot disk and the external IPv4 address are billed apart, and no sustained-use or committed-use discount is applied, so a real bill can come out lower.
+- **Hourly only, in USD.** There is no `monthly` price.
+- **Unpriced, never guessed:** shared-core types (`e2-micro`, `e2-small`, `e2-medium`, `f1-micro`, `g1-small`), types with GPUs or other accelerators (or bundled local SSDs), and a family and region without exactly one core and one RAM SKU (a new family, say). The sync warns once, naming what it left unpriced, and such a type is `pricesComplete: false`.
+- **The Cloud Billing API must be enabled** in the project (`cloudbilling.googleapis.com`). If it isn't, or the SKU listing can't be read whole, the sync warns and prices nothing; the rest of the catalog is synced as usual.
+
 ## Stock and limits
 
-- **Stock** (`available` on each type's location) is the provider's own signal, raw: `true`, `false`, or `null` for unknown, never read as available. Hetzner's under-reports real stock ("only an indicator"), and AWS has no signal at all (`stock: false`, so always `null`). It is advisory: a create stays authoritative, and whether to grey a choice out or try anyway is your app's policy.
-- **Limits** are synced where the provider has a limits API: AWS's Service Quotas (on-demand standard vCPUs, `L-1216C47A`, and Elastic IPs, `L-0263D0A3`, per region) and DigitalOcean's account limits (droplets and reserved IPs). [`availability`](reference/catalog.md#availability) shows them for each candidate of a region, with their headroom (`limit - used`, or `null` where the provider doesn't report use). A reply with no limits keeps the last ones synced; `syncedAt` shows their age.
+- **Stock** (`available` on each type's location) is the provider's own signal, raw: `true`, `false`, or `null` for unknown, never read as available. Hetzner's under-reports real stock ("only an indicator"), and AWS and GCP have no signal at all (`stock: false`, so always `null`). It is advisory: a create stays authoritative, and whether to grey a choice out or try anyway is your app's policy.
+- **Limits** are synced where the provider has a limits API: AWS's Service Quotas (on-demand standard vCPUs, `L-1216C47A`, and Elastic IPs, `L-0263D0A3`, per region), DigitalOcean's account limits (droplets and reserved IPs), and GCP's project-wide quotas (`FIREWALLS`, `IMAGES`, `STATIC_ADDRESSES` and the rest Compute Engine's `projects.get` reports), stored for the account as a whole. GCP's per-region quotas (CPUs, instances and in-use addresses in each region) are not read yet, so a candidate's limits on GCP never include its region's. [`availability`](reference/catalog.md#availability) shows them for each candidate of a region, with their headroom (`limit - used`, or `null` where the provider doesn't report use). A reply with no limits keeps the last ones synced; `syncedAt` shows their age.
 
 ## Change events
 

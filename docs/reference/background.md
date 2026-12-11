@@ -114,7 +114,7 @@ Starts a sweep, for a daily cron: one run per declared account and resource kind
 - An image whose row failed only because its token wasn't found in time (a slow snapshot) is reported as `late`, never deleted.
 - Everything else of interest is reported, with a reason naming the case: `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `late`, `missing` and `refused`.
 - With `sweep.dryRun`, every delete is recorded as `wouldDelete` instead.
-- Every declared account is visited, rows or none, and each kind its provider has; Linode's inline keys have no run.
+- Every declared account is visited, rows or none, and each kind its provider has; Linode's and GCP's inline keys have no run.
 - Nothing stops two sweeps from overlapping: don't run them closer together than one takes.
 
 **Example:**

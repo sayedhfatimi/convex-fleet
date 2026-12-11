@@ -49,6 +49,12 @@ A resource carrying another fleet's id is never touched, and one a live row alre
 - An adopted resource is never reused for a declaration. An adopted firewall is not made to serve a declared firewall, even one with the same name as its `group`, and its rules are never rewritten: they stay its owner's. Declare the rules you want and let the fleet make its own firewall, then delete the adopted one.
 - An adopted row counts in [usage](usage.md) from its adoption.
 
+## On GCP
+
+- **Servers and images** carry the fleet id in labels (`convex-fleet-fleet`, `convex-fleet-token`), so adoption writes it in place with one label write, keeping the resource's other labels.
+- **Reserved IPs** carry it at the end of their name, and an address can't be renamed, so an adopted address is `noCarrier`. Its row's location is the address's region, never a zone, so a create naming it is refused with `PINNED` until a pin may match any zone of the region ([Reserved IPs](reserved-ips.md#gcp-regional-addresses-pinned-to-a-zone)).
+- **Firewall rules** are listed as the fleet's rule groups, and every other rule on its own, by its name (the `default` network's `default-allow-ssh`, say). A rule can be adopted as a row, but it never gets the fleet id (`noCarrier`): the adapter has no in-place write for rules, so the fleet never deletes an adopted rule: a delete of its row is refused (`FOREIGN`), and the sweep leaves it alone.
+
 ## Reading a run
 
 [`adoptReport`](reference/adoption.md#adoptreport) returns the run's counters and its first 1,000 findings, once `finishedAt` is set:
@@ -75,5 +81,7 @@ Each finding ([`AdoptFinding`](reference/types.md#adoptfinding)) has an action a
 ## Where it looks
 
 On a provider that lists per location (AWS), adoption lists the locations it knows of for the account: its region candidates' locations, its catalog filter's locations, and the locations its rows use. A resource elsewhere isn't seen, and an id there is reported `notFound`: name its location in the account's `catalog.locations` first.
+
+On a provider that lists account-wide, adoption reads one listing per account and kind: on GCP, one aggregated listing of every zone (servers) or region (reserved IPs), and the project's global images and firewall rules.
 
 Adoption lists with the `list` purpose, and writes the fleet id with `create`: a handle that hands out only read access for `create` gets `noCarrier` with the refusal as its reason.

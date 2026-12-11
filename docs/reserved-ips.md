@@ -22,13 +22,13 @@ export const reserveAddress = internalMutation({
 });
 ```
 
-The row is `created` once the provider has allocated the address, and its `ip` field holds it. Its `name` defaults to `"reserved-ip"`; where a provider carries the fleet id at the end of the IP's name (Vultr's label) it must be 1 to 26 lower-case letters, digits and hyphens. A reserved IP has no expiry and is never deleted with a server.
+The row is `created` once the provider has allocated the address, and its `ip` field holds it. Its `name` defaults to `"reserved-ip"`; where a provider carries the fleet id at the end of the IP's name (Vultr's label, GCP's address name) it must be 1 to 26 lower-case letters, digits and hyphens, and on GCP it must start with a letter. A reserved IP has no expiry and is never deleted with a server.
 
 ## Binding one to a server
 
 Name the IP's row id in [`createServer`](reference/resources.md#createserver) as `reservedIp`. How it is bound is the adapter's business:
 
-- **At create** on Hetzner (a primary IP in the create's `public_net`) and Linode (the address in the create's `ipv4`).
+- **At create** on Hetzner (a primary IP in the create's `public_net`), Linode (the address in the create's `ipv4`) and GCP (the address as the instance's external `natIP`).
 - **Once the server is ready** on AWS (an Elastic IP associated once the instance has left `pending`), Vultr (attached once the instance is `active`) and DigitalOcean (assigned with an action once the droplet is up).
 
 An attach that fails is retried with backoff; one whose retries run out leaves the server `created` without the address and raises `attachFailed`, naming the IP's row and the reason ([Events](events.md)). The IP's row shows `observed.state` `"attached"` or `"unattached"`.
@@ -40,6 +40,14 @@ A reserved IP lives in one account and one location, so a create that names one 
 - a direct create must name the IP's account and location (`PINNED` otherwise);
 - a region create tries only the candidates in the IP's account and location, and never fails over: a capacity refusal there is final, not even moved to another server type in the same location ([Regions and failover](regions-and-failover.md#what-pins-a-create));
 - an IP a live server already holds is refused with `VALIDATION`.
+
+### GCP: regional addresses, pinned to a zone
+
+On GCP a reserved IP is a regional static external address, made in the region of the zone you name as its `location` (`us-central1-a` makes it in `us-central1`), and its provider id is `<region>/<name>`. Any zone of that region could take it, but the pin is exact: a create naming it is pinned to the zone its row was made with, and never fails over to another zone of the region. A pin that matches any zone of the IP's region is a later change.
+
+An address listed by the sweep or by [adoption](adoption.md#on-gcp) reports its region as its location, so an **adopted** GCP address pins every create out: its row's location is a region, which no zone equals, so a create naming it is refused with `PINNED`. Until a pin can match any zone of the region, an adopted address can't be bound to a fleet server; make the addresses the fleet should bind with `createReservedIp`.
+
+Only external regional addresses are reserved IPs: internal addresses (subnet, load-balancer and peering reservations) and global ones are never listed.
 
 ## Keeping an address
 
@@ -57,7 +65,7 @@ export const sleep = internalMutation({
 });
 ```
 
-Binding it to a new server is a create naming it. The pin keeps the new server in the IP's place, and a new server pays the provider's current price, which its row records. A reserved IP freed by a delete can take up to about 30 s to rebind (Vultr was seen holding one for up to about two minutes). Where the IP attaches once the server is ready (AWS, Vultr, DigitalOcean), convex-fleet retries the attach until it is free. Where it is bound in the create (Hetzner, Linode), the live tests saw it free within about 25 s, and a create sent sooner wasn't tried ([Verified live](verified-live.md)):
+Binding it to a new server is a create naming it. The pin keeps the new server in the IP's place, and a new server pays the provider's current price, which its row records. A reserved IP freed by a delete can take up to about 30 s to rebind (Vultr was seen holding one for up to about two minutes). Where the IP attaches once the server is ready (AWS, Vultr, DigitalOcean), convex-fleet retries the attach until it is free. Where it is bound in the create (Hetzner, Linode, GCP), the live tests saw it free within about 25 s on Hetzner and Linode, and a create sent sooner wasn't tried ([Verified live](verified-live.md)):
 
 ```ts
 /**

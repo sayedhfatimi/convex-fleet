@@ -68,7 +68,7 @@ Each candidate is tried in order. The create moves to the next candidate only wh
 
 - **Hetzner and AWS**: their adapters classify capacity and quota refusals from each provider's reference and field evidence, so both fail over. Their live tests provoked none of these codes, so they rest on the documentation ([Verified live](verified-live.md)).
 - **Vultr, Linode and DigitalOcean** document none. Their live tests recorded one capacity refusal each (a type or region the location can't take), so capacity fails over there. Quota refusals were not recorded, so a quota refusal there is final and never fails over (`failover.quota` is `false` in [Providers](providers/README.md#the-capability-matrix)).
-- **GCP**: its adapter classifies capacity refusals (such as `ZONE_RESOURCE_POOL_EXHAUSTED`) and quota refusals (`QUOTA_EXCEEDED`) from Google's documented codes, so both fail over. Its live test hasn't run, so neither has been seen live.
+- **GCP**: its adapter classifies capacity refusals (`ZONE_RESOURCE_POOL_EXHAUSTED`, `ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS`, `REGION_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS`) and quota refusals (`QUOTA_EXCEEDED`, `quotaExceeded`) from Google's documentation, so both fail over. Its live test hasn't run, so neither has been seen live. A candidate is a zone, so a region fails over zone to zone. Google often reports these refusals only when the create's operation finishes, so a GCP create waits on its zone operation, up to about four minutes, and fails over on what it reports. A create still running when that wait runs out is left `unknown`, never failed over, and reconciled by its token.
 
 Nothing else fails over. A rate limit (a 429, or AWS's `RequestLimitExceeded`) queues the same attempt again on the same candidate, after the provider's `Retry-After`, up to five attempts, then fails its row ([Servers](servers.md#what-a-row-goes-through)). A credentials, validation or unknown error ends the create with the row `failed`, and a lost reply leaves the row `unknown` for reconciliation, never trying a second candidate meanwhile, so failover never leaves a second server untracked. The chain also stops when a delete is asked for during an attempt.
 
@@ -80,11 +80,13 @@ Before any write, the create leaves out the candidates that can't take it, witho
 - a candidate whose location takes no boot script, where the provider's boot scripts depend on the location (Linode and DigitalOcean) and the app has a `bootScript` handle. The catalog says which locations take one, so this needs a synced catalog; a location the catalog hasn't synced yet is tried, and the provider decides;
 - a candidate where the create's image is still pending ([Images](images.md#an-image-pins-a-create)).
 
+A GCP candidate is not passed over for a server name it can't take: GCP names start with a letter, so a create whose `name` starts with a digit fails on the first GCP candidate it reaches with `VALIDATION`, which ends the create. Start names with a letter in regions with GCP candidates.
+
 A create no candidate can take is refused with the first passed-over candidate's error, naming every candidate passed over. A candidate with no image, for a create that names none, is refused up front with `VALIDATION`, as is a provider image id for a region whose candidates span providers.
 
 ## What pins a create
 
-A reserved IP or a registered image pins a create ([Reserved IPs](reserved-ips.md#an-ip-pins-a-create), [Images](images.md#an-image-pins-a-create)): only the candidates in the pinned account (and location) are tried, and `PINNED` is thrown when none is. A create pinned to a reserved IP never fails over at all, not even to another server type in the same location.
+A reserved IP or a registered image pins a create ([Reserved IPs](reserved-ips.md#an-ip-pins-a-create), [Images](images.md#an-image-pins-a-create)): only the candidates in the pinned account (and location) are tried, and `PINNED` is thrown when none is. A create pinned to a reserved IP never fails over at all, not even to another server type in the same location. On GCP the pin is the IP's exact zone, though its address is regional ([Reserved IPs](reserved-ips.md#gcp-regional-addresses-pinned-to-a-zone)).
 
 ## Attempts and ids
 

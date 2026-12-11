@@ -31,7 +31,7 @@ export const startBuilder = internalMutation({
 
 What else a create can carry:
 
-- `name`: your name for the server. Keep it to 1 to 26 lower-case letters, digits and hyphens, neither first nor last a hyphen: where a provider carries the fleet id at the end of a name (Linode's server labels, among others) the whole must stay a valid host name, and a longer name is refused with `VALIDATION`.
+- `name`: your name for the server. Keep it to 1 to 26 lower-case letters, digits and hyphens, neither first nor last a hyphen: where a provider carries the fleet id at the end of a name (Linode's server labels, among others) the whole must stay a valid host name, and a longer name is refused with `VALIDATION`. On GCP it must also start with a letter: a name starting with a digit fails the create there with `VALIDATION` ([Regions and failover](regions-and-failover.md#what-is-passed-over)).
 - `tenant`: an optional tenant, for scoping your own reads and for [usage](usage.md). It never selects credentials.
 - `bootParams`: plain, non-secret data for your `bootScript` handle, stored on the row ([Boot scripts](boot-scripts.md)).
 - `reservedIp`: a reserved IP's row id, bound to the server at create or once it is ready, as the provider does it ([Reserved IPs](reserved-ips.md)).
@@ -49,9 +49,9 @@ A server's row moves through these statuses ([`ResourceStatus`](reference/types.
 
 - `requested`: the row is written and the create is queued. An account whose provider calls are all in flight (its `concurrency`) keeps the create waiting here. A create the provider refuses as rate-limited (a 429, or AWS's `RequestLimitExceeded`) comes back here: nothing was made, so the same row, with the same token, is queued again after the provider's `Retry-After`, or a backoff of 2, 4, 8 and 16 seconds if that is longer. Each attempt draws a new booted token; only its hash is stored. After five rate-limited attempts the row is `failed` with `rateLimited`. A rate limit never fails a region create over.
 - `creating`: the provider has been asked. Billing starts here ([Usage](usage.md#how-time-is-counted)).
-- `created`: the provider made the server; the row has its provider id, its address and its observed state.
+- `created`: the provider made the server; the row has its provider id, its address and its observed state. On GCP the provider id is `<zone>/<name>` (`us-central1-a/web-1-cf-…`), and a create waits until Google's operation reports the instance made, up to about four minutes.
 - `booted`: the server called its booted URL ([Boot scripts](boot-scripts.md)).
-- `unknown`: the provider may have made it, but its reply was lost. A create is never blindly retried: [`tick`](reference/background.md#tick) looks the server up by the row's token a minute later and every minute after, and the row becomes `created` when it is found. One never found is `failed` once the sweep's grace (an hour by default) has passed.
+- `unknown`: the provider may have made it, but its reply was lost. A create is never blindly retried: [`tick`](reference/background.md#tick) looks the server up by the row's token a minute later and every minute after, and the row becomes `created` when it is found. One never found is `failed` once the sweep's grace (an hour by default) has passed. A GCP create still running when its wait runs out comes here too, and is found by its token once Google has made it.
 - `failed`: the provider refused it (the row's `failure` says why), or its credentials were refused, or its boot script was too large. Nothing bills.
 - `deleting`, then `deleted`.
 
