@@ -505,6 +505,80 @@ describe("the client against the component", () => {
     expect(await ids({ kind: "firewall", group: "db" })).toEqual([]);
   });
 
+  test("list by tenant, kind and status, newest first, page by page", async () => {
+    const s = setup();
+    const a1 = await s.created({ name: "a-1", tenant: "acme" });
+    await s.advance(1000);
+    const a2 = await s.created({ name: "a-2", tenant: "acme" });
+    await s.advance(1000);
+    const a3 = await s.created({ name: "a-3", tenant: "acme" });
+    const b1 = await s.created({ name: "b-1", tenant: "other" });
+    await s.t.run((ctx) => s.fleet.delete(ctx, a2));
+    await s.settle();
+    const list = (
+      input: Omit<Parameters<Fleet["list"]>[1], "paginationOpts">,
+      paginationOpts: { numItems: number; cursor: string | null } = {
+        numItems: 10,
+        cursor: null,
+      },
+    ) => s.t.run((ctx) => s.fleet.list(ctx, { ...input, paginationOpts }));
+    const ids = async (
+      input: Omit<Parameters<Fleet["list"]>[1], "paginationOpts">,
+    ) => (await list(input)).page.map((r) => r.id);
+
+    const acme = { tenant: "acme", kind: "server" as const };
+    expect(await ids({ ...acme, status: "created" })).toEqual([a3, a1]);
+    expect(await ids({ ...acme, status: "deleted" })).toEqual([a2]);
+    expect(await ids({ ...acme, status: "failed" })).toEqual([]);
+    expect(await ids({ ...acme, kind: "firewall", status: "created" })).toEqual(
+      [],
+    );
+    expect(
+      await ids({ tenant: "other", kind: "server", status: "created" }),
+    ).toEqual([b1]);
+    // Without status, `by_tenant` as before: every status.
+    expect(await ids(acme)).toEqual([a3, a2, a1]);
+
+    const first = await list(
+      { ...acme, status: "created" },
+      { numItems: 1, cursor: null },
+    );
+    expect(first.page.map((r) => r.id)).toEqual([a3]);
+    expect(first.isDone).toBe(false);
+    const second = await list(
+      { ...acme, status: "created" },
+      { numItems: 1, cursor: first.continueCursor },
+    );
+    expect(second.page.map((r) => r.id)).toEqual([a1]);
+    const third = await list(
+      { ...acme, status: "created" },
+      { numItems: 1, cursor: second.continueCursor },
+    );
+    expect(third.page).toEqual([]);
+    expect(third.isDone).toBe(true);
+  });
+
+  test("list's refusals of status name what it needs", async () => {
+    const s = setup();
+    const paginationOpts = { numItems: 10, cursor: null };
+    await expect(
+      s.t.run((ctx) =>
+        s.fleet.list(ctx, {
+          tenant: "acme",
+          status: "created",
+          paginationOpts,
+        }),
+      ),
+    ).rejects.toThrow("list: listing by tenant and status needs kind");
+    await expect(
+      s.t.run((ctx) =>
+        s.fleet.list(ctx, { status: "created", paginationOpts }),
+      ),
+    ).rejects.toThrow(
+      "list: listing by status needs region, or kind with account or tenant",
+    );
+  });
+
   test("list refuses filters its index can't honour", async () => {
     const s = setup();
     const page = { numItems: 10, cursor: null };
@@ -515,6 +589,8 @@ describe("the client against the component", () => {
     for (const input of [
       { group: "web" },
       { status: "created" as const },
+      { tenant: "acme", status: "created" as const },
+      { tenant: "acme", account: "main", status: "created" as const },
       { kind: "server" as const, status: "created" as const },
       { account: "main" },
       { tenant: "acme", account: "main", kind: "server" as const },

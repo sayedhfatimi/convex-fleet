@@ -224,8 +224,9 @@ export type AdoptInput = {
  * What `list` takes. One index serves each call, chosen by the first of
  * these given: `region` (with `status`; its rows are servers), `group` (with
  * `kind`, needed, and `account`), `account` (with `kind`, needed, and
- * `status`), `tenant` (with `kind`), `kind`. A filter the chosen index can't
- * honour is refused (`VALIDATION`), never ignored.
+ * `status`), `tenant` (with `kind`, and `status` with `kind`), `kind`. A
+ * filter the chosen index can't honour is refused (`VALIDATION`), never
+ * ignored.
  */
 export type ListInput = {
   tenant?: string;

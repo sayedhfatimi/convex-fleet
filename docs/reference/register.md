@@ -55,7 +55,7 @@ A page of rows, through one index, newest first among rows whose keys are equal.
   - `account` (`string`), optional. A declared account's id. Needs `kind`.
   - `tenant` (`string`), optional.
   - `kind` ([`ResourceKind`](types.md#resourcekind)), optional.
-  - `status` ([`ResourceStatus`](types.md#resourcestatus)), optional. Needs `region`, or `account` and `kind`.
+  - `status` ([`ResourceStatus`](types.md#resourcestatus)), optional. Needs `region`, or `kind` with `account` or `tenant`.
   - `paginationOpts` (`PaginationOptions`), required. Convex's pagination options, `{ numItems, cursor }`.
 
 **Returns:** `Promise<ListResult>`: Convex's page shape, `{ page, isDone, continueCursor }`, each row a [`ResourceInfo`](types.md#resourceinfo).
@@ -64,7 +64,8 @@ A page of rows, through one index, newest first among rows whose keys are equal.
 
 - `listing by group needs kind`: `group` without `kind`. The code is `VALIDATION`, as for every refusal here.
 - `listing by account needs kind`: `account` without `kind`.
-- `listing by status needs region, or account and kind`: `status` alone, or with `tenant`.
+- `listing by tenant and status needs kind`: `tenant` and `status` without `kind`.
+- `listing by status needs region, or kind with account or tenant`: `status` alone, or with `kind` only.
 - `only servers have a region`: `region` with a `kind` other than `"server"`.
 - `listing by`: a filter the chosen index can't serve, such as `tenant` with `account`. The message reads `list: listing by <filter> takes no <filters>`.
 
@@ -73,13 +74,11 @@ A page of rows, through one index, newest first among rows whose keys are equal.
 - `region`, with `status`, and `kind` only as `"server"`: the region's servers;
 - `group`, with `kind` (required) and `account`: a declaration's copies, or an image and its copies;
 - `account`, with `kind` (required) and `status`: an account's rows of one kind;
-- `tenant`, with `kind`: a tenant's rows;
+- `tenant`, with `kind`, and `status` (which needs `kind`): a tenant's rows, of one kind if `kind` is given, in one status if `status` is given;
 - `kind` alone: every row of one kind;
 - nothing: every row.
 
 Each attempt of a region create is its own row; deleted and failed rows are listed too.
-
-Listing by `tenant` and `status` together is deferred until after 0.1.0. To find a tenant's rows in one status, list the tenant's rows of one kind (`{ tenant, kind }`) and filter by `status` in your own code; the page holds every status, deleted rows included.
 
 **Example:**
 
