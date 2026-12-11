@@ -11,6 +11,7 @@ import { asRequest } from "../../test/requests.js";
 import { FleetError } from "../shared/types.js";
 import { awsAdapter } from "./aws/index.js";
 import { digitaloceanAdapter } from "./digitalocean/index.js";
+import { gcpAdapter } from "./gcp/index.js";
 import { hetznerAdapter } from "./hetzner/index.js";
 import { linodeAdapter } from "./linode/index.js";
 import type { AdapterContext, FleetAdapter } from "./types.js";
@@ -53,6 +54,11 @@ function idCalls(
   a: FleetAdapter,
   ctx: AdapterContext,
   bad: string,
+  ok: { id: string; server: string; loc: string } = {
+    id: OK_ID,
+    server: OK_ID,
+    loc: "loc",
+  },
 ): [string, () => Promise<unknown> | undefined][] {
   const s = a.servers;
   const ip = a.reservedIps;
@@ -61,58 +67,58 @@ function idCalls(
   const img = a.images;
   const rules = { inbound: [] };
   const calls: [string, () => Promise<unknown> | undefined][] = [
-    ["servers.get", () => s.get(ctx, bad, "loc")],
-    ["servers.delete", () => s.delete(ctx, bad, "loc")],
+    ["servers.get", () => s.get(ctx, bad, ok.loc)],
+    ["servers.delete", () => s.delete(ctx, bad, ok.loc)],
   ];
   if (s.power) {
     const power = s.power;
-    calls.push(["servers.power", () => power(ctx, bad, "reboot", "loc")]);
+    calls.push(["servers.power", () => power(ctx, bad, "reboot", ok.loc)]);
   }
   if (s.setCarrier) {
     const set = s.setCarrier;
     calls.push([
       "servers.setCarrier",
-      () => set(ctx, bad, FLEET.fleetId, FLEET.token, "loc"),
+      () => set(ctx, bad, FLEET.fleetId, FLEET.token, ok.loc),
     ]);
   }
   if (ip) {
     calls.push(
-      ["reservedIps.get", () => ip.get(ctx, bad, "loc")],
-      ["reservedIps.delete", () => ip.delete(ctx, bad, "loc")],
+      ["reservedIps.get", () => ip.get(ctx, bad, ok.loc)],
+      ["reservedIps.delete", () => ip.delete(ctx, bad, ok.loc)],
     );
     if (ip.attach) {
       const attach = ip.attach;
       calls.push(
-        ["reservedIps.attach (id)", () => attach(ctx, bad, OK_ID, "loc")],
-        ["reservedIps.attach (server)", () => attach(ctx, OK_ID, bad, "loc")],
+        ["reservedIps.attach (id)", () => attach(ctx, bad, ok.server, ok.loc)],
+        ["reservedIps.attach (server)", () => attach(ctx, ok.id, bad, ok.loc)],
       );
     }
     if (ip.detach) {
       const detach = ip.detach;
-      calls.push(["reservedIps.detach", () => detach(ctx, bad, "loc")]);
+      calls.push(["reservedIps.detach", () => detach(ctx, bad, ok.loc)]);
     }
   }
   if (fw) {
     calls.push(
-      ["firewalls.get", () => fw.get(ctx, bad, "loc")],
-      ["firewalls.delete", () => fw.delete(ctx, bad, "loc")],
-      ["firewalls.update", () => fw.update(ctx, bad, rules, "loc")],
-      ["firewalls.attach (id)", () => fw.attach(ctx, bad, OK_ID, "loc")],
-      ["firewalls.attach (server)", () => fw.attach(ctx, OK_ID, bad, "loc")],
-      ["firewalls.detach (id)", () => fw.detach(ctx, bad, OK_ID, "loc")],
-      ["firewalls.detach (server)", () => fw.detach(ctx, OK_ID, bad, "loc")],
+      ["firewalls.get", () => fw.get(ctx, bad, ok.loc)],
+      ["firewalls.delete", () => fw.delete(ctx, bad, ok.loc)],
+      ["firewalls.update", () => fw.update(ctx, bad, rules, ok.loc)],
+      ["firewalls.attach (id)", () => fw.attach(ctx, bad, ok.server, ok.loc)],
+      ["firewalls.attach (server)", () => fw.attach(ctx, ok.id, bad, ok.loc)],
+      ["firewalls.detach (id)", () => fw.detach(ctx, bad, ok.server, ok.loc)],
+      ["firewalls.detach (server)", () => fw.detach(ctx, ok.id, bad, ok.loc)],
     );
   }
   if (key) {
     calls.push(
-      ["sshKeys.get", () => key.get(ctx, bad, "loc")],
-      ["sshKeys.delete", () => key.delete(ctx, bad, "loc")],
+      ["sshKeys.get", () => key.get(ctx, bad, ok.loc)],
+      ["sshKeys.delete", () => key.delete(ctx, bad, ok.loc)],
     );
   }
   if (img) {
     calls.push(
-      ["images.get", () => img.get(ctx, bad, "loc")],
-      ["images.delete", () => img.delete(ctx, bad, "loc")],
+      ["images.get", () => img.get(ctx, bad, ok.loc)],
+      ["images.delete", () => img.delete(ctx, bad, ok.loc)],
     );
   }
   return calls;
@@ -150,6 +156,41 @@ describe.each(ADAPTERS)("%s", (name, adapter) => {
       expect(urls.filter((u) => !u.endsWith("/v4/images/a/b"))).toEqual([]);
     },
   );
+});
+
+// GCP: an access token (a token credential is refused as CREDENTIALS
+// before any id is read) and well-formed ids and a zone beside the bad one,
+// so only the bad id can be refused.
+describe("gcp", () => {
+  const ok = {
+    id: "convex-fleet-fw-abcdefgh234567qz",
+    server: "us-central1-a/web-1",
+    loc: "us-central1-a",
+  };
+  test.each(BENDS)(
+    "an id that would bend the path (%j) is VALIDATION before any request",
+    async (bad) => {
+      const { ctx, urls } = recording();
+      ctx.credentials = { accessToken: "path-test-token", projectId: "p-1" };
+      const got: Record<string, string> = {};
+      for (const [name, call] of idCalls(gcpAdapter, ctx, bad, ok)) {
+        got[name] = await codeOf(call);
+      }
+      expect(got).toEqual(
+        Object.fromEntries(Object.keys(got).map((k) => [k, "VALIDATION"])),
+      );
+      expect(urls).toEqual([]);
+    },
+  );
+
+  test("a well-formed id does reach the API (the refusals above are the id's)", async () => {
+    const { ctx, urls } = recording();
+    ctx.credentials = { accessToken: "path-test-token", projectId: "p-1" };
+    await codeOf(() => gcpAdapter.servers.get(ctx, ok.server, ok.loc));
+    expect(urls).toEqual([
+      "https://compute.googleapis.com/compute/v1/projects/p-1/zones/us-central1-a/instances/web-1",
+    ]);
+  });
 });
 
 describe("vultr", () => {
