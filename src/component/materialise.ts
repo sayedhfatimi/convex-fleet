@@ -501,8 +501,12 @@ function impossible(row: Doc<"resources">, decl: FirewallDecl): string | null {
 
 /**
  * Stops a firewall's rules update that can never succeed: the reason on
- * `failure`, no recheck by `tick`, and `updateRefused`, raised only if
- * this declaration (`hash`) was not reported before.
+ * `failure`, and the first time this declaration (`hash`) is refused, no
+ * recheck by `tick` and `updateRefused`. Refused again (another
+ * declaration came between, as when two app versions tick in a rollout),
+ * it is not reported, and the recheck and backoff of an update the other
+ * declaration queued are left as they are: when due, `recheckFirewall`
+ * handles them under whichever declaration is then pushed.
  */
 async function refuseForGood(
   ctx: MutationCtx,
@@ -512,26 +516,22 @@ async function refuseForGood(
   reason: string,
 ): Promise<void> {
   const reported = row.reportedDeclHashes ?? [];
-  const first = !reported.includes(hash);
-  if (
-    !first &&
-    row.refusedDeclHash === hash &&
-    row.failure === reason &&
-    row.nextCheckAt === undefined &&
-    row.updateFailures === undefined
-  ) {
+  if (reported.includes(hash)) {
+    if (row.refusedDeclHash !== hash || row.failure !== reason) {
+      await ctx.db.patch(row._id, { refusedDeclHash: hash, failure: reason });
+    }
     return;
   }
+  // The first refusal of this declaration: any recheck or backoff is its
+  // own (0.1.2 retried it), or another declaration's that is no longer
+  // the one pushed.
   await ctx.db.patch(row._id, {
     refusedDeclHash: hash,
     failure: reason,
     nextCheckAt: undefined,
     updateFailures: undefined,
-    ...(first
-      ? { reportedDeclHashes: [...reported, hash].slice(-REPORTED_MAX) }
-      : {}),
+    reportedDeclHashes: [...reported, hash].slice(-REPORTED_MAX),
   });
-  if (!first) return;
   console.warn(
     `[convex-fleet] the rules update of firewall ${row._id} is not sent: ${reason}`,
   );
@@ -614,32 +614,12 @@ export const setDeclHash = internalMutation({
 });
 
 /**
- * A queued rules update the action found its provider can never take
- * (queued before the declaration was checked, as by a resolve, or by
- * 0.1.2). Its config may no longer be the app's, so it reports nothing
- * and sets no `failure`: it only lifts the in-flight guard, so the next
- * config push (`toDeclaration`) handles the row under the app's current
- * declaration, refusing and reporting it there if it still can't be
- * taken.
- */
-export const updateNotSent = internalMutation({
-  args: vJob,
-  returns: v.null(),
-  handler: async (ctx, { rowId }) => {
-    const row = await ctx.db.get(rowId);
-    if (row?.status !== "created") return null;
-    await ctx.db.patch(rowId, { nextCheckAt: undefined });
-    return null;
-  },
-});
-
-/**
  * A rules update the provider (or the credentials, or the ownership check)
  * refused: the reason on the row's `failure`, and `tick` tries again after
  * `UPDATE_GUARD_MS`, doubled with each refusal in a row, at most
  * `UPDATE_BACKOFF_MAX_MS`.
  */
-export const updateRefused = internalMutation({
+export const updateFailed = internalMutation({
   args: { ...vJob, reason: v.string() },
   returns: v.null(),
   handler: async (ctx, { rowId, reason }) => {
@@ -666,8 +646,15 @@ export const updateRefused = internalMutation({
  * Applies the declared rules (of the config the job carries) to a
  * materialised firewall, after checking it is this deployment's. Nothing to
  * do when its `declHash` already matches, the firewall is no longer
- * declared, or it is adopted (an adopted firewall's rules are the owner's). Rules its provider can never take are not sent
- * (`updateNotSent`). A refusal is noted on the row, and `tick` tries again.
+ * declared, or it is adopted (an adopted firewall's rules are the owner's).
+ * Rules its provider can never take are not sent, and nothing is written:
+ * the job (queued before its declaration was checked, as by a resolve, or
+ * by 0.1.2) may carry a config the app no longer pushes, and the row's
+ * recheck may be another update's guard or backoff. When it falls due,
+ * `tick` handles the row under the declaration then pushed
+ * (`toDeclaration`), refusing and reporting it there if it still can't be
+ * taken. A refusal is noted on the row (`updateFailed`), and `tick` tries
+ * again.
  */
 export const update = internalAction({
   args: vJob,
@@ -693,10 +680,7 @@ export const update = internalAction({
     const adapter = adapterFor(row.provider);
     const group = adapter.firewalls;
     if (!group) return null;
-    if (impossible(row, decl) !== null) {
-      await ctx.runMutation(internal.materialise.updateNotSent, job);
-      return null;
-    }
+    if (impossible(row, decl) !== null) return null;
     const requeue = (runAfter: number) =>
       poolFor(row.provider).enqueueAction(
         ctx,
@@ -713,7 +697,7 @@ export const update = internalAction({
         op: "delete",
         requeue,
         onFailure: (reason) =>
-          ctx.runMutation(internal.materialise.updateRefused, {
+          ctx.runMutation(internal.materialise.updateFailed, {
             ...job,
             reason,
           }),

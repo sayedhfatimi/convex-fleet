@@ -836,7 +836,8 @@ describe("declared firewalls and key sets", () => {
     await s.settle();
     expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
     expect((await s.row(fw?._id as string))?.failure).toBeUndefined();
-    // The next push applies the declaration at once.
+    // Once the guard it set has passed, the next push applies it.
+    await s.advance(UPDATE_GUARD_MS);
     await s.t.run((ctx) => fixed.tick(ctx));
     await s.settle();
     const updates = callsOf(s.fake, "firewalls.update");
@@ -848,6 +849,66 @@ describe("declared firewalls and key sets", () => {
     expect((await s.row(fw?._id as string))?.failure).toBeUndefined();
     expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
   });
+
+  test("a stale job for a declaration the provider can't take leaves another update's backoff alone", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const stale = await recordWithoutTick(s, denyAll);
+    // A valid update was sent and refused: backing off.
+    const backoff = {
+      failure: "unauthorized: the token is invalid",
+      updateFailures: 2,
+      nextCheckAt: Date.now() + 10 * MINUTE,
+    };
+    await s.inComponent(async (ctx) => {
+      await ctx.db.patch(fw?._id as string, backoff);
+      await queueUpdate(ctx, fw?._id as string, stale);
+    });
+    await s.settle();
+    expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
+    expect(await s.row(fw?._id as string)).toMatchObject(backoff);
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
+  });
+
+  test("a rollout alternating outbound [] with rules the provider refuses for now keeps their backoff", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    // The deny-all version is reported first.
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    s.fake.fail("firewalls.update", 1000, FAKE_ERRORS.credentials);
+    // Then both versions tick, a minute apart, for an hour.
+    for (let i = 0; i < 30; i++) {
+      for (const fleet of [egress, denyAll]) {
+        await s.t.run((ctx) => fleet.tick(ctx));
+        await s.settle();
+        await s.advance(MINUTE);
+      }
+    }
+    // 5, 10, 20 and 40 minutes apart: at most five sends in the hour, not
+    // one each time the version that can take them ticks.
+    expect(callsOf(s.fake, "firewalls.update").length).toBeLessThanOrEqual(5);
+    expect(
+      script.events.filter((e) => e.type === "updateRefused"),
+    ).toHaveLength(1);
+  }, 120_000);
 
   test("a declared name too long for a name carrier is refused before any write", async () => {
     const s = setup({
