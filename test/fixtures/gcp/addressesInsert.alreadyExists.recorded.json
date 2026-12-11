@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": 409,
+    "message": "The resource 'projects/proj-1/regions/us-central1/addresses/cflt-rec-ip-cf-livetest-rec0000000000003' already exists",
+    "errors": [
+      {
+        "message": "The resource 'projects/proj-1/regions/us-central1/addresses/cflt-rec-ip-cf-livetest-rec0000000000003' already exists",
+        "domain": "global",
+        "reason": "alreadyExists"
+      }
+    ]
+  }
+}

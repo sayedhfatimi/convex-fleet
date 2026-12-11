@@ -1,0 +1,15 @@
+{
+  "kind": "compute#operation",
+  "id": "8877438464597000893",
+  "name": "operation-1797012562361-6625f976fbbb3-217f8837-15610c86",
+  "zone": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a",
+  "operationType": "compute.instance.setLabels",
+  "targetLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/instances/cflt-rec-1",
+  "targetId": "4633877159716422364",
+  "status": "RUNNING",
+  "user": "user@example.com",
+  "progress": 0,
+  "insertTime": "2026-12-11T10:09:22.593-08:00",
+  "startTime": "2026-12-11T10:09:22.596-08:00",
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/operations/operation-1797012562361-6625f976fbbb3-217f8837-15610c86"
+}

@@ -1,0 +1,26 @@
+{
+  "kind": "compute#firewall",
+  "id": "1686363773032563216",
+  "creationTimestamp": "2026-12-11T10:12:16.143-08:00",
+  "name": "cflt-rec-fwe",
+  "description": "cflt-rec-cf-livetest-rec0000000000004",
+  "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+  "priority": 1000,
+  "destinationRanges": [
+    "::/0"
+  ],
+  "targetTags": [
+    "cflt-rec-tag"
+  ],
+  "allowed": [
+    {
+      "IPProtocol": "all"
+    }
+  ],
+  "direction": "EGRESS",
+  "logConfig": {
+    "enable": false
+  },
+  "disabled": false,
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/cflt-rec-fwe"
+}

@@ -1,0 +1,115 @@
+{
+  "kind": "compute#instance",
+  "id": "4633877159716422364",
+  "creationTimestamp": "2026-12-11T10:08:51.755-08:00",
+  "name": "cflt-rec-1",
+  "tags": {
+    "items": [
+      "cflt-rec-tag"
+    ],
+    "fingerprint": "Z1jRTP00RxA="
+  },
+  "machineType": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/e2-micro",
+  "status": "RUNNING",
+  "zone": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a",
+  "canIpForward": false,
+  "networkInterfaces": [
+    {
+      "kind": "compute#networkInterface",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "subnetwork": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/us-central1/subnetworks/default",
+      "networkIP": "10.128.0.2",
+      "name": "nic0",
+      "accessConfigs": [
+        {
+          "kind": "compute#accessConfig",
+          "type": "ONE_TO_ONE_NAT",
+          "name": "external-nat",
+          "natIP": "203.0.113.10",
+          "networkTier": "PREMIUM"
+        }
+      ],
+      "fingerprint": "4nQGc0JQI04=",
+      "stackType": "IPV4_ONLY"
+    }
+  ],
+  "disks": [
+    {
+      "kind": "compute#attachedDisk",
+      "type": "PERSISTENT",
+      "mode": "READ_WRITE",
+      "source": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/disks/cflt-rec-1",
+      "deviceName": "persistent-disk-0",
+      "index": 0,
+      "boot": true,
+      "autoDelete": true,
+      "licenses": [
+        "https://www.googleapis.com/compute/v1/projects/debian-cloud/global/licenses/debian-12-bookworm"
+      ],
+      "interface": "SCSI",
+      "guestOsFeatures": [
+        {
+          "type": "UEFI_COMPATIBLE"
+        },
+        {
+          "type": "VIRTIO_SCSI_MULTIQUEUE"
+        },
+        {
+          "type": "GVNIC"
+        },
+        {
+          "type": "SEV_CAPABLE"
+        },
+        {
+          "type": "SEV_LIVE_MIGRATABLE_V2"
+        },
+        {
+          "type": "SUSPEND_SAFE_FPR"
+        }
+      ],
+      "diskSizeGb": "10",
+      "architecture": "X86_64"
+    }
+  ],
+  "metadata": {
+    "kind": "compute#metadata",
+    "fingerprint": "XmdMTApLjbc=",
+    "items": [
+      {
+        "key": "startup-script",
+        "value": "#!/bin/sh\ntrue"
+      }
+    ]
+  },
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/instances/cflt-rec-1",
+  "scheduling": {
+    "onHostMaintenance": "MIGRATE",
+    "automaticRestart": true,
+    "preemptible": false,
+    "provisioningModel": "STANDARD"
+  },
+  "cpuPlatform": "Intel Broadwell",
+  "labels": {
+    "convex-fleet-fleet": "livetest",
+    "convex-fleet-token": "rec0000000000001"
+  },
+  "labelFingerprint": "DWHcY1LMwdg=",
+  "startRestricted": false,
+  "deletionProtection": false,
+  "shieldedInstanceConfig": {
+    "enableSecureBoot": false,
+    "enableVtpm": true,
+    "enableIntegrityMonitoring": true
+  },
+  "shieldedInstanceIntegrityPolicy": {
+    "updateAutoLearnPolicy": true
+  },
+  "fingerprint": "AatIC0ViDXk=",
+  "lastStartTimestamp": "2026-12-11T10:08:59.948-08:00",
+  "satisfiesPzi": true,
+  "resourceStatus": {
+    "effectiveInstanceMetadata": {
+      "vmDnsSettingMetadataValue": "ZonalOnly"
+    }
+  }
+}

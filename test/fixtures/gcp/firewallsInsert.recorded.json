@@ -1,0 +1,14 @@
+{
+  "kind": "compute#operation",
+  "id": "6618360944792797724",
+  "name": "operation-1797012722904-6625fa1016c57-dd7b8691-c263de31",
+  "operationType": "insert",
+  "targetLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/cflt-rec-fw4",
+  "targetId": "4235845497965871645",
+  "status": "RUNNING",
+  "user": "user@example.com",
+  "progress": 0,
+  "insertTime": "2026-12-11T10:12:03.137-08:00",
+  "startTime": "2026-12-11T10:12:03.143-08:00",
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/operations/operation-1797012722904-6625fa1016c57-dd7b8691-c263de31"
+}

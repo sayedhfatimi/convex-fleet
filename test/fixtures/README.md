@@ -109,6 +109,22 @@ values throughout, public addresses from the documentation ranges.
 | `gcp/projectsGet.json` | Built: `projects.get`'s `compute#project`, with its project-wide `quotas[]` (`metric`, `limit`, `usage`). |
 | `gcp/servicesSkusList.json` | Built from the Cloud Billing Catalog API reference: one `services.skus.list` page of Compute Engine's SKUs (service `6F81-5844-456A`), with descriptions after the SKU names Google's pricing pages use and sample prices, not Google's: E2, N1 predefined and N2 core and RAM SKUs per region, an ambiguous pair, a core with no RAM, and Spot, commitment, sole-tenancy, custom, extended-memory and GPU SKUs that must never match. |
 
+### GCP, recorded
+
+Recorded on 2026-12-11 by Task 12's recording run: each call made once with `gcloud … --log-http` in project `proj-1` (redacted), us-central1, on resources named `cflt-rec-*` carrying the live test's fleet id `livetest`, then deleted; the response bodies are kept byte for byte after redaction (project id and number, e-mail, public IPs). `src/providers/gcp/recorded.test.ts` reads each one through the adapter. They confirm the documented-field fixtures above (kept for the scenario tests): image labels set at insert stick, a 404 carries reason `notFound` and a 409 `alreadyExists`, a deny-all rule on `::/0` is accepted on the `default` network, and machine types carry no `architecture` field.
+
+| Fixture | Call |
+| --- | --- |
+| `gcp/instancesInsert.recorded.json`, `operationsWait.zone.recorded.json` | `instances.insert` (e2-micro, debian-12 family, labels, network tag, no service account) and its zone operation's `wait` (`DONE`). |
+| `gcp/instancesGet.recorded.json`, `.terminated`, `.notFound` | `instances.get`: running with an external IP, after a stop, and a 404. |
+| `gcp/instancesList.recorded.json`, `instancesAggregatedList.recorded.json` | `instances.list` in one zone; `instances.aggregatedList` (with `includeAllScopes`, so one `NO_RESULTS_ON_PAGE` warning scope per zone). |
+| `gcp/instancesSetTags.recorded.json`, `instancesSetLabels.recorded.json`, `instancesStop.recorded.json`, `instancesStart.recorded.json`, `instancesReset.recorded.json`, `instancesDelete.recorded.json` | Each call's accepted operation. |
+| `gcp/imagesInsert.recorded.json`, `operationsWait.global.recorded.json`, `imagesGet.recorded.json`, `imagesList.recorded.json` | `images.insert` from the boot disk with `forceCreate`, its global operation `DONE`, the image `READY` with its labels, and the project's images. |
+| `gcp/addressesInsert.recorded.json`, `operationsWait.region.recorded.json`, `addressesInsert.alreadyExists.recorded.json`, `addressesGet.recorded.json`, `addressesAggregatedList.recorded.json` | A static external address in us-central1, its region operation, the 409 of a second insert, the address `RESERVED`, and the aggregated list. |
+| `gcp/firewallsInsert.recorded.json`, `firewallsGet.recorded.json`, `.v6`, `.egress`, `firewallsPatch.recorded.json`, `firewallsList.recorded.json` | Firewall rules on the `default` network: a deny-all ingress on `0.0.0.0/0` and on `::/0`, an allow-all egress on `::/0`, a priority patch, and the project's rules (the `default-allow-*` four with the test's). |
+| `gcp/regionsGet.recorded.json`, `projectsGet.recorded.json`, `zonesList.recorded.json` | us-central1 with its region quotas; the project with its project-wide quotas; the zones of us-central1. |
+| `gcp/machineTypesAggregatedList.recorded.json` | The first page (500 entries over 174 scopes) of `machineTypes.aggregatedList`. |
+
 Error bodies and operations in the GCP tests are written inline in Google's
 documented JSON error shape and the `compute#operation` resource, not as
 fixture files.
