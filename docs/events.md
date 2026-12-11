@@ -31,17 +31,18 @@ Every event is queued in the same transaction as the change it reports, onto the
 
 [`FleetEvent`](reference/types.md#fleetevent) is a union on `type`:
 
-| `type`           | When                                                                                                        | Fields beyond `type`                                          |
-| ---------------- | ----------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
-| `status`         | a row changed status                                                                                        | `id`, `status`, `previous`, `attemptOf?`, `failingOver?`      |
-| `booted`         | a server called its booted URL                                                                              | `id`, `attemptOf?`                                            |
-| `bootMissed`     | a server didn't call it by the boot deadline                                                                | `id`, `attemptOf?`                                            |
-| `attachFailed`   | a reserved IP failed to attach to a created server, retries exhausted                                       | `id` (the server), `reservedIp` (the IP's row), `reason`      |
-| `deleteRefused`  | a delete was refused (the resource carries another fleet's id, say); the row is back to its previous status | `id`, `reason`                                                |
-| `deleteStuck`    | a delete ran out of retries; `tick` tries again every 15 minutes                                            | `id`, `reason`                                                |
-| `sweepDeleted`   | the sweep deleted a provider resource                                                                       | `account`, `kind`, `providerId`, `runId`, `id?`               |
-| `sweepReported`  | the sweep found something it may not delete, or would delete on a dry run                                   | `account`, `kind`, `providerId`, `runId`, `reason`, `id?`     |
-| `catalogChanged` | a price changed, a deprecation was announced, or a type was withdrawn                                       | `account`, `serverType`, `location?`, `field`, `old?`, `new?` |
+| `type`           | When                                                                                                                                                              | Fields beyond `type`                                          |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| `status`         | a row changed status                                                                                                                                              | `id`, `status`, `previous`, `attemptOf?`, `failingOver?`      |
+| `booted`         | a server called its booted URL                                                                                                                                    | `id`, `attemptOf?`                                            |
+| `bootMissed`     | a server didn't call it by the boot deadline                                                                                                                      | `id`, `attemptOf?`                                            |
+| `attachFailed`   | a reserved IP failed to attach to a created server, retries exhausted                                                                                             | `id` (the server), `reservedIp` (the IP's row), `reason`      |
+| `deleteRefused`  | a delete was refused (the resource carries another fleet's id, say); the row is back to its previous status                                                       | `id`, `reason`                                                |
+| `deleteStuck`    | a delete ran out of retries; `tick` tries again every 15 minutes                                                                                                  | `id`, `reason`                                                |
+| `updateRefused`  | a firewall's rules update can never succeed (its provider lacks what the declaration needs); it is not sent, and is tried again only once the declaration changes | `id` (the firewall), `reason`                                 |
+| `sweepDeleted`   | the sweep deleted a provider resource                                                                                                                             | `account`, `kind`, `providerId`, `runId`, `id?`               |
+| `sweepReported`  | the sweep found something it may not delete, or would delete on a dry run                                                                                         | `account`, `kind`, `providerId`, `runId`, `reason`, `id?`     |
+| `catalogChanged` | a price changed, a deprecation was announced, or a type was withdrawn                                                                                             | `account`, `serverType`, `location?`, `field`, `old?`, `new?` |
 
 An event's `id` is always the row it is about; `id` on the sweep's events is the resource's row, when it has one. A `sweepReported` reason starts with a word naming the case ([The sweep](the-sweep.md#what-it-only-reports)); a dry run's start `dryRun: would delete`. A `catalogChanged` event's prices are decimal strings in the account's currency, and a deprecation's `new` is a date in ISO 8601 ([Catalog and prices](catalog-and-prices.md#change-events)).
 

@@ -67,7 +67,7 @@ One reconciliation step, for a cron every minute. It works from a mutation or an
 - a row stuck `creating` for 15 minutes becomes `unknown`;
 - a stuck delete is tried again every 15 minutes;
 - a pending image, or a copy still transferring, is read again every minute;
-- a made firewall whose declared rules changed is updated, and a refused update is retried with a growing pause;
+- a made firewall whose declared rules changed is updated, and a refused update is retried with a growing pause; one its provider can never take is not sent, raises `updateRefused` once, and waits for the declaration to change;
 - a server past its boot deadline raises `bootMissed`, when the scheduled check didn't.
 
 Then, with [`retention`](fleet-client.md#optionsretention) set, it schedules one bounded batch of purging, in its own transaction: at most 50 register writes (`retention.rows`) and 50 deletes of sweep runs, adoption runs, findings and sightings (`retention.sweep`). Without it, nothing is purged.
