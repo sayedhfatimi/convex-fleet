@@ -257,7 +257,7 @@ const EXPECTED_STATUS: Record<ProviderName, "supported" | "experimental"> = {
   vultr: "supported",
   linode: "supported",
   digitalocean: "supported",
-  gcp: "experimental",
+  gcp: "supported",
 };
 
 /** How a line names each adapter, for the status checks. */

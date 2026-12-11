@@ -4,18 +4,16 @@ This page lists the six providers the component ships adapters for, each one's s
 
 ## Status
 
-| `provider`     | Provider              | Status       | Credentials                              |
-| -------------- | --------------------- | ------------ | ---------------------------------------- |
-| `hetzner`      | Hetzner Cloud         | supported    | a project API token                      |
-| `aws`          | Amazon EC2            | supported    | access keys (and a session token)        |
-| `vultr`        | Vultr                 | supported    | a personal API key                       |
-| `linode`       | Linode (Akamai)       | supported    | a personal access token                  |
-| `digitalocean` | DigitalOcean          | supported    | a personal access token                  |
-| `gcp`          | Google Compute Engine | experimental | a service-account key or an access token |
+| `provider`     | Provider              | Status    | Credentials                              |
+| -------------- | --------------------- | --------- | ---------------------------------------- |
+| `hetzner`      | Hetzner Cloud         | supported | a project API token                      |
+| `aws`          | Amazon EC2            | supported | access keys (and a session token)        |
+| `vultr`        | Vultr                 | supported | a personal API key                       |
+| `linode`       | Linode (Akamai)       | supported | a personal access token                  |
+| `digitalocean` | DigitalOcean          | supported | a personal access token                  |
+| `gcp`          | Google Compute Engine | supported | a service-account key or an access token |
 
-Hetzner, AWS, Vultr, Linode and DigitalOcean are **supported, with the capabilities proven live listed per provider**. An adapter is supported once it has passed its live test against a real, throwaway account, and those five passed theirs on 2026-12-10 ([Verified live](../verified-live.md)). Passing doesn't mean every capability was proven live: [Capabilities by provider](#capabilities-by-provider) marks each one, and names what each live test left unproven.
-
-GCP is experimental: its live test ran on 2026-12-11, and GCP stays so until the manual checks left from it are done.
+Hetzner, AWS, Vultr, Linode, DigitalOcean and GCP are **supported, with the capabilities proven live listed per provider**. An adapter is supported once it has passed its live test against a real account, and the first five passed theirs on 2026-12-10, GCP its own on 2026-12-11 ([Verified live](../verified-live.md)). Passing doesn't mean every capability was proven live: [Capabilities by provider](#capabilities-by-provider) marks each one, and names what each live test left unproven.
 
 Every adapter calls its provider's HTTP API with `fetch` in Convex's default runtime: no provider SDK and no Node actions. AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 
@@ -326,7 +324,7 @@ Live test: 2026-12-11, us-central1-a, e2-micro ([results](../verified-live.md#gc
 | `power`                                         | yes           | proven live      |
 | `stock`                                         | no            | unit-tested only |
 | `quotas`                                        | yes           | proven live      |
-| `prices`                                        | `bestEffort`  | unit-tested only |
+| `prices`                                        | `bestEffort`  | proven live      |
 | `bootScript.encoding`                           | `plain`       | proven live      |
 | `bootScript.maxBytes`                           | 262144        | unit-tested only |
 | `bootScript.gate`                               | `none`        | proven live      |
@@ -350,7 +348,7 @@ Live test: 2026-12-11, us-central1-a, e2-micro ([results](../verified-live.md#gc
 | Protection                                      |               | unit-tested only |
 | Usage against real billing                      |               | unit-tested only |
 
-GCP ran its live test on 2026-12-11; GCP stays experimental until the manual checks left from it are done. Each row's evidence is in [its results](../verified-live.md#gcp-results-us-central1-a-e2-micro).
+GCP passed its live test on 2026-12-11. Each row's evidence is in [its results](../verified-live.md#gcp-results-us-central1-a-e2-micro).
 
 ## Notes by provider
 
