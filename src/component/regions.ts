@@ -170,7 +170,8 @@ export async function assertCatalogLocation(
  * the ones passed over. A candidate the pins rule out is filtered
  * (`pinned` counts them); one that can't take the create is skipped: a
  * pinned image not available there yet, a capability its provider lacks
- * (outbound firewall rules, say), or a location that takes no boot script.
+ * (outbound firewall rules, or `outbound: []` where it can't deny all
+ * outbound), or a location that takes no boot script.
  * A candidate left by the pins with no image to use (the create names
  * none, nor does it) is a config error, not a skip: `VALIDATION`.
  */

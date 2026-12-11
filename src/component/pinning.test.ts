@@ -545,6 +545,37 @@ describe("candidateSupports", () => {
     expect(unsupported(bare, { reservedIp: true })).toBe("reservedIps");
     expect(unsupported(bare, {})).toBeNull();
   });
+
+  test("outbound [] needs denyAllOutbound; outbound rules don't", () => {
+    // Hetzner's shape: outbound rules, but no deny-all.
+    const noDenyAll = {
+      ...FAKE_CAPABILITIES,
+      firewalls: {
+        attach: "atCreate" as const,
+        outbound: true,
+        denyAllOutbound: false,
+      },
+    };
+    const denyAll = { ...web, outbound: [] };
+    expect(unsupported(noDenyAll, { firewalls: [denyAll] })).toBe(
+      "firewalls.outbound",
+    );
+    expect(unsupported(noDenyAll, { firewalls: [web, denyAll] })).toBe(
+      "firewalls.outbound",
+    );
+    expect(candidateSupports(noDenyAll, { firewalls: [denyAll] })).toBe(false);
+    expect(unsupported(noDenyAll, { firewalls: [egress] })).toBeNull();
+    expect(unsupported(noDenyAll, { firewalls: [web] })).toBeNull();
+    expect(
+      unsupported(
+        {
+          ...noDenyAll,
+          firewalls: { ...noDenyAll.firewalls, denyAllOutbound: true },
+        },
+        { firewalls: [denyAll] },
+      ),
+    ).toBeNull();
+  });
 });
 
 describe("slow snapshots", () => {

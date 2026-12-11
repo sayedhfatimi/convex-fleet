@@ -25,8 +25,9 @@ export type Needs = {
 /**
  * The capability a provider lacks for a create, by name, or `null` when it
  * has them all: `firewalls`, `firewalls.outbound` (a declared firewall with
- * an `outbound`: rules, or `[]` to deny all), `sshKeys`, `reservedIps`,
- * `images`.
+ * an `outbound`, rules or `[]`, where the provider takes no outbound rules,
+ * or with `outbound: []`, deny all, where it can't express that:
+ * `denyAllOutbound`), `sshKeys`, `reservedIps`, `images`.
  */
 export function unsupported(caps: Capabilities, need: Needs): string | null {
   const firewalls = need.firewalls ?? [];
@@ -36,6 +37,13 @@ export function unsupported(caps: Capabilities, need: Needs): string | null {
     if (
       !caps.firewalls.outbound &&
       firewalls.some((f) => f.outbound !== undefined)
+    ) {
+      return "firewalls.outbound";
+    }
+    // Hetzner takes outbound rules, but with none it allows all.
+    if (
+      !caps.firewalls.denyAllOutbound &&
+      firewalls.some((f) => f.outbound?.length === 0)
     ) {
       return "firewalls.outbound";
     }

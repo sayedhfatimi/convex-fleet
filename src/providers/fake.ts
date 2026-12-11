@@ -834,11 +834,16 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
 
   /**
    * A declared `outbound` (rules, or `[]`: deny all) where
-   * `firewalls.outbound` isn't declared is `CAPABILITY`, as on Vultr.
+   * `firewalls.outbound` isn't declared is `CAPABILITY`, as on Vultr, and
+   * `[]` where `firewalls.denyAllOutbound` isn't is too, as on Hetzner.
    * Omitted is the provider's default: all outbound allowed.
    */
   const needOutbound = (outbound: FirewallRule[] | undefined) => {
-    if (outbound !== undefined && caps.firewalls && !caps.firewalls.outbound) {
+    if (outbound === undefined || !caps.firewalls) return;
+    if (
+      !caps.firewalls.outbound ||
+      (outbound.length === 0 && !caps.firewalls.denyAllOutbound)
+    ) {
       throw capability("firewalls.outbound");
     }
   };
