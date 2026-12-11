@@ -1,0 +1,349 @@
+/**
+ * The GCP request layer and operation waits over `test/gcp.ts`'s stub.
+ * Error bodies follow Google's documented JSON error shape (`error.code`,
+ * `message`, `errors[].reason`, `status`, `details[]` `ErrorInfo`);
+ * operations follow the `compute#operation` resource (zoneOperations
+ * reference, 2026-12-11). Built from documented fields, UNVERIFIED until
+ * the recording run.
+ */
+import { describe, expect, test } from "vitest";
+import {
+  ACCESS_TOKEN,
+  COMPUTE,
+  doneOp,
+  googleError,
+  PROJECT,
+  stub,
+} from "../../../test/gcp.js";
+import { isProviderCallError } from "../../shared/classify.js";
+import { classify } from "./errors.js";
+import {
+  aggregatedPage,
+  compute,
+  lastSegment,
+  listPage,
+  orNull,
+  regionOf,
+  zoneOf,
+} from "./http.js";
+import { MAX_WAITS, settle } from "./operations.js";
+
+async function thrown(p: Promise<unknown>) {
+  try {
+    await p;
+  } catch (e) {
+    return e;
+  }
+  throw new Error("did not throw");
+}
+
+describe("compute", () => {
+  test("calls the project's path with the bearer token and a JSON body", async () => {
+    const { ctx } = stub([
+      {
+        method: "POST",
+        path: "zones/us-central1-a/instances",
+        body: { name: "x" },
+        reply: { ok: 1 },
+      },
+    ]);
+    expect(
+      await compute(ctx, "POST", "zones/us-central1-a/instances", {
+        body: { name: "x" },
+      }),
+    ).toEqual({ ok: 1 });
+  });
+
+  test("an endpoint replaces the Google host", async () => {
+    const { ctx } = stub(
+      [{ method: "GET", path: "global/firewalls/f1", reply: {} }],
+      { endpoint: "http://127.0.0.1:9999/fake/" },
+    );
+    await compute(ctx, "GET", "global/firewalls/f1");
+  });
+
+  test("another project's path", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "/compute/v1/projects/debian-cloud/global/images/family/debian-12",
+        reply: {},
+      },
+    ]);
+    await compute(ctx, "GET", "global/images/family/debian-12", {
+      project: "debian-cloud",
+    });
+  });
+
+  test("the error's most specific code: ErrorInfo, then reason, then status", async () => {
+    const info = {
+      status: "PERMISSION_DENIED",
+      details: [
+        {
+          "@type": "type.googleapis.com/google.rpc.ErrorInfo",
+          reason: "SERVICE_DISABLED",
+          domain: "googleapis.com",
+        },
+      ],
+    };
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "zones/us-central1-a/instances/a",
+        status: 403,
+        reply: googleError(403, "accessNotConfigured", "API disabled", info),
+      },
+      {
+        method: "GET",
+        path: "zones/us-central1-a/instances/b",
+        status: 403,
+        reply: googleError(403, "quotaExceeded", "Quota 'CPUS' exceeded."),
+      },
+      {
+        method: "GET",
+        path: "zones/us-central1-a/instances/c",
+        status: 404,
+        reply: { error: { code: 404, message: "gone", status: "NOT_FOUND" } },
+      },
+    ]);
+    const a = await thrown(
+      compute(ctx, "GET", "zones/us-central1-a/instances/a"),
+    );
+    expect(a).toMatchObject({ status: 403, code: "SERVICE_DISABLED" });
+    const b = await thrown(
+      compute(ctx, "GET", "zones/us-central1-a/instances/b"),
+    );
+    expect(b).toMatchObject({ code: "quotaExceeded" });
+    if (isProviderCallError(b)) expect(classify(b)).toBe("quota");
+    const c = await thrown(
+      compute(ctx, "GET", "zones/us-central1-a/instances/c"),
+    );
+    expect(c).toMatchObject({ status: 404, code: "NOT_FOUND" });
+  });
+
+  test("the access token is scrubbed from an error", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/images/i",
+        status: 400,
+        reply: googleError(400, "invalid", `bad header Bearer ${ACCESS_TOKEN}`),
+      },
+    ]);
+    const e = await thrown(compute(ctx, "GET", "global/images/i"));
+    expect((e as Error).message).not.toContain(ACCESS_TOKEN);
+  });
+
+  test("Retry-After is read on a rate limit", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/images/i",
+        status: 429,
+        headers: { "retry-after": "7" },
+        reply: googleError(429, "rateLimitExceeded", "slow down"),
+      },
+    ]);
+    const e = await thrown(compute(ctx, "GET", "global/images/i"));
+    expect(e).toMatchObject({ retryAfter: 7, code: "rateLimitExceeded" });
+  });
+
+  test("orNull: a 404 is null", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/images/i",
+        status: 404,
+        reply: googleError(404, "notFound", "not found"),
+      },
+    ]);
+    expect(await orNull(compute(ctx, "GET", "global/images/i"))).toBe(null);
+  });
+});
+
+describe("listings", () => {
+  test("listPage reads items and nextPageToken", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/images",
+        query: { maxResults: "500" },
+        reply: { items: [{ name: "a" }], nextPageToken: "tok2" },
+      },
+      {
+        method: "GET",
+        path: "global/images",
+        query: { maxResults: "500", pageToken: "tok2" },
+        reply: {},
+      },
+    ]);
+    expect(await listPage(ctx, "global/images")).toEqual({
+      items: [{ name: "a" }],
+      cursor: "tok2",
+    });
+    // A page with no `items` is an empty listing (Google omits the key).
+    expect(await listPage(ctx, "global/images", "tok2")).toEqual({
+      items: [],
+    });
+  });
+
+  test("aggregatedPage flattens scopes and skips warnings", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true" },
+        reply: {
+          kind: "compute#instanceAggregatedList",
+          items: {
+            "zones/us-central1-a": { instances: [{ name: "a" }] },
+            "zones/us-central1-b": {
+              warning: { code: "NO_RESULTS_ON_PAGE", message: "none" },
+            },
+            "zones/europe-west4-a": { instances: [{ name: "b" }] },
+          },
+          nextPageToken: "n",
+        },
+      },
+    ]);
+    expect(
+      await aggregatedPage(ctx, "aggregated/instances", "instances"),
+    ).toEqual({ items: [{ name: "a" }, { name: "b" }], cursor: "n" });
+  });
+
+  test("an aggregated page with unreachable scopes warns, or throws where it must be whole", async () => {
+    const reply = {
+      items: { "zones/us-central1-a": { instances: [] } },
+      unreachables: ["zones/us-east1-b"],
+    };
+    const s = stub([
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true" },
+        reply,
+      },
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true" },
+        reply,
+      },
+    ]);
+    await aggregatedPage(s.ctx, "aggregated/instances", "instances");
+    expect(s.warnings.join()).toMatch(/us-east1-b.*may be incomplete/);
+    expect(
+      await thrown(
+        aggregatedPage(s.ctx, "aggregated/instances", "instances", undefined, {
+          whole: true,
+        }),
+      ),
+    ).toMatchObject({ status: 0, code: "incomplete_listing" });
+  });
+});
+
+describe("zones and regions", () => {
+  test("a zone's region", () => {
+    expect(regionOf("europe-west4-a")).toBe("europe-west4");
+    expect(regionOf("northamerica-northeast1-c")).toBe(
+      "northamerica-northeast1",
+    );
+  });
+  test("anything that isn't a zone is VALIDATION", () => {
+    for (const z of ["loc", "a/b", "us-central1", "../x", "US-CENTRAL1-A"]) {
+      expect(() => zoneOf(z), z).toThrow(/is not a GCP zone/);
+    }
+    expect(zoneOf("us-central1-a")).toBe("us-central1-a");
+  });
+  test("a resource URL's last segment", () => {
+    expect(lastSegment(`${COMPUTE}/projects/p/zones/us-central1-a`)).toBe(
+      "us-central1-a",
+    );
+    expect(lastSegment(undefined)).toBe(undefined);
+  });
+});
+
+describe("operations", () => {
+  test("a DONE operation is returned as it is, with no wait", async () => {
+    const { ctx } = stub([]);
+    const op = doneOp({ zone: "us-central1-a" });
+    expect(await settle(ctx, op as never)).toEqual(op);
+  });
+
+  test("waits on its zone, region or global scope until DONE", async () => {
+    for (const [scope, path] of [
+      [{ zone: "us-central1-a" }, "zones/us-central1-a/operations/op1/wait"],
+      [{ region: "us-central1" }, "regions/us-central1/operations/op1/wait"],
+      [{}, "global/operations/op1/wait"],
+    ] as const) {
+      const running = { ...doneOp(scope, "op1"), status: "RUNNING" };
+      const { ctx } = stub([
+        { method: "POST", path, reply: running },
+        { method: "POST", path, reply: doneOp(scope, "op1") },
+      ]);
+      expect(await settle(ctx, running as never)).toMatchObject({
+        status: "DONE",
+      });
+    }
+  });
+
+  test("an operation DONE with an error throws its first error's code", async () => {
+    const failed = doneOp({ zone: "us-central1-a" }, "op2", {
+      httpErrorStatusCode: 503,
+      httpErrorMessage: "SERVICE UNAVAILABLE",
+      error: {
+        errors: [
+          {
+            code: "ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
+            message:
+              "The zone 'projects/proj-1/zones/us-central1-a' does not have enough resources available to fulfill the request.",
+            errorDetails: [
+              {
+                errorInfo: {
+                  reason: "cpu_availability",
+                  domain: "compute.googleapis.com",
+                  metadatas: { zone: "us-central1-a", vmType: "e2-micro" },
+                },
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const { ctx } = stub([]);
+    const e = await thrown(settle(ctx, failed as never));
+    expect(e).toMatchObject({
+      status: 503,
+      code: "ZONE_RESOURCE_POOL_EXHAUSTED_WITH_DETAILS",
+    });
+    if (isProviderCallError(e)) expect(classify(e)).toBe("capacity");
+  });
+
+  test("an error with no status is a 400", async () => {
+    const failed = doneOp({}, "op3", {
+      error: {
+        errors: [{ code: "QUOTA_EXCEEDED", message: "Quota exceeded" }],
+      },
+    });
+    const e = await thrown(settle(stub([]).ctx, failed as never));
+    expect(e).toMatchObject({ status: 400, code: "QUOTA_EXCEEDED" });
+  });
+
+  test("a wait that never ends throws transient", async () => {
+    const running = { ...doneOp({}, "op4"), status: "RUNNING" };
+    const { ctx } = stub(
+      Array.from({ length: MAX_WAITS }, () => ({
+        method: "POST",
+        path: "global/operations/op4/wait",
+        reply: running,
+      })),
+    );
+    const e = await thrown(settle(ctx, running as never));
+    expect(e).toMatchObject({ status: 0, code: "operation_pending" });
+    if (isProviderCallError(e)) expect(classify(e)).toBe("transient");
+  });
+
+  test("the project in the operation is ours", () => {
+    expect(PROJECT).toBe("proj-1");
+  });
+});

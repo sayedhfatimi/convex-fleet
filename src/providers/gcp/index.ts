@@ -1,6 +1,6 @@
-import { defaultClassify } from "../../shared/classify.js";
 import type { FleetAdapter } from "../types.js";
 import { GCP_CAPABILITIES } from "./capabilities.js";
+import { classify } from "./errors.js";
 
 export { GCP_CAPABILITIES };
 
@@ -12,7 +12,7 @@ const notYet = (): never => {
 export const gcpAdapter: FleetAdapter = {
   provider: "gcp",
   capabilities: GCP_CAPABILITIES,
-  classify: defaultClassify,
+  classify,
   servers: {
     create: notYet,
     get: notYet,

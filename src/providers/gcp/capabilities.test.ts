@@ -34,3 +34,15 @@ describe("GCP capabilities", () => {
     expect(Object.isFrozen(GCP_CAPABILITIES.carriers)).toBe(true);
   });
 });
+
+describe("GCP adapter", () => {
+  test("classifies with Google's codes", () => {
+    expect(
+      gcpAdapter.classify({
+        status: 503,
+        code: "ZONE_RESOURCE_POOL_EXHAUSTED",
+        message: "",
+      }),
+    ).toBe("capacity");
+  });
+});
