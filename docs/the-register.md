@@ -69,16 +69,16 @@ A purged row is gone: `get` of its id returns `null`, and a surviving row that n
 
 [`list`](reference/register.md#list) reads one page of rows through one index, newest first among rows whose keys are equal, reactively from a query. The first of these filters given chooses the index, and only the filters listed with it may be given; any other is refused with `VALIDATION`, never ignored:
 
-| First filter given | May also take                 | Rows                                                                  |
-| ------------------ | ----------------------------- | --------------------------------------------------------------------- |
-| `region`           | `status`; `kind` (`"server"`) | the servers a declared region's creates made, every attempt           |
-| `group`            | `kind` (required), `account`  | a declared firewall's or key set's copies, or an image and its copies |
-| `account`          | `kind` (required), `status`   | an account's rows of one kind                                         |
-| `tenant`           | `kind`                        | a tenant's rows                                                       |
-| `kind`             | nothing                       | every row of one kind                                                 |
-| none               | nothing                       | every row                                                             |
+| First filter given | May also take                  | Rows                                                                  |
+| ------------------ | ------------------------------ | --------------------------------------------------------------------- |
+| `region`           | `status`; `kind` (`"server"`)  | the servers a declared region's creates made, every attempt           |
+| `group`            | `kind` (required), `account`   | a declared firewall's or key set's copies, or an image and its copies |
+| `account`          | `kind` (required), `status`    | an account's rows of one kind                                         |
+| `tenant`           | `kind`, `status` (with `kind`) | a tenant's rows                                                       |
+| `kind`             | nothing                        | every row of one kind                                                 |
+| none               | nothing                        | every row                                                             |
 
-`status` alone is refused: it needs `region`, or `account` and `kind`. A tenant's rows can't be listed by status yet (a `tenant` and `status` listing is deferred until after 0.1.0): list the tenant's rows of one kind and filter by `status` in your own code.
+`status` alone is refused: it needs `region`, or `kind` with `account` or `tenant`. A tenant's rows in one status are listed per kind: `{ tenant, kind, status }`, newest first.
 
 ```ts
 /** The `eu` region's booted servers, newest first; each failover attempt is its own row. */

@@ -1944,6 +1944,7 @@ export const get = query({
  * - `group` and `kind` (and `account`): a declared firewall's or key set's
  *   rows, or an image and its copies (`by_group`);
  * - `account` and `kind` (and `status`): `by_account_kind_status`;
+ * - `tenant` and `kind` and `status`: `by_tenant_kind_status`;
  * - `tenant` (and `kind`): `by_tenant`;
  * - `kind`: `by_kind_created`; nothing: every row.
  *
@@ -2013,8 +2014,16 @@ export const list = query({
           return status === undefined ? r : r.eq("status", status);
         });
       }
+      if (tenant !== undefined && status !== undefined) {
+        const k = kind ?? refuse("listing by tenant and status needs kind");
+        return table.withIndex("by_tenant_kind_status", (q) =>
+          q.eq("tenant", tenant).eq("kind", k).eq("status", status),
+        );
+      }
       if (status !== undefined) {
-        return refuse("listing by status needs region, or account and kind");
+        return refuse(
+          "listing by status needs region, or kind with account or tenant",
+        );
       }
       if (tenant !== undefined) {
         return table.withIndex("by_tenant", (q) =>
