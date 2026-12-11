@@ -7,6 +7,9 @@
  *
  *   FLEET_LIVE_DEPLOYMENT=dev:<name> bun test/live/steps.ts <vultr|linode|aws|digitalocean|gcp> <log file>
  *
+ * `FLEET_LIVE_STEPS=<step>[,<step>…]` runs only those steps (`2`, `1+3`, …),
+ * with the same inventory before and after.
+ *
  * Steps: 1 create and boot (firewall and key set declared), reboot, off;
  * 3 snapshot while off (AWS: copy to eu-west-1, then deregister both),
  * on, delete; 2 a reserved IP kept through a delete and bound again
@@ -1085,8 +1088,11 @@ async function main(): Promise<void> {
           ["5", step5],
           ["6", step6],
         ];
+  // `FLEET_LIVE_STEPS=2,4` re-runs only those steps (a fix proven again).
+  const only = process.env.FLEET_LIVE_STEPS?.split(",").map((x) => x.trim());
   try {
     for (const [name, fn] of steps) {
+      if (only !== undefined && !only.includes(name)) continue;
       try {
         await fn();
       } catch (e) {

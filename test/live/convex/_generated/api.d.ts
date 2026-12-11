@@ -10,6 +10,7 @@
 
 import type * as bootScript from "../bootScript.js";
 import type * as crons from "../crons.js";
+import type * as declared from "../declared.js";
 import type * as fleet from "../fleet.js";
 import type * as http from "../http.js";
 import type * as inventory from "../inventory.js";
@@ -24,6 +25,7 @@ import type {
 declare const fullApi: ApiFromModules<{
   bootScript: typeof bootScript;
   crons: typeof crons;
+  declared: typeof declared;
   fleet: typeof fleet;
   http: typeof http;
   inventory: typeof inventory;
