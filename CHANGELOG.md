@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+- **A sweep run no longer looks finished before its last deletes.** An orphan's delete that queued itself again (its account's slots all held, or a provider's `Retry-After`) and then failed, as a transient error giving its slot back would, was counted off twice: once by its own retries, once by the delete it queued. The run's `pending` could reach zero while deletes were still waiting, and the run could look finished early. A requeued delete is now counted as it is queued, so each is counted off once.
+
 ## 0.3.0 (2026-12-11)
 
 - **`AccountDecl.gcp`: a GCP account's own network.** `gcp: { network, subnetworks? }` names a VPC network of the account's project, and a subnetwork per region. Servers then go on that network, with the subnetwork declared for their zone's region or, failing that, the only one the network has there, and the fleet's firewall rule groups are made on it. A missing network, or a region with no subnetwork or several and none declared, fails the create with `VALIDATION` before any instance is made. Without `gcp`, everything is as in 0.2.x: the `default` network, byte for byte. The client refuses `gcp` on another provider's account, and a network, region or subnetwork that isn't a GCP name. Changing `gcp.network` later moves nothing already made, so declare a new account for a new network ([Accounts and credentials](https://convex-fleet.dev/accounts-and-credentials/#what-each-account-needs)). `vAccountDecl` gains the field, so the component API's `config` argument (`ComponentApi`) does too. **No way back to 0.2.x once used:** after a config with `gcp` is recorded, a 0.2.x component's narrower validator fails its schema push.

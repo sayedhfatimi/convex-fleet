@@ -1036,9 +1036,6 @@ export const remove = internalAction({
     const adapter = adapterFor(run.provider);
     const refuse = (refusal: string) =>
       ctx.runMutation(internal.sweep.removeRefused, { ...job, refusal });
-    // A requeued remove goes on as a new job: this one's completion leaves
-    // the run's `pending` as it is.
-    let requeued = false;
     await runOwned(
       ctx,
       config,
@@ -1046,10 +1043,11 @@ export const remove = internalAction({
       {
         purpose: "delete",
         op: "delete",
-        requeue: async (runAfter) => {
-          requeued = true;
-          await enqueueRemove(ctx, run.provider, job, runAfter);
-        },
+        // The requeued job is counted pending as it is queued, in the same
+        // transaction; this one's completion is counted off as any other's,
+        // even if it throws after the requeue and is retried.
+        requeue: (runAfter) =>
+          ctx.runMutation(internal.sweep.requeueRemove, { job, runAfter }),
         onFailure: refuse,
       },
       async (actx) => {
@@ -1081,7 +1079,26 @@ export const remove = internalAction({
         }
       },
     );
-    return requeued ? "requeued" : null;
+    return null;
+  },
+});
+
+/**
+ * An orphan's delete queued again as a new job (a lease or a provider's
+ * Retry-After): the run counts it pending, in the transaction that queues
+ * it, so each queued remove is counted once and counted off once
+ * (`removeDone`), whatever the job that queued it does next.
+ */
+export const requeueRemove = internalMutation({
+  args: { job: vRemove, runAfter: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { job, runAfter }) => {
+    const run = await ctx.db.get(job.runId);
+    // A job whose run is gone would do nothing (`loadRun`).
+    if (run === null) return null;
+    await ctx.db.patch(run._id, { pending: (run.pending ?? 0) + 1 });
+    await enqueueRemove(ctx, run.provider, job, runAfter);
+    return null;
   },
 });
 
@@ -1146,8 +1163,10 @@ export const removeRefused = internalMutation({
 
 /**
  * The pool's verdict on an orphan's delete: the run has one remove fewer
- * pending (unless it was requeued as a new job), and retries that ran out
- * are reported.
+ * pending, and retries that ran out are reported. A requeue counted its
+ * new job pending when it queued it (`requeueRemove`); a job that returned
+ * `"requeued"` was queued by an earlier version, which left its new job
+ * this one's count instead.
  */
 export const removeDone = internalMutation({
   args: vOnCompleteArgs(vRemove),

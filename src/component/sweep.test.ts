@@ -8,6 +8,7 @@ import { resetAdapters } from "../providers/registry.js";
 import type { AdapterContext } from "../providers/types.js";
 import type { FleetEvent, ResourceKind } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
+import * as leases from "./leases.js";
 
 // Each test drives whole pools through fake time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -1065,5 +1066,72 @@ describe("write budget", () => {
     const found = (await s.rows("sweepFindings")).map((f) => f.providerId);
     expect(found).toHaveLength(300);
     expect(new Set(found).size).toBe(300);
+  });
+});
+
+describe("pending removes", () => {
+  /** The server run's `pending` (removes not yet completed). */
+  const pendingOf = async (s: Setup, ids: string[]) => {
+    const report = await reportOf(s, ids, "server");
+    const run = await s.row(report.runId);
+    return run?.pending;
+  };
+
+  test("a remove that requeues itself and then throws is pending once, until the requeued job completes", async () => {
+    const s = setup();
+    s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token: TOKEN },
+    });
+    s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token: "orphan0000000002" },
+    });
+    // The first delete is throttled for ten minutes, the second for an hour:
+    // both removes queue themselves again for then.
+    let deletes = 0;
+    let armed = false;
+    s.fake.onCall = (call) => {
+      if (call.method !== "servers.delete") return;
+      deletes++;
+      if (deletes === 1) {
+        s.fake.fail("servers.delete", 1, {
+          ...FAKE_ERRORS.rateLimited,
+          retryAfter: 10 * 60,
+        });
+        armed = true;
+      } else if (deletes === 2) {
+        s.fake.fail("servers.delete", 1, {
+          ...FAKE_ERRORS.rateLimited,
+          retryAfter: 60 * 60,
+        });
+      }
+    };
+    // The remove that requeued first then throws as it gives its slot back
+    // (a transient failure of the release mutation): the pool retries it,
+    // while its requeued job also waits.
+    const release = leases.release as unknown as {
+      _handler: (ctx: unknown, args: unknown) => Promise<null>;
+    };
+    const original = release._handler;
+    vi.spyOn(release, "_handler").mockImplementation((ctx, args) => {
+      if (armed) {
+        armed = false;
+        return Promise.reject(new Error("transient: the release failed"));
+      }
+      return original(ctx, args);
+    });
+
+    const ids = await sweep(s);
+    expect(armed).toBe(false);
+    // The retry deleted the first; the second waits its hour.
+    expect(s.fake.resources("server")).toHaveLength(1);
+    await s.advance(15 * MINUTE);
+    // The first's requeued job found it gone; the second's still waits.
+    expect(await pendingOf(s, ids)).toBe(1);
+    await s.advance(HOUR);
+    expect(s.fake.resources("server")).toEqual([]);
+    expect(await pendingOf(s, ids)).toBe(0);
+    expect((await reportOf(s, ids, "server")).deleted).toBe(2);
   });
 });
