@@ -1,0 +1,16 @@
+{
+  "kind": "compute#operation",
+  "id": "7758394059998231078",
+  "name": "operation-1797014728619-66260188e34c6-3097ea1b-df2c2c9c",
+  "zone": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a",
+  "operationType": "delete",
+  "targetLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/instances/cflt-rec-a",
+  "targetId": "7209536839167900230",
+  "status": "DONE",
+  "user": "user@example.com",
+  "progress": 100,
+  "insertTime": "2026-12-11T10:45:29.105-08:00",
+  "startTime": "2026-12-11T10:45:29.112-08:00",
+  "endTime": "2026-12-11T10:45:50.917-08:00",
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/operations/operation-1797014728619-66260188e34c6-3097ea1b-df2c2c9c"
+}

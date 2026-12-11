@@ -545,13 +545,18 @@ describe("servers reads", () => {
 });
 
 describe("servers actions", () => {
-  test("delete and power return once the operation is accepted", async () => {
+  test("delete waits on its operation; power returns once accepted", async () => {
     const accepted = { ...doneOp({ zone: ZONE }), status: "PENDING" };
     const { ctx } = stub([
       {
         method: "DELETE",
         path: `zones/${ZONE}/instances/${NAME}`,
-        reply: accepted,
+        reply: { ...accepted, name: "op-del" },
+      },
+      {
+        method: "POST",
+        path: `zones/${ZONE}/operations/op-del/wait`,
+        reply: doneOp({ zone: ZONE }, "op-del"),
       },
       {
         method: "POST",

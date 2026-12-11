@@ -1,0 +1,13 @@
+{
+  "error": {
+    "code": 400,
+    "message": "Invalid resource usage: 'External IP address: 203.0.113.12 is already in-use.'.",
+    "errors": [
+      {
+        "message": "Invalid resource usage: 'External IP address: 203.0.113.12 is already in-use.'.",
+        "domain": "global",
+        "reason": "invalidResourceUsage"
+      }
+    ]
+  }
+}

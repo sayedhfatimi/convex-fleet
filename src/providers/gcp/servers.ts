@@ -359,9 +359,15 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
       return hit ?? null;
     },
 
-    /** Returns once Google accepts it; the next read sees it go. */
+    /**
+     * Waits on the delete's zone operation, so a server reads as deleted
+     * only once it is: until then it holds its reserved IP, and binding
+     * the IP to a new server is refused (found live, Task 13). A wait that
+     * runs out is transient: the component tries the delete again.
+     */
     async delete(ctx: AdapterContext, id: string) {
-      await compute(ctx, "DELETE", instancePath(id));
+      const op = await compute<Operation>(ctx, "DELETE", instancePath(id));
+      await settle(ctx, op);
     },
 
     /** `start`, `stop` (a clean shutdown, then off) and `reset` (a hard reset). */

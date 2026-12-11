@@ -248,4 +248,36 @@ describe("recorded replies", () => {
     // The billing refusal priced nothing and said so.
     expect(warnings.join("\n")).toMatch(/price/i);
   });
+
+  // Live finding (Task 13, step 2): a reserved IP bound again right after
+  // its server's delete was refused, the old instance still holding it
+  // while its delete ran. A delete now waits on its operation.
+  test("a server's delete waits until Google has deleted it, so its IP can be bound again", async () => {
+    const accepted = fx(rec("instancesDelete.running")) as Operation;
+    expect(accepted.status).not.toBe("DONE");
+    const path = "zones/us-central1-a/instances/cflt-rec-a";
+    const { ctx } = stub([
+      { method: "DELETE", path, reply: rec("instancesDelete.running") },
+      {
+        method: "POST",
+        path: `zones/us-central1-a/operations/${accepted.name}/wait`,
+        reply: rec("operationsWait.zone.delete"),
+      },
+    ]);
+    await servers.delete(ctx, "us-central1-a/cflt-rec-a");
+  });
+
+  test("binding an address its old server still holds is refused as validation", () => {
+    const body = fx(rec("instancesInsert.ipInUse")) as {
+      error: { code: number; message: string; errors: { reason: string }[] };
+    };
+    expect(body.error.errors[0]?.reason).toBe("invalidResourceUsage");
+    expect(
+      classify({
+        status: body.error.code,
+        code: "invalidResourceUsage",
+        message: body.error.message,
+      }),
+    ).toBe("validation");
+  });
 });

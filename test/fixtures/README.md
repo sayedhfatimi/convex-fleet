@@ -124,6 +124,7 @@ Recorded on 2026-12-11 by Task 12's recording run: each call made once with `gcl
 | `gcp/firewallsInsert.recorded.json`, `firewallsGet.recorded.json`, `.v6`, `.egress`, `firewallsPatch.recorded.json`, `firewallsList.recorded.json` | Firewall rules on the `default` network: a deny-all ingress on `0.0.0.0/0` and on `::/0`, an allow-all egress on `::/0`, a priority patch, and the project's rules (the `default-allow-*` four with the test's). |
 | `gcp/regionsGet.recorded.json`, `projectsGet.recorded.json`, `zonesList.recorded.json` | us-central1 with its region quotas; the project with its project-wide quotas; the zones of us-central1. |
 | `gcp/machineTypesAggregatedList.recorded.json` | The first page (500 entries over 174 scopes) of `machineTypes.aggregatedList`. |
+| `gcp/instancesInsert.ipInUse.recorded.json`, `instancesDelete.running.recorded.json`, `operationsWait.zone.delete.recorded.json` | The live test's step 2 finding, reproduced: an insert binding an address another instance still holds (400 `invalidResourceUsage`), and an instance delete's operation `RUNNING`, then `DONE` after a `wait` (about 24 s), after which the address bound to a new instance at once. |
 
 Error bodies and operations in the GCP tests are written inline in Google's
 documented JSON error shape and the `compute#operation` resource, not as

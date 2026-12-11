@@ -49,6 +49,8 @@ An address listed by the sweep or by [adoption](adoption.md#on-gcp) reports its 
 
 Only external regional addresses are reserved IPs: internal addresses (subnet, load-balancer and peering reservations) and global ones are never listed.
 
+A GCP server's delete finishes only once Google has deleted the instance, which took about 25 seconds in the live test: until then the instance holds its address, and binding the address to a new server is refused (`Invalid resource usage: … is already in-use`). So a server row reads `deleted` only when its address is free to bind again.
+
 ## Keeping an address
 
 Deleting a server never deletes its reserved IP. The IP's row stays `created` (live), observed `"unattached"`, and the sweep leaves a live row's resource alone, so the address is kept until the app deletes it:
