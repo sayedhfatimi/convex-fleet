@@ -449,10 +449,13 @@ async function syncFirewalls(
  * Brings a firewall row (this fleet's, not adopted) to its declaration
  * (`hash`, its `firewallHash`). Already there: nothing to send, and a
  * refusal it carried is cleared. A declaration its provider can never take
- * (`lacking`): not sent, the reason on `failure`, no recheck
- * (`refusedDeclHash`), and `updateRefused` raised once per declaration
- * (`reportedDeclHashes`). Else the update is queued (`enqueueUpdate`).
- * Only here, under the config the app is pushing, is a refusal reported.
+ * (`lacking`) is not sent (`refuseForGood`). The first time, the row is
+ * marked refused (`refusedDeclHash`), the reason goes on `failure`, any
+ * recheck is dropped and `updateRefused` is raised (once per declaration,
+ * `reportedDeclHashes`). Refused again, a recheck and backoff that another
+ * declaration's update left stay set, so `tick` may still come back to the
+ * row. Else the update is queued (`enqueueUpdate`). Only here, under the
+ * config the app is pushing, is a refusal reported.
  */
 async function toDeclaration(
   ctx: MutationCtx,
