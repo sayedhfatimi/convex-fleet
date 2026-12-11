@@ -1065,7 +1065,8 @@ describe("declared firewalls and key sets", () => {
     await s.settle();
     expect(callsOf(s.fake, "firewalls.update")).toHaveLength(2);
     const after = await s.row(fw?._id as string);
-    expect(after?.failure ?? "").not.toMatch(/^credentials: /);
+    expect(after?.failure).toBeUndefined();
+    expect(after?.refusedDeclHash).toBeUndefined();
   });
 
   test("a declared name too long for a name carrier is refused before any write", async () => {
