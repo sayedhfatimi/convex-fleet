@@ -830,7 +830,7 @@ export const quotaStep = internalAction({
           let got = answer;
           if (got.length > MAX_QUOTAS) {
             actx.warn(
-              `${account.id} reports ${got.length} limits; only the first ${MAX_QUOTAS} are kept`,
+              `${account.id} reports ${got.length} limits${location === undefined ? "" : ` at ${location}`}; only the first ${MAX_QUOTAS} are kept`,
             );
             got = got.slice(0, MAX_QUOTAS);
           }

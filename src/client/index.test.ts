@@ -154,6 +154,9 @@ describe("Fleet options", () => {
     expect(() => gcp({ gcp: null as never })).toThrow(
       'account "g": gcp options are { network, subnetworks? }',
     );
+    expect(() =>
+      gcp({ gcp: { network: "net1", subnetworks: 7 as never } }),
+    ).toThrow('account "g": gcp options are { network, subnetworks? }');
   });
 
   test("the booted URL base is an http(s) URL without a query", () => {

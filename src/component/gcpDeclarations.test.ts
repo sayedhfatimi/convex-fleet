@@ -203,20 +203,20 @@ const THREE_ZONES = {
  * its region first, as GCP binds it anywhere there. Calls and failures are
  * still the original fake's (`s.fake`).
  */
-function regional() {
+function regional(of: (l: string) => string | null = regionOf) {
   const s = gcp(THREE_ZONES);
   const fake = s.fake;
   const ips = fake.reservedIps as NonNullable<FleetAdapter["reservedIps"]>;
   registerAdapter("gcp", {
     ...fake,
-    reservedIps: { ...ips, regionOf },
+    reservedIps: { ...ips, regionOf: of },
     servers: {
       ...fake.servers,
       create: (ctx: AdapterContext, i: CreateServerInput) => {
         const ip = i.reservedIp;
-        const region = ip === undefined ? null : regionOf(ip.location);
+        const region = ip === undefined ? null : of(ip.location);
         if (ip !== undefined && region !== null) {
-          if (region === regionOf(i.location)) {
+          if (region === of(i.location)) {
             fake.update("reservedIp", ip.providerId, { location: i.location });
           }
         }
@@ -300,6 +300,21 @@ describe("a GCP-shaped account binds a reserved IP anywhere in its region", () =
         (c) => (c.args[0] as { location: string }).location,
       ),
     ).toEqual(["loc-a", "loc-b"]);
+  });
+
+  test("an IP whose region the adapter doesn't know pins exactly, and never fails over", async () => {
+    const s = regional(() => null);
+    const ip = await madeIp(s);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    await inRegionWith(s, ip);
+    await s.settle();
+    const rows = await serverRows(s);
+    expect(rows.map((r) => [r.location, r.status])).toEqual([
+      ["loc-a", "failed"],
+    ]);
+    expect(rows[0]?.failure).toContain(
+      "a create pinned to a reserved IP never fails over to another candidate",
+    );
   });
 
   test("an IP another live server holds by then ends the chain", async () => {

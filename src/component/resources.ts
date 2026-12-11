@@ -670,6 +670,9 @@ export const createServer = mutation({
   },
 });
 
+const IP_NEVER_FAILS_OVER =
+  "a create pinned to a reserved IP never fails over to another candidate";
+
 /**
  * Where a failed region attempt goes next: the next candidate (from the
  * failed one's place on) that can take the create, re-derived from the
@@ -702,9 +705,7 @@ async function nextAttempt(
       row.reservedIp !== undefined &&
       adapterFor(row.provider).reservedIps?.regionOf === undefined
     ) {
-      return {
-        note: "a create pinned to a reserved IP never fails over to another candidate",
-      };
+      return { note: IP_NEVER_FAILS_OVER };
     }
     const region = regionNamed(config, row.region);
     const request = requestOf(
@@ -717,6 +718,13 @@ async function nextAttempt(
       ...(row.reservedIp === undefined ? {} : { reservedIp: row.reservedIp }),
       ...(typeof image === "string" ? { image } : {}),
     });
+    // The hook knows no region for this IP's location: the pin is exact.
+    if (
+      row.reservedIp !== undefined &&
+      !pins.pins.some((p) => p.region !== undefined)
+    ) {
+      return { note: IP_NEVER_FAILS_OVER };
+    }
     const { usable, skipped } = await candidates(
       ctx,
       config,

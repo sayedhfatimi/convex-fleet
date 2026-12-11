@@ -360,6 +360,27 @@ describe("catalog sync", () => {
       ]);
     });
 
+    test("a location's answer past the cap is cut, with a warning naming the location", async () => {
+      const warned: string[] = [];
+      vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+        warned.push(args.map(String).join(" "));
+      });
+      const s = gcpShaped();
+      withLocationQuotas(s, "gcp", (l) =>
+        l === "loc-b"
+          ? Array.from({ length: 201 }, (_, n) => ({ name: `Q${n}`, limit: 1 }))
+          : [],
+      );
+      await sync(s);
+      const rows = (await s.rows("catalogQuotas")) as Row[];
+      expect(rows.filter((r) => r.location === "loc-b")).toHaveLength(200);
+      expect(warned).toContainEqual(
+        expect.stringContaining(
+          "main reports 201 limits at loc-b; only the first 200 are kept",
+        ),
+      );
+    });
+
     test("a provider that lists per location never asks locationQuotas", async () => {
       const s = setup({
         provider: "aws",

@@ -373,7 +373,12 @@ function validateGcp(
   if (a.provider !== "gcp") {
     invalid(`account "${a.id}": gcp options are only for a GCP account`);
   }
-  if (typeof gcp !== "object" || gcp === null) {
+  if (
+    typeof gcp !== "object" ||
+    gcp === null ||
+    (gcp.subnetworks !== undefined &&
+      (typeof gcp.subnetworks !== "object" || gcp.subnetworks === null))
+  ) {
     invalid(`account "${a.id}": gcp options are { network, subnetworks? }`);
   }
   const name = (field: string, value: string) => {
