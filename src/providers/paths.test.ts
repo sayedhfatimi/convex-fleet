@@ -183,6 +183,27 @@ describe("gcp", () => {
     },
   );
 
+  test.each(["..", ".", "a?b", "a#b", "%2e", "", "A"])(
+    "a bad name after a good zone (%j) is VALIDATION before any request",
+    async (name) => {
+      const { ctx, urls } = recording();
+      ctx.credentials = { accessToken: "path-test-token", projectId: "p-1" };
+      const img = gcpAdapter.images as NonNullable<FleetAdapter["images"]>;
+      const ip = gcpAdapter.reservedIps as NonNullable<
+        FleetAdapter["reservedIps"]
+      >;
+      for (const call of [
+        () => gcpAdapter.servers.get(ctx, `us-central1-a/${name}`),
+        () => gcpAdapter.servers.delete(ctx, `us-central1-a/${name}`),
+        () => ip.get(ctx, `us-central1/${name}`),
+        () => img.get(ctx, name),
+      ]) {
+        expect(await codeOf(call)).toBe("VALIDATION");
+      }
+      expect(urls).toEqual([]);
+    },
+  );
+
   test("a well-formed id does reach the API (the refusals above are the id's)", async () => {
     const { ctx, urls } = recording();
     ctx.credentials = { accessToken: "path-test-token", projectId: "p-1" };

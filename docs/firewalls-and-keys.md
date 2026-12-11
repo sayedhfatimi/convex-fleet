@@ -76,7 +76,7 @@ A `created` firewall or key row whose provider object was deleted outside the fl
 A VPC firewall rule on GCP has one direction, one set of address ranges and a priority, and applies to every instance carrying one of its network tags. So a declared firewall is made as a group of rules, all targeting one network tag, the group's selector `convex-fleet-fw-<row token>`, which is also the firewall row's provider id. A server carries the selector tags of the firewalls it names from its create. The group holds:
 
 - an allow rule at priority 1000 for each declared inbound rule and address family (a rule's IPv4 and IPv6 sources go in separate rules), and a deny-all ingress rule per family at priority 65000;
-- with `outbound` rules, an allow at 1000 for each rule and family, and a deny-all egress per family at 65000; with `outbound: []`, the deny-all egress only; with `outbound` omitted, an explicit allow-all egress per family at 1000. So two firewalls on one server allow the union of what each allows: one's deny-all at 65000 never overrides the other's allows at 1000.
+- with `outbound` rules, an allow at 1000 for each rule and family, and a deny-all egress per family at 65000; with `outbound: []`, the deny-all egress only; with `outbound` omitted, an explicit allow-all egress per family at 1000. So two firewalls on one server allow the union of what each allows: one's deny-all at 65000 never overrides the other's allows at 1000. The allow-all egress at 1000 also outranks any egress deny rule of your own at a lower priority (1001 to 65534) that targets every instance: declare `outbound` rules where such a rule must hold for fleet servers.
 
 What that means for a server:
 

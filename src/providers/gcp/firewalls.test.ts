@@ -214,6 +214,102 @@ describe("firewalls.create", () => {
     ).rejects.toMatchObject({ code: "quotaExceeded" });
   });
 
+  test("a rollback waits on every accepted insert, then removes allows before deny-alls", async () => {
+    const decl = {
+      inbound: [
+        { protocol: "tcp" as const, ports: "22", sources: ["0.0.0.0/0"] },
+      ],
+    };
+    const want = rulesFor(SEL, DESC, decl);
+    const named = (n: string) => want.find((r) => r.name === `${SEL}-${n}`);
+    const del = (n: string, status?: number) => ({
+      method: "DELETE",
+      path: `global/firewalls/${SEL}-${n}`,
+      ...(status === undefined
+        ? { reply: accepted }
+        : { status, reply: googleError(status, "notFound", "gone") }),
+    });
+    const { ctx } = stub([
+      {
+        method: "POST",
+        path: "global/firewalls",
+        body: named("indenyv4"),
+        reply: doneOp({}),
+      },
+      {
+        method: "POST",
+        path: "global/firewalls",
+        body: named("indenyv6"),
+        reply: doneOp({}),
+      },
+      // in0v4's operation fails on its own; outall's inserts are accepted.
+      {
+        method: "POST",
+        path: "global/firewalls",
+        body: named("in0v4"),
+        reply: doneOp({}, "op-q", {
+          httpErrorStatusCode: 403,
+          error: {
+            errors: [
+              {
+                code: "QUOTA_EXCEEDED",
+                message: "Quota 'FIREWALLS' exceeded.",
+              },
+            ],
+          },
+        }),
+      },
+      {
+        method: "POST",
+        path: "global/firewalls",
+        body: named("outallv4"),
+        reply: { ...doneOp({}, "op-4"), status: "RUNNING" },
+      },
+      {
+        method: "POST",
+        path: "global/firewalls",
+        body: named("outallv6"),
+        reply: doneOp({}),
+      },
+      // Every accepted insert is waited on before anything is removed.
+      {
+        method: "POST",
+        path: "global/operations/op-4/wait",
+        reply: doneOp({}, "op-4"),
+      },
+      del("outallv6"),
+      del("outallv4"),
+      // The refused rule was never made: gone already.
+      del("in0v4", 404),
+      del("indenyv6"),
+      del("indenyv4"),
+    ]);
+    await expect(
+      firewalls.create(ctx, {
+        name: "web",
+        ...decl,
+        fleetId: FLEET,
+        token: T_FW,
+      }),
+    ).rejects.toMatchObject({ code: "QUOTA_EXCEEDED" });
+  });
+
+  test("delete removes a group's allows before its deny-alls, whatever the listing's order", async () => {
+    const list = fx("firewallsList") as { items: { name: string }[] };
+    list.items.reverse();
+    // Listed: outallv6, outallv4, indenyv6, indenyv4, in0v4.
+    const names = ["outallv6", "outallv4", "in0v4", "indenyv6", "indenyv4"];
+    const { ctx } = stub([
+      { ...LIST, reply: list },
+      ...names.map((n) => ({
+        method: "DELETE",
+        path: `global/firewalls/${SEL}-${n}`,
+        reply: accepted,
+      })),
+    ]);
+    await firewalls.delete(ctx, SEL);
+  });
+
   test("if the clean-up fails too, the create is ambiguous", async () => {
     const want = rulesFor(SEL, DESC, { inbound: [] });
     const { ctx } = stub([
@@ -467,11 +563,11 @@ describe("attach, detach and delete", () => {
   });
 
   test("delete removes every rule of the group, skipping one already gone; none is notFound", async () => {
-    const names = ["in0v4", "indenyv4", "indenyv6", "outallv4", "outallv6"];
+    const names = ["in0v4", "outallv4", "outallv6", "indenyv4", "indenyv6"];
     const { ctx } = stub([
       LIST,
       ...names.map((n) =>
-        n === "indenyv6"
+        n === "outallv4"
           ? {
               method: "DELETE",
               path: `global/firewalls/${SEL}-${n}`,

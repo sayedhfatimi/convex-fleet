@@ -104,6 +104,31 @@ describe("reservedIps", () => {
     }
   });
 
+  test("once the address is made, a failed read is ambiguous", async () => {
+    const { ctx } = stub([
+      {
+        method: "POST",
+        path: "regions/us-central1/addresses",
+        body: { name: NAME, addressType: "EXTERNAL" },
+        reply: doneOp({ region: "us-central1" }),
+      },
+      {
+        method: "GET",
+        path: `regions/us-central1/addresses/${NAME}`,
+        status: 404,
+        reply: googleError(404, "notFound", "not yet"),
+      },
+    ]);
+    await expect(
+      reservedIps.create(ctx, {
+        name: "ip-1",
+        location: "us-central1-a",
+        fleetId: FLEET,
+        token: T_IP,
+      }),
+    ).rejects.toMatchObject({ status: 0 });
+  });
+
   test("get by <region>/<name>, from the IP's own region; users[] gives the server", async () => {
     const { ctx } = stub([
       {

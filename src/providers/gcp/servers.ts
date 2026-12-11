@@ -18,6 +18,7 @@ import type {
   ProviderServer,
   ServerState,
 } from "../types.js";
+import { classify } from "./errors.js";
 import {
   aggregatedPage,
   allPages,
@@ -31,7 +32,12 @@ import {
   zoneOf,
 } from "./http.js";
 import { nameOf, parseServerId, serverId } from "./ids.js";
-import { type Operation, settle } from "./operations.js";
+import {
+  afterAccepted,
+  beforeInsert,
+  type Operation,
+  settle,
+} from "./operations.js";
 
 /** The user an inline SSH key logs in as (GCE images refuse root over SSH). */
 export const SSH_USER = "fleet";
@@ -261,7 +267,11 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
       };
       if (tags.length > 0) body.tags = { items: [...new Set(tags)] };
       if (metadata.length > 0) body.metadata = { items: metadata };
-      await requireDefaultNetwork(ctx);
+      try {
+        await requireDefaultNetwork(ctx);
+      } catch (e) {
+        throw beforeInsert(e, classify);
+      }
       const secrets = i.bootScript === undefined ? [] : [i.bootScript];
       const op = await compute<Operation>(
         ctx,
@@ -269,8 +279,14 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
         `zones/${zone}/instances`,
         { body, secrets },
       );
+      // Accepted: the operation's own error is a refusal (settle throws
+      // it); anything else from here on leaves the create ambiguous.
       await settle(ctx, op, secrets);
-      return toServer(await getRaw(ctx, serverId(zone, name)));
+      try {
+        return toServer(await getRaw(ctx, serverId(zone, name)));
+      } catch (e) {
+        throw afterAccepted(e, `the insert of ${name}`);
+      }
     },
 
     async get(ctx: AdapterContext, id: string) {
@@ -321,11 +337,16 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
             ),
           { complete: "GET aggregated/instances by token" },
         );
-      let all: RawInstance[];
+      // The unfiltered scan also runs when the filter finds nothing: a
+      // filter Google accepts but reads otherwise must not turn a server
+      // that exists into "not found".
+      let all: RawInstance[] = [];
       try {
         all = await read(FIND_CAP, { filter: tokenFilter(token) });
       } catch (e) {
         if (!isProviderCallError(e) || e.status !== 400) throw e;
+      }
+      if (!all.some((r) => r.labels?.[GCP_LABEL_TOKEN] === token)) {
         all = await read(SCAN_CAP, {});
       }
       const hit = all

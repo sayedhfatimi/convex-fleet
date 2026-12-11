@@ -21,7 +21,7 @@ import {
   zoneOf,
 } from "./http.js";
 import { addressId, parseAddressId, serverId } from "./ids.js";
-import { type Operation, settle } from "./operations.js";
+import { afterAccepted, type Operation, settle } from "./operations.js";
 
 /** Pages `findByToken` reads: a project holds few addresses. */
 const FIND_CAP = 5;
@@ -105,12 +105,16 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
       { body: { name, addressType: "EXTERNAL" } },
     );
     await settle(ctx, op);
-    const raw = await compute<RawAddress>(
-      ctx,
-      "GET",
-      addressPath(addressId(region, name)),
-    );
-    return { ...toIp(raw), location: zone };
+    try {
+      const raw = await compute<RawAddress>(
+        ctx,
+        "GET",
+        addressPath(addressId(region, name)),
+      );
+      return { ...toIp(raw), location: zone };
+    } catch (e) {
+      throw afterAccepted(e, `the address ${name}`);
+    }
   },
 
   /** By `<region>/<name>`; the location (a zone or a region) is not needed. */

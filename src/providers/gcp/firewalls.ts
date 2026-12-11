@@ -294,8 +294,31 @@ async function insertAll(
       break;
     }
   }
-  for (const op of ops) await settle(ctx, op);
+  // Every accepted insert is waited on, even after a failure, so a
+  // rollback never races a rule still being made.
+  for (const op of ops) {
+    try {
+      await settle(ctx, op);
+    } catch (e) {
+      failure ??= e;
+    }
+  }
   if (failure !== undefined) throw failure;
+}
+
+/** A group's rules in the order they come off: allows first, deny-alls last (fails closed). */
+const allowsFirst = (rules: RawRule[]) => [
+  ...rules.filter((r) => !isDeny(r)),
+  ...rules.filter(isDeny),
+];
+
+/** Deletes a rule, taking one already gone (or never made) as done. */
+async function deleteIfThere(ctx: AdapterContext, name: string): Promise<void> {
+  try {
+    await deleteRule(ctx, name);
+  } catch (e) {
+    if (!isProviderCallError(e) || e.status !== 404) throw e;
+  }
 }
 
 /** The fields a PATCH sends: the ones a rule's update may change. */
@@ -382,8 +405,16 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
       // An outcome that may yet happen (a wait that ran out) can't be
       // rolled back: the create is left ambiguous, reconciled by token.
       if (!isProviderCallError(e) || isAmbiguous(e)) throw e;
+      // Allows off before deny-alls, so a rollback cut short fails closed.
+      const byName = new Map(rules.map((r) => [r.name, r]));
+      const undo = allowsFirst(
+        made
+          .map((n) => byName.get(n))
+          .filter((r): r is RawRule => r !== undefined)
+          .reverse(),
+      );
       try {
-        for (const name of made) await deleteRule(ctx, name);
+        for (const rule of undo) await deleteIfThere(ctx, rule.name);
       } catch {
         throw new ProviderCallError({
           status: 0,
@@ -499,12 +530,8 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
         message: `firewall group ${id} has no rules`,
       });
     }
-    for (const rule of members) {
-      try {
-        await deleteRule(ctx, rule.name);
-      } catch (e) {
-        if (!isProviderCallError(e) || e.status !== 404) throw e;
-      }
+    for (const rule of allowsFirst(members)) {
+      await deleteIfThere(ctx, rule.name);
     }
   },
 };

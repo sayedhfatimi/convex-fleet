@@ -53,6 +53,9 @@ export const CODES: Record<string, ErrorClass> = {
   RESOURCE_NOT_READY: "busy",
   RESOURCE_IN_USE_BY_ANOTHER_RESOURCE: "busy",
   RESOURCE_NOT_FOUND: "notFound",
+  // The adapter's own: a read before an insert got no answer, so nothing
+  // was made; requeued like a throttled create.
+  preflight_failed: "rateLimited",
   backendError: "transient",
   internalError: "transient",
 };

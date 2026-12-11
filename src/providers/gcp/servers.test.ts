@@ -24,6 +24,7 @@ import {
 import { FleetError } from "../../shared/types.js";
 import type { CreateServerInput } from "../types.js";
 import { GCP_CAPABILITIES } from "./capabilities.js";
+import { classify } from "./errors.js";
 import { makeServers } from "./servers.js";
 
 const servers = makeServers(GCP_CAPABILITIES);
@@ -298,6 +299,74 @@ describe("servers.create", () => {
     expect((await servers.findByToken(ctx, T_SRV))?.providerId).toBe(ID);
   });
 
+  test("once the insert is done, a failed read is ambiguous, never a refusal", async () => {
+    const { ctx } = stub([
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body: insertBody(),
+        reply: doneOp({ zone: ZONE }),
+      },
+      {
+        method: "GET",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        status: 403,
+        reply: googleError(403, "rateLimitExceeded", "slow down"),
+      },
+    ]);
+    const e = await servers.create(ctx, input()).catch((x: unknown) => x);
+    expect(e).toMatchObject({ status: 0 });
+    expect(classify(e as never)).toBe("transient");
+  });
+
+  test("an accepted insert whose operation reply can't be waited on is ambiguous", async () => {
+    const { ctx } = stub([
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body: insertBody(),
+        reply: { ...doneOp({ zone: ZONE }, "bad/name"), status: "RUNNING" },
+      },
+    ]);
+    const e = await servers.create(ctx, input()).catch((x: unknown) => x);
+    expect(e).toMatchObject({ status: 0 });
+  });
+
+  test("a read before the insert that gets no answer made nothing: requeued, never ambiguous", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/networks/default",
+        status: 503,
+        reply: googleError(503, "backendError", "try later"),
+      },
+    ]);
+    const e = await servers.create(ctx, input()).catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: "preflight_failed" });
+    expect(classify(e as never)).toBe("rateLimited");
+  });
+
+  test("findByToken scans unfiltered when the filter finds nothing", async () => {
+    const q = { maxResults: "500", returnPartialSuccess: "true" };
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { ...q, filter: `labels.convex-fleet-token = "${T_SRV}"` },
+        reply: { kind: "compute#instanceAggregatedList", items: {} },
+      },
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: q,
+        reply: "instancesAggregatedList",
+      },
+    ]);
+    expect((await servers.findByToken(ctx, T_SRV))?.providerId).toBe(ID);
+  });
+
   test("a project with no default network is VALIDATION, naming it", async () => {
     const { ctx } = stub([
       {
@@ -438,7 +507,13 @@ describe("servers reads", () => {
         method: "GET",
         path: "aggregated/instances",
         query: { maxResults: "500", returnPartialSuccess: "true", filter },
-        reply: { items: {} },
+        reply: { kind: "compute#instanceAggregatedList", items: {} },
+      },
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true" },
+        reply: { kind: "compute#instanceAggregatedList", items: {} },
       },
     ]);
     expect((await servers.findByToken(ctx, T_SRV))?.providerId).toBe(ID);

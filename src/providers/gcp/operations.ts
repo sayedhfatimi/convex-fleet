@@ -50,6 +50,60 @@ export const OPERATION_PENDING = "operation_pending";
 /** The code a failed `wait` request throws: also `transient`. */
 export const OPERATION_WAIT_FAILED = "operation_wait_failed";
 
+/** The code a read before an insert throws when it got no answer: nothing was made. */
+export const PREFLIGHT_FAILED = "preflight_failed";
+
+/** The code anything after an accepted insert throws: the resource may exist. */
+export const AFTER_ACCEPTED = "after_accepted";
+
+/**
+ * A failure once Google has accepted a create: whatever it is (a read
+ * refused, a rate limit, a reply that can't be read), the resource may
+ * exist, so it is ambiguous (status 0), reconciled by its token.
+ */
+export function afterAccepted(e: unknown, what: string): ProviderCallError {
+  if (isProviderCallError(e) && e.status === 0) return e;
+  const detail = isProviderCallError(e)
+    ? `HTTP ${e.status}${e.code ? ` ${e.code}` : ""}: ${e.message}`
+    : e instanceof Error
+      ? e.message
+      : String(e);
+  return new ProviderCallError({
+    status: 0,
+    code: AFTER_ACCEPTED,
+    message: `${what} was accepted, then: ${detail}`.slice(
+      0,
+      MAX_ERROR_MESSAGE,
+    ),
+  });
+}
+
+/**
+ * A read made before an insert that got no answer (`transient`,
+ * `unknown`): nothing was sent, so it is no ambiguous create. It becomes
+ * `preflight_failed`, which the classifier calls `rateLimited`, so the
+ * component requeues the create rather than waiting on reconciliation.
+ * Any other failure (a refusal) stands as it is.
+ */
+export function beforeInsert(
+  e: unknown,
+  classOf: (e: ProviderCallError) => string,
+): unknown {
+  if (!isProviderCallError(e)) return e;
+  const cls = classOf(e);
+  if (cls !== "transient" && cls !== "unknown") return e;
+  return new ProviderCallError({
+    status: e.status === 0 ? 503 : e.status,
+    code: PREFLIGHT_FAILED,
+    message:
+      `nothing was made: a read before the insert failed: ${e.message}`.slice(
+        0,
+        MAX_ERROR_MESSAGE,
+      ),
+    retryAfter: e.retryAfter ?? 5,
+  });
+}
+
 /** Each adapter call's wait deadline, by its context (one per call). */
 const deadlines = new WeakMap<AdapterContext, number>();
 
@@ -119,9 +173,17 @@ export async function settle(
       });
     }
     const started = Date.now();
+    let path: string;
+    try {
+      path = waitPath(current);
+    } catch (e) {
+      // An operation reply naming no usable scope or name: the request was
+      // accepted, so the outcome is unknown.
+      throw afterAccepted(e, `operation ${String(op.name).slice(0, 64)}`);
+    }
     let reply: unknown;
     try {
-      reply = await compute<unknown>(ctx, "POST", waitPath(current), {
+      reply = await compute<unknown>(ctx, "POST", path, {
         timeoutMs: Math.min(WAIT_TIMEOUT_MS, left),
         secrets,
       });
@@ -141,7 +203,7 @@ export async function settle(
       Array.isArray(reply) ||
       typeof (reply as Operation).name !== "string"
     ) {
-      throw malformedReply(`POST ${waitPath(current)}: not an operation`);
+      throw malformedReply(`POST ${path}: not an operation`);
     }
     current = reply as Operation;
     if (current.status !== "DONE" && Date.now() - started < QUICK_MS) {

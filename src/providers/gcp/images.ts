@@ -19,6 +19,7 @@ import type {
   ProviderImage,
   SnapshotInput,
 } from "../types.js";
+import { classify } from "./errors.js";
 import {
   allPages,
   compute,
@@ -32,6 +33,7 @@ import {
 } from "./http.js";
 import { nameOf, parseServerId } from "./ids.js";
 import {
+  beforeInsert,
   OPERATION_PENDING,
   OPERATION_WAIT_FAILED,
   type Operation,
@@ -112,11 +114,16 @@ export const images: NonNullable<FleetAdapter["images"]> = {
   async snapshot(ctx: AdapterContext, i: SnapshotInput) {
     const name = gcpName(nameWithCarrier(i.name, i.fleetId, i.token));
     const { zone, name: server } = parseServerId(i.serverId);
-    const raw = await compute<RawInstance>(
-      ctx,
-      "GET",
-      `zones/${zone}/instances/${server}`,
-    );
+    let raw: RawInstance;
+    try {
+      raw = await compute<RawInstance>(
+        ctx,
+        "GET",
+        `zones/${zone}/instances/${server}`,
+      );
+    } catch (e) {
+      throw beforeInsert(e, classify);
+    }
     const labels = { [GCP_LABEL_FLEET]: i.fleetId, [GCP_LABEL_TOKEN]: i.token };
     const op = await compute<Operation>(ctx, "POST", "global/images", {
       query: { forceCreate: "true" },
@@ -172,11 +179,15 @@ export const images: NonNullable<FleetAdapter["images"]> = {
         (cursor) => listPage<RawImage>(ctx, "global/images", cursor, query),
         { complete: "GET global/images by token" },
       );
-    let all: RawImage[];
+    // Unfiltered too when the filter finds nothing: an image whose labels
+    // didn't take at insert carries the carrier in its name only.
+    let all: RawImage[] = [];
     try {
       all = await read(FIND_CAP, { filter: tokenFilter(token) });
     } catch (e) {
       if (!isProviderCallError(e) || e.status !== 400) throw e;
+    }
+    if (!all.map(toImage).some((i) => i.carrier?.token === token)) {
       all = await read(SCAN_CAP, {});
     }
     return all.map(toImage).find((i) => i.carrier?.token === token) ?? null;
