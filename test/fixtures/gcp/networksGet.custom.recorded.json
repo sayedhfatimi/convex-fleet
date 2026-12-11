@@ -1,0 +1,17 @@
+{
+  "autoCreateSubnetworks": false,
+  "creationTimestamp": "2026-12-11T13:25:58.540-08:00",
+  "id": "3000",
+  "kind": "compute#network",
+  "name": "cflt-net",
+  "networkFirewallPolicyEnforcementOrder": "AFTER_CLASSIC_FIREWALL",
+  "routingConfig": {
+    "bgpBestPathSelectionMode": "LEGACY",
+    "routingMode": "REGIONAL"
+  },
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/cflt-net",
+  "selfLinkWithId": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/3000",
+  "subnetworks": [
+    "https://www.googleapis.com/compute/v1/projects/proj-1/regions/us-central1/subnetworks/cflt-sub"
+  ]
+}

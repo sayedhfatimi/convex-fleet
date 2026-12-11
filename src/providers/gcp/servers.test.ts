@@ -12,8 +12,10 @@
  *   scope.
  * - `networksGet.auto` / `.custom`: the `compute#network` resource
  *   (`networks.get`), auto mode (one subnetwork per region, full URLs in
- *   `subnetworks[]`) and custom mode (two in us-central1). UNVERIFIED: no
- *   `networks.get` reply has been recorded yet (plan Task 9 (c)).
+ *   `subnetworks[]`) and custom mode (two in us-central1), built from the
+ *   documented fields; `networksGet.custom.recorded`, recorded by the 0.3.0
+ *   live run (a custom-mode network with one subnetwork), confirms the
+ *   shape: `subnetworks[]` holds full URLs.
  * - Operations (`doneOp`) are the `compute#operation` resource; errors
  *   (`googleError`) Google's JSON error shape.
  */
@@ -442,6 +444,36 @@ describe("servers.create", () => {
           read,
         ],
         { account: { id: "g", provider: "gcp" } },
+      );
+      await servers.create(ctx, input());
+      expect(left()).toBe(0);
+    });
+
+    test("the recorded networks.get reply: its one subnetwork in the region is picked", async () => {
+      const { ctx, left } = stub(
+        [
+          {
+            method: "GET",
+            path: "global/networks/cflt-net",
+            reply: "networksGet.custom.recorded",
+          },
+          {
+            ...insert("regions/us-central1/subnetworks/cflt-sub"),
+            body: insertBody({
+              networkInterfaces: [
+                {
+                  network: "global/networks/cflt-net",
+                  subnetwork: "regions/us-central1/subnetworks/cflt-sub",
+                  accessConfigs: [
+                    { type: "ONE_TO_ONE_NAT", name: "External NAT" },
+                  ],
+                },
+              ],
+            }),
+          },
+          read,
+        ],
+        account({ network: "cflt-net" }),
       );
       await servers.create(ctx, input());
       expect(left()).toBe(0);
