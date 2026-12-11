@@ -87,6 +87,78 @@ describe("reserved IP pinning", () => {
     });
   });
 
+  // GCP (plan Contract 5): a made address's row keeps the zone it was asked
+  // for, so it pins that zone exactly; an adopted one's row takes the
+  // region the provider lists, which no zone candidate equals, so it pins
+  // every create out (documented in docs/adoption.md and
+  // docs/reserved-ips.md until a pin may match any zone of its region).
+  test("a GCP-shaped IP pins its zone; an adopted one, listed by region, pins every zone out", async () => {
+    const s = setup({
+      provider: "gcp",
+      capabilities: { reservedIps: { attach: "atCreate", pinsLocation: true } },
+      options: {
+        regions: [
+          {
+            name: "us",
+            candidates: [
+              { account: "main", location: "loc-b", serverType: "small" },
+              { account: "main", location: "loc-a", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    const made = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    const id = await s.t.run((ctx) =>
+      s.fleet.createServer(ctx, {
+        region: "us",
+        image: { base: "debian" },
+        name: "web-1",
+        reservedIp: made,
+      }),
+    );
+    await s.settle();
+    expect(await s.row(id)).toMatchObject({
+      status: "created",
+      location: "loc-a",
+    });
+
+    // Adopted: its location is the region the listing reports.
+    const listed = s.fake.seed("reservedIp", { location: "us-central1" });
+    const runId = await s.t.run((ctx) =>
+      s.fleet.adopt(ctx, {
+        account: "main",
+        kind: "reservedIp",
+        match: { ids: [listed.providerId] },
+      }),
+    );
+    await s.settle();
+    const report = await s.t.run((ctx) => s.fleet.adoptReport(ctx, runId));
+    const adopted = report?.findings.find(
+      (f) => f.providerId === listed.providerId,
+    )?.id;
+    if (adopted === undefined) throw new Error("not adopted");
+    expect(await s.row(adopted)).toMatchObject({ location: "us-central1" });
+    const before = await s.rows("resources");
+    await expect(
+      s.t.run((ctx) =>
+        s.fleet.createServer(ctx, {
+          region: "us",
+          image: { base: "debian" },
+          name: "web-2",
+          reservedIp: adopted,
+        }),
+      ),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+    await expect(
+      s.create({ reservedIp: adopted, location: "loc-a" }),
+    ).rejects.toMatchObject({ data: { code: "PINNED" } });
+    expect(await s.rows("resources")).toEqual(before);
+  });
+
   test("an IP that is not created yet is refused", async () => {
     const s = setup();
     const ipId = await s.t.run((ctx) =>

@@ -1,6 +1,7 @@
 import type { FleetAdapter } from "../types.js";
 import { GCP_CAPABILITIES } from "./capabilities.js";
 import { classify } from "./errors.js";
+import { reservedIps } from "./ips.js";
 import { makeServers } from "./servers.js";
 
 export { GCP_CAPABILITIES };
@@ -15,5 +16,6 @@ export const gcpAdapter: FleetAdapter = {
   capabilities: GCP_CAPABILITIES,
   classify,
   servers: makeServers(GCP_CAPABILITIES),
+  reservedIps,
   catalog: { locations: notYet, types: notYet },
 };
