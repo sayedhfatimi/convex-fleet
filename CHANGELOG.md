@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.2 (unreleased)
+## 0.1.2 (2026-12-11)
 
 - **`list` by tenant and status**: `list({ tenant, kind, status })` lists a tenant's rows of one kind in one status, newest first, through a new index, `by_tenant_kind_status` (`tenant`, `kind`, `status`, `createdAt`) ([The register](https://convex-fleet.dev/the-register/#listing-rows)). `status` with `tenant` needs `kind`: without it the call is refused with `VALIDATION` `list: listing by tenant and status needs kind`. `status` alone, or with `kind` only, is now refused with `list: listing by status needs region, or kind with account or tenant` (was `… needs region, or account and kind`). `{ tenant }` and `{ tenant, kind }` read `by_tenant` as before, and every other filter `list` can't honour is still refused, never ignored.
 - **`Capabilities.firewalls.denyAllOutbound`** (`boolean`, after `outbound`): whether the provider can express `outbound: []`, deny all outbound. `false` on Hetzner (a firewall with no outbound rules allows all) and Vultr (no outbound rules at all); `true` on AWS, Linode and DigitalOcean ([Providers](https://convex-fleet.dev/providers/#the-capability-matrix)). The field is required on `Capabilities`, so an adapter of your own registered with `registerAdapter` declares it too.

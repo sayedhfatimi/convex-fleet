@@ -1,7 +1,7 @@
 {
   "name": "@sayedhfatimi/convex-fleet",
   "description": "A Convex component that provisions and manages cloud servers on Hetzner, AWS, Vultr, Linode and DigitalOcean.",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "license": "Apache-2.0",
   "author": "sayedhfatimi",
   "homepage": "https://convex-fleet.dev",
