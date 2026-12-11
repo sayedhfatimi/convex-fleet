@@ -810,6 +810,81 @@ describe("declared firewalls and key sets", () => {
     ).toHaveLength(1);
   });
 
+  test("rules the provider can take are sent at once on a row 0.1.2 left backing off a capability refusal", async () => {
+    // As 0.1.2 left a row declared outbound [] on Hetzner: refused by the
+    // adapter, backing off an hour. The same deploy declares rules it can
+    // take.
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    await s.inComponent((ctx) =>
+      ctx.db.patch(fw?._id as string, {
+        failure:
+          "CAPABILITY: Hetzner firewalls can't deny all outbound traffic: with no outbound rules, all outbound is allowed",
+        updateFailures: 5,
+        nextCheckAt: Date.now() + HOUR,
+      }),
+    );
+    const egress: FirewallDecl = {
+      ...WEB,
+      outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+    };
+    const fixed = s.makeFleet({ firewalls: [egress] });
+    await s.t.run((ctx) => fixed.tick(ctx));
+    await s.settle();
+    const updates = callsOf(s.fake, "firewalls.update");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.args[1]).toEqual({
+      inbound: egress.inbound,
+      outbound: egress.outbound,
+    });
+    const after = await s.row(fw?._id as string);
+    expect(after?.failure).toBeUndefined();
+    expect(after?.updateFailures).toBeUndefined();
+    expect(after?.nextCheckAt).toBeUndefined();
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
+  });
+
+  test("a capability backoff is passed over once: a refusal after it backs off", async () => {
+    // Should the provider refuse rules its capabilities say it takes, that
+    // refusal backs off like any other, not one send per config push.
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const capability = () => ({
+      failure: "CAPABILITY: the provider refused these rules",
+      updateFailures: 1,
+      nextCheckAt: Date.now() + HOUR,
+    });
+    await s.inComponent((ctx) => ctx.db.patch(fw?._id as string, capability()));
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    s.fake.fail("firewalls.update", 1, FAKE_ERRORS.invalid);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
+    // Refused again, for capability, as `updateFailed` would note it.
+    await s.inComponent((ctx) => ctx.db.patch(fw?._id as string, capability()));
+    for (let i = 0; i < 10; i++) {
+      await s.t.run((ctx) => egress.tick(ctx));
+      await s.settle();
+      await s.advance(MINUTE);
+    }
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
+  });
+
   test("a job queued for a declaration since replaced reports nothing, and the new one is applied", async () => {
     // A resolve queues an update under the config it carried (force), with
     // the in-flight guard set; the app then declares rules it can take.

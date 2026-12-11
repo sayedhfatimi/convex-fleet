@@ -480,8 +480,31 @@ async function toDeclaration(
     // The refused declaration is gone; `failure` clears once this lands.
     await ctx.db.patch(row._id, { refusedDeclHash: undefined });
   }
+  if (leftByCapability(row)) {
+    // Its backoff is 0.1.2's retrying of rules this provider can never
+    // take: it doesn't hold rules it can. Passed over once (the marker),
+    // so a refusal of these backs off like any other.
+    await ctx.db.patch(row._id, {
+      updateFailures: undefined,
+      reportedDeclHashes: [],
+    });
+    force = true;
+  }
   await enqueueUpdate(ctx, row, config.hash, force);
   return "queued";
+}
+
+/**
+ * Whether a firewall row is backing off a capability refusal that no 0.2
+ * version has handled (`reportedDeclHashes` unset), as 0.1.2 left one: it
+ * retried a declaration its provider could never take.
+ */
+function leftByCapability(row: Doc<"resources">): boolean {
+  return (
+    row.reportedDeclHashes === undefined &&
+    row.updateFailures !== undefined &&
+    row.failure?.startsWith("CAPABILITY:") === true
+  );
 }
 
 /**
