@@ -18,6 +18,7 @@ import type {
   Page,
   ProviderFirewall,
 } from "../types.js";
+import { classify } from "./errors.js";
 import {
   allPages,
   compute,
@@ -28,6 +29,11 @@ import {
 } from "./http.js";
 import { parseServerId } from "./ids.js";
 import { type Operation, settle } from "./operations.js";
+
+const isAmbiguous = (e: Parameters<typeof classify>[0]) => {
+  const cls = classify(e);
+  return cls === "transient" || cls === "unknown";
+};
 
 /**
  * A declared firewall is a group of VPC firewall rules (plan Contract 7):
@@ -143,16 +149,22 @@ export function rulesFor(
       );
     }
   };
-  each(rules.inbound, "INGRESS", "in");
+  // Deny-alls first: a group cut short (a create or an update that
+  // stopped partway) then fails closed, never open to the `default`
+  // network's 65534 allows.
   all("INGRESS", "indeny", false);
+  if (rules.outbound !== undefined) all("EGRESS", "outdeny", false);
+  each(rules.inbound, "INGRESS", "in");
   if (rules.outbound === undefined) {
     all("EGRESS", "outall", true);
   } else {
     each(rules.outbound, "EGRESS", "out");
-    all("EGRESS", "outdeny", false);
   }
   return out;
 }
+
+/** Whether a rule is one of a group's deny-alls, made before its allows. */
+const isDeny = (r: RawRule) => r.denied !== undefined;
 
 /** Every firewall rule in the project (a bounded read, refused when cut). */
 async function allRules(ctx: AdapterContext): Promise<RawRule[]> {
@@ -169,6 +181,18 @@ function membersOf(rules: RawRule[], selector: string): RawRule[] {
   return rules.filter((r) => MEMBER.exec(r.name)?.[1] === selector);
 }
 
+/** The selector's row token. */
+const tokenOfSelector = (selector: string) =>
+  selector.slice(SELECTOR_PREFIX.length);
+
+/** A group's rules that carry its own carrier (the token its selector names). */
+function ownMembersOf(rules: RawRule[], selector: string): RawRule[] {
+  const token = tokenOfSelector(selector);
+  return membersOf(rules, selector).filter(
+    (r) => parseCarrier(r.description ?? "")?.token === token,
+  );
+}
+
 /**
  * A group as the register sees it: the carrier only when every rule ends
  * its description in the same one, the name the description's app part.
@@ -181,7 +205,9 @@ function toFirewall(selector: string, rules: RawRule[]): ProviderFirewall {
     carriers.every(
       (c) => c?.fleetId === first.fleetId && c?.token === first.token,
     );
-  const carrier: Carrier | null = agree ? first : null;
+  // The carrier is the group's only if it names the selector's own token.
+  const carrier: Carrier | null =
+    agree && first.token === tokenOfSelector(selector) ? first : null;
   const fw: ProviderFirewall = {
     providerId: selector,
     name: stripCarrier(rules[0]?.description ?? selector) || selector,
@@ -247,9 +273,49 @@ async function deleteRule(ctx: AdapterContext, name: string): Promise<void> {
   await compute(ctx, "DELETE", `global/firewalls/${gcpName(name)}`);
 }
 
+/** Inserts rules at once, then waits on each: one rule's wait no longer holds up the next. */
+async function insertAll(
+  ctx: AdapterContext,
+  rules: RawRule[],
+  made: string[],
+): Promise<void> {
+  const ops: Operation[] = [];
+  let failure: unknown;
+  for (const rule of rules) {
+    try {
+      ops.push(
+        await compute<Operation>(ctx, "POST", "global/firewalls", {
+          body: rule,
+        }),
+      );
+      made.push(rule.name);
+    } catch (e) {
+      failure = e;
+      break;
+    }
+  }
+  for (const op of ops) await settle(ctx, op);
+  if (failure !== undefined) throw failure;
+}
+
+/** The fields a PATCH sends: the ones a rule's update may change. */
+function mutable(r: RawRule): Partial<RawRule> {
+  return {
+    priority: r.priority,
+    targetTags: r.targetTags,
+    ...(r.sourceRanges ? { sourceRanges: r.sourceRanges } : {}),
+    ...(r.destinationRanges ? { destinationRanges: r.destinationRanges } : {}),
+    ...(r.allowed ? { allowed: r.allowed } : {}),
+    ...(r.denied ? { denied: r.denied } : {}),
+    description: r.description,
+    disabled: false,
+  };
+}
+
 /** The fields `update` compares, so a rule that already matches isn't patched. */
 function shape(r: RawRule): string {
   return JSON.stringify([
+    r.disabled === true,
     r.direction,
     r.priority,
     r.targetTags ?? [],
@@ -305,11 +371,17 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
     const rules = rulesFor(selector, description, i);
     const made: string[] = [];
     try {
-      for (const rule of rules) {
-        await insertRule(ctx, rule);
-        made.push(rule.name);
-      }
+      // The deny-alls, waited on, before any allow.
+      await insertAll(ctx, rules.filter(isDeny), made);
+      await insertAll(
+        ctx,
+        rules.filter((r) => !isDeny(r)),
+        made,
+      );
     } catch (e) {
+      // An outcome that may yet happen (a wait that ran out) can't be
+      // rolled back: the create is left ambiguous, reconciled by token.
+      if (!isProviderCallError(e) || isAmbiguous(e)) throw e;
       try {
         for (const name of made) await deleteRule(ctx, name);
       } catch {
@@ -335,15 +407,17 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
    */
   async update(ctx: AdapterContext, id: string, rules: FirewallRules) {
     const selector = selectorOf(id);
-    const have = membersOf(await allRules(ctx), selector);
+    const have = ownMembersOf(await allRules(ctx), selector);
     const description = have[0]?.description;
-    if (description === undefined || parseCarrier(description) === null) {
+    if (description === undefined) {
       throw new ProviderCallError({
         status: 404,
         code: "notFound",
         message: `firewall group ${selector} has no rules carrying its carrier`,
       });
     }
+    // In `rulesFor`'s order: deny-alls before allows, so an update cut
+    // short fails closed.
     const want = rulesFor(selector, description, rules);
     const byName = new Map(have.map((r) => [r.name, r]));
     for (const rule of want) {
@@ -355,7 +429,7 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
           ctx,
           "PATCH",
           `global/firewalls/${rule.name}`,
-          { body: rule },
+          { body: mutable(rule) },
         );
         await settle(ctx, op);
       }
@@ -408,13 +482,16 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
     return fw.carrier?.token === token ? fw : null;
   },
 
-  /** Deletes every rule of the group; none left is `notFound`. */
+  /**
+   * Deletes every rule of the group carrying its carrier; a rule already
+   * gone is skipped, and a group with none left is `notFound`.
+   */
   async delete(ctx: AdapterContext, id: string) {
     if (!SELECTOR.test(id)) {
       await deleteRule(ctx, id);
       return;
     }
-    const members = membersOf(await allRules(ctx), id);
+    const members = ownMembersOf(await allRules(ctx), id);
     if (members.length === 0) {
       throw new ProviderCallError({
         status: 404,
@@ -422,6 +499,12 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
         message: `firewall group ${id} has no rules`,
       });
     }
-    for (const rule of members) await deleteRule(ctx, rule.name);
+    for (const rule of members) {
+      try {
+        await deleteRule(ctx, rule.name);
+      } catch (e) {
+        if (!isProviderCallError(e) || e.status !== 404) throw e;
+      }
+    }
   },
 };

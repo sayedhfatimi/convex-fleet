@@ -4,6 +4,7 @@ import { resetScript, script } from "../../test/app/script.js";
 import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
 import type { Fleet } from "../client/index.js";
 import { FAKE_ERRORS, type FakeCall } from "../providers/fake.js";
+import { GCP_CAPABILITIES } from "../providers/gcp/capabilities.js";
 import { resetAdapters } from "../providers/registry.js";
 import type {
   FirewallDecl,
@@ -1099,13 +1100,7 @@ describe("declared firewalls and key sets", () => {
   test("a GCP-shaped account names its firewalls' selectors in the create, outbound [] included", async () => {
     const s = setup({
       provider: "gcp",
-      capabilities: {
-        firewalls: {
-          attach: "selectorTag",
-          outbound: true,
-          denyAllOutbound: true,
-        },
-      },
+      capabilities: { firewalls: GCP_CAPABILITIES.firewalls },
       options: { firewalls: [WEB, { ...WEB, name: "closed", outbound: [] }] },
     });
     const id = await s.created({ firewalls: ["web", "closed"] });

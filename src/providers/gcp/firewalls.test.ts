@@ -59,6 +59,9 @@ describe("rulesFor", () => {
         ],
       }),
     ).toEqual([
+      // Deny-alls first, so a group cut short fails closed.
+      rule("indenyv4", "INGRESS", 65000, ["0.0.0.0/0"], DENY),
+      rule("indenyv6", "INGRESS", 65000, ["::/0"], DENY),
       rule("in0v4", "INGRESS", 1000, ["0.0.0.0/0"], {
         allowed: [{ IPProtocol: "tcp", ports: ["22"] }],
       }),
@@ -75,8 +78,6 @@ describe("rulesFor", () => {
       rule("in2v4", "INGRESS", 1000, ["192.0.2.0/24"], {
         allowed: [{ IPProtocol: "udp" }],
       }),
-      rule("indenyv4", "INGRESS", 65000, ["0.0.0.0/0"], DENY),
-      rule("indenyv6", "INGRESS", 65000, ["::/0"], DENY),
       rule("outallv4", "EGRESS", 1000, ["0.0.0.0/0"], ALL),
       rule("outallv6", "EGRESS", 1000, ["::/0"], ALL),
     ]);
@@ -96,11 +97,11 @@ describe("rulesFor", () => {
       outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
     });
     expect(out.slice(2)).toEqual([
+      rule("outdenyv4", "EGRESS", 65000, ["0.0.0.0/0"], DENY),
+      rule("outdenyv6", "EGRESS", 65000, ["::/0"], DENY),
       rule("out0v4", "EGRESS", 1000, ["0.0.0.0/0"], {
         allowed: [{ IPProtocol: "tcp", ports: ["443"] }],
       }),
-      rule("outdenyv4", "EGRESS", 65000, ["0.0.0.0/0"], DENY),
-      rule("outdenyv6", "EGRESS", 65000, ["::/0"], DENY),
     ]);
   });
 
@@ -116,25 +117,30 @@ describe("rulesFor", () => {
 });
 
 describe("firewalls.create", () => {
-  test("inserts each rule and waits on each global operation", async () => {
+  test("inserts the deny-alls, waits on them, then the allows", async () => {
     const want = rulesFor(SEL, DESC, {
       inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
     });
-    const { ctx } = stub(
-      want.flatMap((r, n) => [
-        {
-          method: "POST",
-          path: "global/firewalls",
-          body: r,
-          reply: { ...doneOp({}, `op-${n}`), status: "RUNNING" },
-        },
-        {
-          method: "POST",
-          path: `global/operations/op-${n}/wait`,
-          reply: doneOp({}, `op-${n}`),
-        },
-      ]),
-    );
+    const denies = want.filter((r) => r.denied);
+    const allows = want.filter((r) => !r.denied);
+    expect(denies.map((r) => r.name)).toEqual([
+      `${SEL}-indenyv4`,
+      `${SEL}-indenyv6`,
+    ]);
+    const batch = (rules: typeof want, from: number) => [
+      ...rules.map((r, n) => ({
+        method: "POST",
+        path: "global/firewalls",
+        body: r,
+        reply: { ...doneOp({}, `op-${from + n}`), status: "RUNNING" },
+      })),
+      ...rules.map((_, n) => ({
+        method: "POST",
+        path: `global/operations/op-${from + n}/wait`,
+        reply: doneOp({}, `op-${from + n}`),
+      })),
+    ];
+    const { ctx } = stub([...batch(denies, 0), ...batch(allows, 10)]);
     expect(
       await firewalls.create(ctx, {
         name: "web",
@@ -147,6 +153,33 @@ describe("firewalls.create", () => {
       name: "web",
       carrier: { fleetId: FLEET, token: T_FW },
     });
+  });
+
+  test("an ambiguous failure is not rolled back: the create stays unknown", async () => {
+    const want = rulesFor(SEL, DESC, { inbound: [] });
+    const { ctx } = stub([
+      {
+        method: "POST",
+        path: "global/firewalls",
+        body: want[0],
+        reply: doneOp({}),
+      },
+      {
+        method: "POST",
+        path: "global/firewalls",
+        body: want[1],
+        status: 503,
+        reply: googleError(503, "backendError", "try later"),
+      },
+    ]);
+    await expect(
+      firewalls.create(ctx, {
+        name: "web",
+        inbound: [],
+        fleetId: FLEET,
+        token: T_FW,
+      }),
+    ).rejects.toMatchObject({ code: "backendError" });
   });
 
   test("a failed insert removes the rules made, then throws the failure", async () => {
@@ -256,15 +289,51 @@ describe("firewalls reads", () => {
   test("an id that is neither a group nor a rule name is VALIDATION", async () => {
     const { ctx } = stub([]);
     for (const id of ["a/b", "../x", "Bad"]) {
-      await expect(firewalls.get(ctx, id), id).rejects.toBeInstanceOf(
-        FleetError,
-      );
+      const e = await firewalls.get(ctx, id).catch((x: unknown) => x);
+      expect(e, id).toBeInstanceOf(FleetError);
+      expect((e as FleetError).data.code, id).toBe("VALIDATION");
     }
+  });
+
+  test("a lone rule by its name; a missing one is null", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/firewalls/default-allow-ssh",
+        reply: (fx("firewallsList") as { items: object[] }).items[0],
+      },
+      {
+        method: "GET",
+        path: "global/firewalls/default-allow-ssh",
+        status: 404,
+        reply: googleError(404, "notFound", "gone"),
+      },
+    ]);
+    expect(await firewalls.get(ctx, "default-allow-ssh")).toMatchObject({
+      providerId: "default-allow-ssh",
+      carrier: null,
+    });
+    expect(await firewalls.get(ctx, "default-allow-ssh")).toBe(null);
+  });
+
+  test("a rule in the group's name space carrying another token is not the group's", async () => {
+    const list = fx("firewallsList") as { items: { description: string }[] };
+    for (const r of list.items.slice(1)) {
+      r.description = "web-cf-fleeta-othertokenabcdef";
+    }
+    const { ctx } = stub([
+      { ...LIST, reply: list },
+      { ...LIST, reply: list },
+    ]);
+    expect((await firewalls.get(ctx, SEL))?.carrier).toBe(null);
+    await expect(firewalls.delete(ctx, SEL)).rejects.toMatchObject({
+      status: 404,
+    });
   });
 });
 
 describe("firewalls.update", () => {
-  test("patches what differs, inserts what is missing, deletes what is no longer declared", async () => {
+  test("patches what differs (mutable fields only), inserts what is missing, deletes what is no longer declared", async () => {
     const want = rulesFor(SEL, DESC, {
       inbound: [{ protocol: "tcp", ports: "2222", sources: ["0.0.0.0/0"] }],
       outbound: [],
@@ -272,12 +341,6 @@ describe("firewalls.update", () => {
     const byName = (n: string) => want.find((r) => r.name === `${SEL}-${n}`);
     const { ctx } = stub([
       LIST,
-      {
-        method: "PATCH",
-        path: `global/firewalls/${SEL}-in0v4`,
-        body: byName("in0v4"),
-        reply: doneOp({}),
-      },
       {
         method: "POST",
         path: "global/firewalls",
@@ -288,6 +351,19 @@ describe("firewalls.update", () => {
         method: "POST",
         path: "global/firewalls",
         body: byName("outdenyv6"),
+        reply: doneOp({}),
+      },
+      {
+        method: "PATCH",
+        path: `global/firewalls/${SEL}-in0v4`,
+        body: {
+          priority: 1000,
+          targetTags: [SEL],
+          sourceRanges: ["0.0.0.0/0"],
+          allowed: [{ IPProtocol: "tcp", ports: ["2222"] }],
+          description: DESC,
+          disabled: false,
+        },
         reply: doneOp({}),
       },
       {
@@ -304,6 +380,30 @@ describe("firewalls.update", () => {
     await firewalls.update(ctx, SEL, {
       inbound: [{ protocol: "tcp", ports: "2222", sources: ["0.0.0.0/0"] }],
       outbound: [],
+    });
+  });
+
+  test("a deny-all disabled by hand is turned back on", async () => {
+    const list = fx("firewallsList") as { items: { disabled: boolean }[] };
+    (list.items[2] as { disabled: boolean }).disabled = true;
+    const { ctx } = stub([
+      { ...LIST, reply: list },
+      {
+        method: "PATCH",
+        path: `global/firewalls/${SEL}-indenyv4`,
+        body: {
+          priority: 65000,
+          targetTags: [SEL],
+          sourceRanges: ["0.0.0.0/0"],
+          denied: [{ IPProtocol: "all" }],
+          description: DESC,
+          disabled: false,
+        },
+        reply: doneOp({}),
+      },
+    ]);
+    await firewalls.update(ctx, SEL, {
+      inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
     });
   });
 
@@ -366,15 +466,24 @@ describe("attach, detach and delete", () => {
     await firewalls.attach(ctx, SEL, SERVER);
   });
 
-  test("delete removes every rule of the group; none is notFound", async () => {
+  test("delete removes every rule of the group, skipping one already gone; none is notFound", async () => {
     const names = ["in0v4", "indenyv4", "indenyv6", "outallv4", "outallv6"];
     const { ctx } = stub([
       LIST,
-      ...names.map((n) => ({
-        method: "DELETE",
-        path: `global/firewalls/${SEL}-${n}`,
-        reply: accepted,
-      })),
+      ...names.map((n) =>
+        n === "indenyv6"
+          ? {
+              method: "DELETE",
+              path: `global/firewalls/${SEL}-${n}`,
+              status: 404,
+              reply: googleError(404, "notFound", "gone"),
+            }
+          : {
+              method: "DELETE",
+              path: `global/firewalls/${SEL}-${n}`,
+              reply: accepted,
+            },
+      ),
       { ...LIST, reply: { kind: "compute#firewallList" } },
     ]);
     await firewalls.delete(ctx, SEL);
