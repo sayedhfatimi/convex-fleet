@@ -1,0 +1,63 @@
+{
+  "kind": "compute#instance",
+  "id": "7334587219830451234",
+  "creationTimestamp": "2026-12-11T04:00:01.123-08:00",
+  "name": "web-1-cf-fleeta-srvtokenabcdefgh",
+  "tags": {
+    "items": ["convex-fleet-fw-fwtokenabcdefgh2"],
+    "fingerprint": "6smc4R4d39I="
+  },
+  "machineType": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/e2-micro",
+  "status": "RUNNING",
+  "zone": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a",
+  "networkInterfaces": [
+    {
+      "kind": "compute#networkInterface",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "subnetwork": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/us-central1/subnetworks/default",
+      "networkIP": "10.128.0.2",
+      "name": "nic0",
+      "accessConfigs": [
+        {
+          "kind": "compute#accessConfig",
+          "type": "ONE_TO_ONE_NAT",
+          "name": "External NAT",
+          "natIP": "203.0.113.10",
+          "networkTier": "PREMIUM"
+        }
+      ],
+      "fingerprint": "ePXOd6R0K7I=",
+      "stackType": "IPV4_ONLY"
+    }
+  ],
+  "disks": [
+    {
+      "kind": "compute#attachedDisk",
+      "type": "PERSISTENT",
+      "mode": "READ_WRITE",
+      "source": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/disks/web-1-cf-fleeta-srvtokenabcdefgh",
+      "deviceName": "persistent-disk-0",
+      "index": 0,
+      "boot": true,
+      "autoDelete": true,
+      "diskSizeGb": "10"
+    }
+  ],
+  "metadata": {
+    "kind": "compute#metadata",
+    "fingerprint": "pYxEqQX9rGA=",
+    "items": [
+      { "key": "ssh-keys", "value": "fleet:ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample fleet@example" }
+    ]
+  },
+  "serviceAccounts": [],
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/instances/web-1-cf-fleeta-srvtokenabcdefgh",
+  "labels": {
+    "convex-fleet-fleet": "fleeta",
+    "convex-fleet-token": "srvtokenabcdefgh"
+  },
+  "labelFingerprint": "ZKXsVNnRu0M=",
+  "cpuPlatform": "Intel Broadwell",
+  "lastStartTimestamp": "2026-12-11T04:00:09.456-08:00"
+}
+

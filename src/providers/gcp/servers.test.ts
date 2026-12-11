@@ -1,0 +1,473 @@
+/**
+ * The GCP adapter's servers over `test/gcp.ts`'s stub.
+ *
+ * Fixtures (`test/fixtures/gcp/`) are built from the documented fields of
+ * the Compute Engine v1 REST reference (read 2026-12-11), not recorded:
+ * UNVERIFIED until the recording run replaces them (plan Contract 17).
+ * - `instance[.foreign]`: the `compute#instance` resource (`instances.get`);
+ *   the name and labels carry the test run's carrier (`.foreign`: another
+ *   fleet's, `TERMINATED`, no external IP).
+ * - `aggregatedInstances`: `instances.aggregatedList`'s
+ *   `compute#instanceAggregatedList`, with a `NO_RESULTS_ON_PAGE` warning
+ *   scope.
+ * - Operations (`doneOp`) are the `compute#operation` resource; errors
+ *   (`googleError`) Google's JSON error shape.
+ */
+import { describe, expect, test } from "vitest";
+import {
+  doneOp,
+  type Expected,
+  fx,
+  googleError,
+  stub,
+} from "../../../test/gcp.js";
+import { FleetError } from "../../shared/types.js";
+import type { CreateServerInput } from "../types.js";
+import { GCP_CAPABILITIES } from "./capabilities.js";
+import { makeServers } from "./servers.js";
+
+const servers = makeServers(GCP_CAPABILITIES);
+const FLEET = "fleeta";
+const T_SRV = "srvtokenabcdefgh";
+const ZONE = "us-central1-a";
+const NAME = `web-1-cf-${FLEET}-${T_SRV}`;
+const ID = `${ZONE}/${NAME}`;
+const SELECTOR = "convex-fleet-fw-fwtokenabcdefgh2";
+const IMAGE =
+  "projects/debian-cloud/global/images/debian-12-bookworm-v20261201";
+const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample fleet@example";
+
+const input = (over: Partial<CreateServerInput> = {}): CreateServerInput => ({
+  name: "web-1",
+  location: ZONE,
+  serverType: "e2-micro",
+  image: IMAGE,
+  firewallIds: [SELECTOR],
+  sshKeys: { providerIds: [], inline: [KEY] },
+  fleetId: FLEET,
+  token: T_SRV,
+  bootScript: "#!/bin/sh\necho booted\n",
+  ...over,
+});
+
+const insertBody = (over: Record<string, unknown> = {}) => ({
+  name: NAME,
+  machineType: `zones/${ZONE}/machineTypes/e2-micro`,
+  disks: [
+    {
+      boot: true,
+      autoDelete: true,
+      initializeParams: {
+        sourceImage: IMAGE,
+        diskType: `zones/${ZONE}/diskTypes/pd-balanced`,
+      },
+    },
+  ],
+  networkInterfaces: [
+    {
+      network: "global/networks/default",
+      accessConfigs: [{ type: "ONE_TO_ONE_NAT", name: "External NAT" }],
+    },
+  ],
+  labels: { "convex-fleet-fleet": FLEET, "convex-fleet-token": T_SRV },
+  tags: { items: [SELECTOR] },
+  metadata: {
+    items: [
+      { key: "startup-script", value: "#!/bin/sh\necho booted\n" },
+      { key: "ssh-keys", value: `fleet:${KEY}` },
+    ],
+  },
+  serviceAccounts: [],
+  ...over,
+});
+
+const NETWORK: Expected = {
+  method: "GET",
+  path: "global/networks/default",
+  reply: { kind: "compute#network", name: "default" },
+};
+
+const running = (name = "op-ins") => ({
+  ...doneOp({ zone: ZONE }, name),
+  status: "RUNNING",
+});
+
+describe("servers.create", () => {
+  test("inserts, waits on the zone operation, then reads the instance", async () => {
+    const { ctx } = stub([
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body: insertBody(),
+        reply: running(),
+      },
+      {
+        method: "POST",
+        path: `zones/${ZONE}/operations/op-ins/wait`,
+        reply: doneOp({ zone: ZONE }, "op-ins"),
+      },
+      {
+        method: "GET",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        reply: "instance",
+      },
+    ]);
+    expect(await servers.create(ctx, input())).toEqual({
+      providerId: ID,
+      name: NAME,
+      location: ZONE,
+      serverType: "e2-micro",
+      state: "running",
+      ipv4: "203.0.113.10",
+      carrier: { fleetId: FLEET, token: T_SRV },
+      labels: { "convex-fleet-fleet": FLEET, "convex-fleet-token": T_SRV },
+      createdAt: Date.parse("2026-12-11T04:00:01.123-08:00"),
+    });
+  });
+
+  test("a reserved IP is bound in the insert; an own image is a global path; no script, keys or firewalls send nothing", async () => {
+    const { ctx } = stub([
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body: insertBody({
+          disks: [
+            {
+              boot: true,
+              autoDelete: true,
+              initializeParams: {
+                sourceImage: "global/images/base-cf-fleeta-imgtokenabcdefgh",
+                diskType: `zones/${ZONE}/diskTypes/pd-balanced`,
+              },
+            },
+          ],
+          networkInterfaces: [
+            {
+              network: "global/networks/default",
+              accessConfigs: [
+                {
+                  type: "ONE_TO_ONE_NAT",
+                  name: "External NAT",
+                  natIP: "198.51.100.7",
+                },
+              ],
+            },
+          ],
+          tags: undefined,
+          metadata: undefined,
+        }),
+        reply: doneOp({ zone: ZONE }),
+      },
+      {
+        method: "GET",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        reply: "instance",
+      },
+    ]);
+    await servers.create(
+      ctx,
+      input({
+        image: "base-cf-fleeta-imgtokenabcdefgh",
+        bootScript: undefined,
+        firewallIds: [],
+        sshKeys: { providerIds: [], inline: [] },
+        reservedIp: {
+          providerId: "us-central1/ip-cf-fleeta-iptokenabcdefgh",
+          ip: "198.51.100.7",
+          location: ZONE,
+          carrier: null,
+        },
+      }),
+    );
+  });
+
+  test("a Hyperdisk-only series gets hyperdisk-balanced", async () => {
+    const { ctx } = stub([
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body: insertBody({
+          machineType: `zones/${ZONE}/machineTypes/c4-standard-2`,
+          disks: [
+            {
+              boot: true,
+              autoDelete: true,
+              initializeParams: {
+                sourceImage: IMAGE,
+                diskType: `zones/${ZONE}/diskTypes/hyperdisk-balanced`,
+              },
+            },
+          ],
+        }),
+        reply: doneOp({ zone: ZONE }),
+      },
+      {
+        method: "GET",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        reply: "instance",
+      },
+    ]);
+    await servers.create(ctx, input({ serverType: "c4-standard-2" }));
+  });
+
+  test("a capacity refusal in the operation throws its code", async () => {
+    const { ctx } = stub([
+      NETWORK,
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances`,
+        body: insertBody(),
+        reply: doneOp({ zone: ZONE }, "op-x", {
+          httpErrorStatusCode: 503,
+          error: {
+            errors: [
+              {
+                code: "ZONE_RESOURCE_POOL_EXHAUSTED",
+                message:
+                  "The zone 'projects/proj-1/zones/us-central1-a' does not have enough resources available to fulfill the request.",
+              },
+            ],
+          },
+        }),
+      },
+    ]);
+    await expect(servers.create(ctx, input())).rejects.toMatchObject({
+      status: 503,
+      code: "ZONE_RESOURCE_POOL_EXHAUSTED",
+    });
+  });
+
+  test("a project with no default network is VALIDATION, naming it", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/networks/default",
+        status: 404,
+        reply: googleError(404, "notFound", "not found"),
+      },
+    ]);
+    await expect(servers.create(ctx, input())).rejects.toThrow(
+      /this GCP project has no `default` network/,
+    );
+  });
+
+  test("refused before any request", async () => {
+    const { ctx } = stub([]);
+    const code = async (p: Promise<unknown>) =>
+      ((await p.catch((e: unknown) => e)) as FleetError).data?.code;
+    // GCP names start with a letter.
+    expect(await code(servers.create(ctx, input({ name: "1web" })))).toBe(
+      "VALIDATION",
+    );
+    expect(await code(servers.create(ctx, input({ location: "loc" })))).toBe(
+      "VALIDATION",
+    );
+    expect(
+      await code(
+        servers.create(
+          ctx,
+          input({
+            bootScript: "x".repeat(GCP_CAPABILITIES.bootScript.maxBytes + 1),
+          }),
+        ),
+      ),
+    ).toBe("BOOT_SCRIPT_TOO_LARGE");
+    expect(
+      await code(
+        servers.create(
+          ctx,
+          input({ sshKeys: { providerIds: ["k1"], inline: [] } }),
+        ),
+      ),
+    ).toBe("CAPABILITY");
+    expect(
+      await code(
+        servers.create(
+          ctx,
+          input({ sshKeys: { providerIds: [], inline: ["a\nb"] } }),
+        ),
+      ),
+    ).toBe("VALIDATION");
+    expect(
+      await code(servers.create(ctx, input({ firewallIds: ["Not/A-Tag"] }))),
+    ).toBe("VALIDATION");
+    expect(
+      await code(servers.create(ctx, input({ image: "projects/x/../y" }))),
+    ).toBe("VALIDATION");
+  });
+});
+
+describe("servers reads", () => {
+  test("get by <zone>/<name>; a 404 is null", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        reply: "instance.foreign",
+      },
+      {
+        method: "GET",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        status: 404,
+        reply: googleError(404, "notFound", "gone"),
+      },
+    ]);
+    expect(await servers.get(ctx, ID)).toMatchObject({
+      providerId: `europe-west4-a/web-9-cf-fleetb-othertokenabcdef`,
+      state: "off",
+      carrier: { fleetId: "fleetb", token: "othertokenabcdef" },
+    });
+    expect(await servers.get(ctx, ID)).toBe(null);
+  });
+
+  test("an id that isn't <zone>/<name> is VALIDATION", async () => {
+    const { ctx } = stub([]);
+    for (const id of [
+      "a/b",
+      NAME,
+      `${ZONE}/a/b`,
+      `${ZONE}/..`,
+      `${ZONE}/x?y`,
+    ]) {
+      await expect(servers.get(ctx, id), id).rejects.toBeInstanceOf(FleetError);
+    }
+  });
+
+  test("list without a location is the aggregated list", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true" },
+        reply: "aggregatedInstances",
+      },
+    ]);
+    const page = await servers.list(ctx, {});
+    expect(page.items.map((s) => s.providerId)).toEqual([
+      ID,
+      "europe-west4-a/web-9-cf-fleetb-othertokenabcdef",
+    ]);
+    expect(page.cursor).toBeUndefined();
+  });
+
+  test("list with a zone is the zonal list", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: `zones/${ZONE}/instances`,
+        query: { maxResults: "500", pageToken: "c1" },
+        reply: { items: [fx("instance")], nextPageToken: "c2" },
+      },
+    ]);
+    const page = await servers.list(ctx, { location: ZONE, cursor: "c1" });
+    expect(page.items).toHaveLength(1);
+    expect(page.cursor).toBe("c2");
+  });
+
+  test("findByToken filters on the token label and matches exactly", async () => {
+    const filter = `labels.convex-fleet-token = "${T_SRV}"`;
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true", filter },
+        reply: "aggregatedInstances",
+      },
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true", filter },
+        reply: { items: {} },
+      },
+    ]);
+    expect((await servers.findByToken(ctx, T_SRV))?.providerId).toBe(ID);
+    expect(await servers.findByToken(ctx, T_SRV)).toBe(null);
+  });
+
+  test("state mapping", async () => {
+    const states: [string, string][] = [
+      ["PROVISIONING", "pending"],
+      ["STAGING", "pending"],
+      ["RUNNING", "running"],
+      ["TERMINATED", "off"],
+      ["STOPPING", "other"],
+      ["SUSPENDING", "other"],
+      ["SUSPENDED", "other"],
+      ["REPAIRING", "other"],
+    ];
+    const { ctx } = stub(
+      states.map(([status]) => ({
+        method: "GET",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        reply: { ...(fx("instance") as object), status },
+      })),
+    );
+    for (const [status, state] of states) {
+      expect((await servers.get(ctx, ID))?.state, status).toBe(state);
+    }
+  });
+});
+
+describe("servers actions", () => {
+  test("delete and power return once the operation is accepted", async () => {
+    const accepted = { ...doneOp({ zone: ZONE }), status: "PENDING" };
+    const { ctx } = stub([
+      {
+        method: "DELETE",
+        path: `zones/${ZONE}/instances/${NAME}`,
+        reply: accepted,
+      },
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances/${NAME}/start`,
+        reply: accepted,
+      },
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances/${NAME}/stop`,
+        reply: accepted,
+      },
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances/${NAME}/reset`,
+        reply: accepted,
+      },
+    ]);
+    await servers.delete(ctx, ID);
+    const power = servers.power;
+    if (!power) throw new Error("no power");
+    await power(ctx, ID, "on");
+    await power(ctx, ID, "off");
+    await power(ctx, ID, "reboot");
+  });
+
+  test("setCarrier sets the two labels with the fingerprint, keeping others", async () => {
+    const got = {
+      ...(fx("instance.foreign") as object),
+      labels: { env: "prod" },
+      labelFingerprint: "fp1",
+    };
+    const { ctx } = stub([
+      { method: "GET", path: `zones/${ZONE}/instances/${NAME}`, reply: got },
+      {
+        method: "POST",
+        path: `zones/${ZONE}/instances/${NAME}/setLabels`,
+        body: {
+          labels: {
+            env: "prod",
+            "convex-fleet-fleet": FLEET,
+            "convex-fleet-token": T_SRV,
+          },
+          labelFingerprint: "fp1",
+        },
+        reply: doneOp({ zone: ZONE }),
+      },
+    ]);
+    const setCarrier = servers.setCarrier;
+    if (!setCarrier) throw new Error("no setCarrier");
+    await setCarrier(ctx, ID, FLEET, T_SRV);
+  });
+});

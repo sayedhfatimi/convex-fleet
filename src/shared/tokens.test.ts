@@ -5,6 +5,9 @@ import {
   carrierFromTags,
   carrierToken,
   fleetTag,
+  GCP_LABEL_FLEET,
+  GCP_LABEL_KEYS,
+  GCP_LABEL_TOKEN,
   LABEL_FLEET,
   LABEL_TOKEN,
   nameWithCarrier,
@@ -204,5 +207,40 @@ describe("stripCarrier", () => {
     expect(stripCarrier(carrierToken("dev", t))).toBe("");
     expect(stripCarrier("web-1")).toBe("web-1");
     expect(stripCarrier(`web-cf-dev-${t}-x`)).toBe(`web-cf-dev-${t}-x`);
+  });
+});
+
+describe("GCP label keys", () => {
+  test("are lower-case [a-z0-9_-], as GCP label keys must be", () => {
+    for (const key of [GCP_LABEL_FLEET, GCP_LABEL_TOKEN]) {
+      expect(key).toMatch(/^[a-z][a-z0-9_-]{0,62}$/);
+    }
+    expect([GCP_LABEL_FLEET, GCP_LABEL_TOKEN]).toEqual([
+      "convex-fleet-fleet",
+      "convex-fleet-token",
+    ]);
+  });
+
+  test("carrierFromLabels reads them when given GCP's keys", () => {
+    const labels = { [GCP_LABEL_FLEET]: "fleeta", [GCP_LABEL_TOKEN]: t };
+    expect(carrierFromLabels(labels, GCP_LABEL_KEYS)).toEqual({
+      fleetId: "fleeta",
+      token: t,
+    });
+    // The default keys don't read GCP's, nor GCP's the default.
+    expect(carrierFromLabels(labels)).toBe(null);
+    expect(
+      carrierFromLabels(
+        { [LABEL_FLEET]: "fleeta", [LABEL_TOKEN]: t },
+        GCP_LABEL_KEYS,
+      ),
+    ).toBe(null);
+    // The same checks as the default keys: a bad token is no carrier.
+    expect(
+      carrierFromLabels(
+        { [GCP_LABEL_FLEET]: "fleeta", [GCP_LABEL_TOKEN]: "short" },
+        GCP_LABEL_KEYS,
+      ),
+    ).toBe(null);
   });
 });

@@ -21,6 +21,22 @@ export type Carrier = { fleetId: string; token: string };
 export const LABEL_FLEET = "convex-fleet/fleet";
 export const LABEL_TOKEN = "convex-fleet/token";
 
+/**
+ * GCP's label keys: its keys are lower-case `[a-z0-9_-]`, so they can't
+ * hold the `/` of the keys above.
+ */
+export const GCP_LABEL_FLEET = "convex-fleet-fleet";
+export const GCP_LABEL_TOKEN = "convex-fleet-token";
+
+/** Which label keys hold the fleet id and the token. */
+export type LabelKeys = { fleet: string; token: string };
+
+/** GCP's label keys, for `carrierFromLabels`. */
+export const GCP_LABEL_KEYS: LabelKeys = Object.freeze({
+  fleet: GCP_LABEL_FLEET,
+  token: GCP_LABEL_TOKEN,
+});
+
 /** Prefixes for providers whose tags are bare strings. */
 export const TAG_FLEET_PREFIX = "convex-fleet-fleet:";
 export const TAG_TOKEN_PREFIX = "convex-fleet-token:";
@@ -120,11 +136,16 @@ function carrierOf(
   return { fleetId, token };
 }
 
-/** The carrier in k/v labels or tags, exactly, or `null`. */
+/**
+ * The carrier in k/v labels or tags, exactly, or `null`: under
+ * `convex-fleet/fleet` and `convex-fleet/token`, or the provider's own
+ * keys (`GCP_LABEL_KEYS`).
+ */
 export function carrierFromLabels(
   labels: Record<string, string>,
+  keys: LabelKeys = { fleet: LABEL_FLEET, token: LABEL_TOKEN },
 ): Carrier | null {
-  return carrierOf(labels[LABEL_FLEET], labels[LABEL_TOKEN]);
+  return carrierOf(labels[keys.fleet], labels[keys.token]);
 }
 
 /**

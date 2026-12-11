@@ -1,6 +1,7 @@
 import type { FleetAdapter } from "../types.js";
 import { GCP_CAPABILITIES } from "./capabilities.js";
 import { classify } from "./errors.js";
+import { makeServers } from "./servers.js";
 
 export { GCP_CAPABILITIES };
 
@@ -8,17 +9,11 @@ const notYet = (): never => {
   throw new Error("the GCP adapter is not built yet");
 };
 
-/** Google Compute Engine. Placeholder methods until Tasks 3-4 of the plan land (this branch only). */
+/** Google Compute Engine. The catalog is a placeholder until Task 4 of the plan lands (this branch only). */
 export const gcpAdapter: FleetAdapter = {
   provider: "gcp",
   capabilities: GCP_CAPABILITIES,
   classify,
-  servers: {
-    create: notYet,
-    get: notYet,
-    list: notYet,
-    findByToken: notYet,
-    delete: notYet,
-  },
+  servers: makeServers(GCP_CAPABILITIES),
   catalog: { locations: notYet, types: notYet },
 };
