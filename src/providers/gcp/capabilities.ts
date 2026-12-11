@@ -53,6 +53,7 @@ export const GCP_CAPABILITIES: Capabilities = deepFreeze({
     image: "labels",
   },
   // From Google's documented codes (`ZONE_RESOURCE_POOL_EXHAUSTED…`,
-  // `QUOTA_EXCEEDED`), until the live test records them.
+  // `QUOTA_EXCEEDED`). The live test (2026-12-11) recorded and classed a
+  // `QUOTA_EXCEEDED` refusal; no capacity refusal was provoked.
   failover: { capacity: true, quota: true },
 });
