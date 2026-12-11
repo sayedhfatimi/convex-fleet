@@ -607,6 +607,115 @@ describe("skipped candidates", () => {
     expect(s.alt.resources("firewall")).toHaveLength(1);
   });
 
+  test("candidate whose provider can't deny all outbound is skipped", async () => {
+    const web: FirewallDecl = {
+      name: "web",
+      inbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+      outbound: [],
+    };
+    const s = twoProviders(
+      [
+        { account: "main", location: "loc-a", serverType: "small" },
+        { account: "alt", location: "loc-a", serverType: "small" },
+      ],
+      {
+        // Hetzner's shape: outbound rules, but no deny-all.
+        main: {
+          firewalls: {
+            attach: "atCreate",
+            outbound: true,
+            denyAllOutbound: false,
+          },
+        },
+        options: { firewalls: [web] },
+      },
+    );
+    const id = await inRegion(s, { firewalls: ["web"] });
+    await s.settle();
+    const rows = await servers(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      _id: id,
+      status: "created",
+      account: "alt",
+      attempt: { index: 1, of: 2 },
+      firewallNames: ["web"],
+    });
+    expect(s.fake.calls).toEqual([]);
+    expect(s.alt.resources("firewall")).toHaveLength(1);
+    expect(
+      s.alt.calls.find((c) => c.method === "firewalls.create")?.args[0],
+    ).toMatchObject({ outbound: [] });
+  });
+
+  test("failover passes over a candidate that can't deny all outbound", async () => {
+    const s = twoProviders(
+      [
+        { account: "alt", location: "loc-a", serverType: "small" },
+        { account: "main", location: "loc-a", serverType: "small" },
+        { account: "alt", location: "loc-b", serverType: "small" },
+      ],
+      {
+        main: {
+          firewalls: {
+            attach: "atCreate",
+            outbound: true,
+            denyAllOutbound: false,
+          },
+        },
+        options: { firewalls: [{ name: "web", inbound: [], outbound: [] }] },
+      },
+    );
+    s.alt.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    const id = await inRegion(s, { firewalls: ["web"] });
+    await s.settle();
+    const [first, second, ...rest] = await servers(s);
+    expect(rest).toEqual([]);
+    expect(first).toMatchObject({
+      _id: id,
+      status: "failed",
+      account: "alt",
+      location: "loc-a",
+    });
+    expect(second).toMatchObject({
+      status: "created",
+      account: "alt",
+      location: "loc-b",
+      attempt: { index: 2, of: 3 },
+      attemptOf: id,
+    });
+    expect(s.fake.calls).toEqual([]);
+  });
+
+  test("a region whose only candidate can't deny all outbound is refused before any write", async () => {
+    const s = setup({
+      capabilities: {
+        firewalls: {
+          attach: "atCreate",
+          outbound: true,
+          denyAllOutbound: false,
+        },
+      },
+      options: {
+        firewalls: [{ name: "web", inbound: [], outbound: [] }],
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    const before = await s.rows("resources");
+    await expect(inRegion(s, { firewalls: ["web"] })).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+    });
+    expect(await s.rows("resources")).toEqual(before);
+    expect(s.fake.calls).toEqual([]);
+  });
+
   test("a region none of whose candidates can serve the create is refused before any write", async () => {
     const web: FirewallDecl = {
       name: "web",

@@ -527,8 +527,9 @@ async function assertIpFree(
  * where the provider makes images regional, to the locations it is held in
  * (`PINNED` otherwise). Declared firewalls and key sets are named here and
  * materialised by the create. `CAPABILITY` names what the provider lacks
- * (`firewalls.outbound` for a firewall with outbound rules, say), before
- * any provider call.
+ * (`firewalls.outbound` for a firewall with outbound rules, say, or with
+ * `outbound: []` where the provider can't deny all outbound), before any
+ * write or provider call.
  */
 export const createServer = mutation({
   args: {

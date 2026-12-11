@@ -654,6 +654,47 @@ describe("locations and pinning", () => {
     ).toHaveLength(1);
   });
 
+  test("[] (deny all) is CAPABILITY where denyAllOutbound is false, as on Hetzner; rules are not", async () => {
+    const fake = createFakeAdapter({
+      capabilities: {
+        firewalls: {
+          attach: "atCreate",
+          outbound: true,
+          denyAllOutbound: false,
+        },
+      },
+    });
+    const fw = must(fake.firewalls);
+    const input = {
+      name: "fw",
+      inbound: [],
+      fleetId: "dev",
+      token: "jjjjjjjjjjjjjjjj",
+    };
+    const rule: FirewallRule = {
+      protocol: "tcp",
+      ports: "443",
+      sources: ["0.0.0.0/0"],
+    };
+    const e = await fw
+      .create(ctx, { ...input, outbound: [] })
+      .catch((x: unknown) => x);
+    expect(e).toMatchObject({
+      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+    });
+    const made = await fw.create(ctx, { ...input, outbound: [rule] });
+    await expect(
+      fw.update(ctx, made.providerId, { inbound: [], outbound: [] }),
+    ).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+    });
+    await fw.update(ctx, made.providerId, { inbound: [], outbound: [rule] });
+    expect(fake.calls.map((c) => c.method)).toEqual([
+      "firewalls.create",
+      "firewalls.update",
+    ]);
+  });
+
   test("where firewalls.outbound is declared, [] is kept as deny all", async () => {
     const fake = createFakeAdapter();
     const fw = must(fake.firewalls);

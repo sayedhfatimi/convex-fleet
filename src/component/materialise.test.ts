@@ -577,6 +577,48 @@ describe("declared firewalls and key sets", () => {
     expect(s.fake.calls).toEqual([]);
   });
 
+  test("outbound [] (deny all) on a provider that can't deny all throws CAPABILITY at the call", async () => {
+    const s = setup({
+      provider: "hetzner",
+      capabilities: {
+        firewalls: {
+          attach: "atCreate",
+          outbound: true,
+          denyAllOutbound: false,
+        },
+      },
+      options: { firewalls: [{ ...WEB, outbound: [] }] },
+    });
+    await expect(s.create({ firewalls: ["web"] })).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+    });
+    expect(await s.rows("resources")).toEqual([]);
+    expect(s.fake.calls).toEqual([]);
+    // Outbound rules are fine there.
+    const t = setup({
+      provider: "hetzner",
+      capabilities: {
+        firewalls: {
+          attach: "atCreate",
+          outbound: true,
+          denyAllOutbound: false,
+        },
+      },
+      options: {
+        firewalls: [
+          {
+            ...WEB,
+            outbound: [
+              { protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] },
+            ],
+          },
+        ],
+      },
+    });
+    const id = await t.created({ firewalls: ["web"] });
+    expect(await t.row(id)).toMatchObject({ status: "created" });
+  });
+
   test("outbound [] reaches the provider as deny all, not as omitted", async () => {
     const s = setup({ options: { firewalls: [{ ...WEB, outbound: [] }] } });
     await s.created({ firewalls: ["web"] });
