@@ -1451,6 +1451,28 @@ describe("a firewall declared back to the rules it has", () => {
     expect((await s.row(id))?.failure).toEqual(refused?.failure);
   });
 
+  test("a 0.3.0 refusal mark's own reason clears once the rules declared are the row's own", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    // As 0.3.0's `refuseForGood` left it: marked, its reason with no
+    // `updateFailure`, nothing backing off.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        refusedDeclHash: "another",
+        failure:
+          'CAPABILITY: this provider can\'t deny all outbound (firewalls.outbound), so firewall "web" keeps its rules until its declaration changes',
+        reportedDeclHashes: ["another"],
+      }),
+    );
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    const row = await s.row(id);
+    expect(row?.failure).toBeUndefined();
+    expect(row?.refusedDeclHash).toBeUndefined();
+  });
+
   test("a 0.3.0 refusal mark over a reason still backing off keeps the reason", async () => {
     const s = setup({ options: { firewalls: [WEB] } });
     await s.created({ firewalls: ["web"] });
