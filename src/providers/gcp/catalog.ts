@@ -1,4 +1,8 @@
-import { itemsAt } from "../../shared/paging.js";
+import {
+  completeItems,
+  itemsAt,
+  MAY_BE_INCOMPLETE,
+} from "../../shared/paging.js";
 import type {
   AdapterContext,
   CatalogLocation,
@@ -14,11 +18,18 @@ import {
   google,
   lastSegment,
   listPage,
+  MAX_RESULTS,
   regionOf,
   seg,
   timeOf,
+  zoneOf,
 } from "./http.js";
-import { hourlyPrices, type PricedType, SHARED_CORE } from "./pricing.js";
+import {
+  foldPages,
+  hourlyPrices,
+  type PricedType,
+  SHARED_CORE,
+} from "./pricing.js";
 
 /** Pages read of `zones.list` (about 130 zones today: one page of 500). */
 const ZONES_PAGE_CAP = 5;
@@ -47,21 +58,25 @@ type Deprecation = NonNullable<CatalogType["deprecation"]>;
  * `ACTIVE` or absent state is none). `unavailableAfter` is `obsolete`
  * (from then a create with the type is refused), else `deleted`;
  * `announced` is `deprecated` (when it was, or will be, deprecated), else
- * the end date itself. Without an end date there is none: Google's dates
- * are optional and informational, and a made-up date would change at
- * every sync.
+ * the end date itself. A `DEPRECATED` type without an end date has none:
+ * Google's dates are optional and informational, and a made-up date would
+ * change at every sync. An `OBSOLETE` or `DELETED` one is gone already,
+ * so it has one anyway: its `deprecated` date if it has that, else the
+ * epoch (0) for both dates, "already gone, when unknown": a fixed value,
+ * so it raises no `catalogChanged` event at every sync.
  */
 function deprecationOf(v: unknown): Deprecation | undefined {
   if (!isObject(v)) return undefined;
-  if (!["DEPRECATED", "OBSOLETE", "DELETED"].includes(String(v.state))) {
+  const state = String(v.state);
+  if (!["DEPRECATED", "OBSOLETE", "DELETED"].includes(state)) {
     return undefined;
   }
-  const unavailableAfter = timeOf(v.obsolete) ?? timeOf(v.deleted);
+  const deprecated = timeOf(v.deprecated);
+  const end = timeOf(v.obsolete) ?? timeOf(v.deleted);
+  const unavailableAfter =
+    end ?? (state === "DEPRECATED" ? undefined : (deprecated ?? 0));
   if (unavailableAfter === undefined) return undefined;
-  return {
-    announced: timeOf(v.deprecated) ?? unavailableAfter,
-    unavailableAfter,
-  };
+  return { announced: deprecated ?? unavailableAfter, unavailableAfter };
 }
 
 /** `pattern` with a trailing `*` matches a prefix; otherwise the whole name. */
@@ -143,6 +158,16 @@ function specOf(raw: unknown):
   };
 }
 
+/** Whether `code` is a zone (`us-central1-a`), never a region. */
+function isZone(code: string): boolean {
+  try {
+    zoneOf(code);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** The region of a zone, or `undefined` for a code that isn't one. */
 function regionOrNone(zone: string): string | undefined {
   try {
@@ -178,12 +203,52 @@ export const catalog: FleetAdapter["catalog"] = {
    * stock signal. Each zone keeps its own deprecation; the type's is the
    * latest dates when every zone it is in has one. Prices are hourly USD
    * from the Cloud Billing Catalog (`pricing.ts`), complete only when every
-   * location has one.
+   * location has one; a price problem only warns, never calling the type
+   * listing incomplete.
    */
   async types(ctx, filter) {
-    const listed = await allPages<unknown>(
-      ctx,
-      TYPES_PAGE_CAP,
+    let wantedZones: Set<string> | undefined;
+    if (filter.locations !== undefined) {
+      // A fleet location is a zone: a region (`europe-west4`) matches no
+      // entry, so its types would look withdrawn. It is ignored, and the
+      // listing called incomplete so nothing is taken as removed.
+      const notZones = filter.locations.filter((l) => !isZone(l));
+      if (notZones.length > 0) {
+        ctx.warn(
+          `GCP catalog locations are zones (us-central1-a); ${notZones.map((l) => JSON.stringify(l.slice(0, 64))).join(", ")} ignored, so ${MAY_BE_INCOMPLETE}`,
+        );
+      }
+      wantedZones = new Set(filter.locations.filter(isZone));
+    }
+    // Each page is folded into compact specs as it arrives: the raw
+    // entries (one per type and zone, tens of thousands) are never all held.
+    const gathered = new Map<string, Gathered>();
+    const fold = (entries: unknown[]) => {
+      for (const raw of entries) {
+        const s = specOf(raw);
+        if (s === undefined) continue;
+        if (filter.types && !matchesType(s.name, filter.types)) continue;
+        if (wantedZones && !wantedZones.has(s.zone)) continue;
+        const g = gathered.get(s.name) ?? {
+          spec: s.spec,
+          sharedCore: s.sharedCore,
+          bundled: s.bundled,
+          zones: [],
+        };
+        if (!g.zones.some((z) => z.code === s.zone)) {
+          g.zones.push({
+            code: s.zone,
+            ...(s.deprecation === undefined
+              ? {}
+              : { deprecation: s.deprecation }),
+          });
+        }
+        gathered.set(s.name, g);
+      }
+    };
+    // `allPages`' rules, as a fold: a cut listing warns and throws; a full
+    // last page with no cursor warns.
+    const walk = await foldPages(
       (cursor) =>
         aggregatedPage<unknown>(
           ctx,
@@ -191,31 +256,24 @@ export const catalog: FleetAdapter["catalog"] = {
           "machineTypes",
           cursor,
         ),
-      { complete: "GET aggregated/machineTypes" },
+      { cap: TYPES_PAGE_CAP, pageSize: MAX_RESULTS },
+      fold,
     );
-    const wantedZones =
-      filter.locations === undefined ? undefined : new Set(filter.locations);
-    const gathered = new Map<string, Gathered>();
-    for (const raw of listed) {
-      const s = specOf(raw);
-      if (s === undefined) continue;
-      if (filter.types && !matchesType(s.name, filter.types)) continue;
-      if (wantedZones && !wantedZones.has(s.zone)) continue;
-      const g = gathered.get(s.name) ?? {
-        spec: s.spec,
-        sharedCore: s.sharedCore,
-        bundled: s.bundled,
-        zones: [],
-      };
-      if (!g.zones.some((z) => z.code === s.zone)) {
-        g.zones.push({
-          code: s.zone,
-          ...(s.deprecation === undefined
-            ? {}
-            : { deprecation: s.deprecation }),
-        });
-      }
-      gathered.set(s.name, g);
+    const stopped = `stopping after ${walk.items} items, ${MAY_BE_INCOMPLETE}`;
+    if (walk.end === "fullLast") {
+      ctx.warn(
+        `the last page was a full page (${walk.lastItems}) with no cursor; ${stopped}`,
+      );
+    } else if (walk.end !== "last") {
+      ctx.warn(
+        walk.end === "cap"
+          ? `hit the ${TYPES_PAGE_CAP}-page cap with pages left; ${stopped}`
+          : `a page cursor repeated; ${stopped}`,
+      );
+      completeItems(
+        { items: [], complete: false },
+        "GET aggregated/machineTypes",
+      );
     }
     const names = [...gathered.keys()].sort();
     const priced: PricedType[] = names.map((name) => {

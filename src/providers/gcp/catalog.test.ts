@@ -21,6 +21,7 @@
  */
 import { describe, expect, test } from "vitest";
 import { type Expected, fx, PROJECT, stub } from "../../../test/gcp.js";
+import { MAY_BE_INCOMPLETE } from "../../shared/paging.js";
 import type { CatalogType } from "../types.js";
 import { catalog, TYPES_PAGE_CAP } from "./catalog.js";
 
@@ -157,12 +158,14 @@ describe("types", () => {
       expect(type.diskGb).toBeUndefined();
       for (const l of type.locations) expect(l.monthly).toBeUndefined();
     }
-    // One warning names what is unpriced.
+    // One warning names what is unexpectedly unpriced: shared-core and
+    // accelerator types are expected to be, so only counted.
     expect(s.warnings).toHaveLength(1);
-    expect(s.warnings[0]).toMatch(/^some GCP types are unpriced: /);
-    expect(s.warnings[0]).toContain("e2-micro");
-    expect(s.warnings[0]).toContain("a2-highgpu-1g");
+    expect(s.warnings[0]).toMatch(/^some GCP types are unpriced \(/);
+    expect(s.warnings[0]).not.toContain("e2-micro");
+    expect(s.warnings[0]).not.toContain("a2-highgpu-1g");
     expect(s.warnings[0]).toContain("n2 in europe-west4");
+    expect(s.warnings[0]).not.toContain(MAY_BE_INCOMPLETE);
   });
 
   test("deprecation: each zone's own, and the type's when every zone has one", async () => {
@@ -227,6 +230,12 @@ describe("types", () => {
               deprecated: "2026-01-01T00:00:00Z",
               obsolete: "2027-01-01T00:00:00Z",
             }),
+            entry("x5-obsolete-undated", { state: "OBSOLETE" }),
+            entry("x6-deleted-undated", { state: "DELETED" }),
+            entry("x7-obsolete-since", {
+              state: "OBSOLETE",
+              deprecated: "2026-01-01T00:00:00Z",
+            }),
           ],
         },
       },
@@ -244,6 +253,16 @@ describe("types", () => {
     expect(t["x3-no-end"]?.deprecation).toBeUndefined();
     expect(t["x3-no-end"]?.locations[0]?.deprecation).toBeUndefined();
     expect(t["x4-active"]?.deprecation).toBeUndefined();
+    // Already gone with no end date: gone as of this sync.
+    const gone = { announced: 0, unavailableAfter: 0 };
+    expect(t["x5-obsolete-undated"]?.deprecation).toEqual(gone);
+    expect(t["x5-obsolete-undated"]?.locations[0]?.deprecation).toEqual(gone);
+    expect(t["x6-deleted-undated"]?.deprecation).toEqual(gone);
+    // Already gone, deprecated on a known date: that date, stable across syncs.
+    expect(t["x7-obsolete-since"]?.deprecation).toEqual({
+      announced: ms("2026-01-01T00:00:00Z"),
+      unavailableAfter: ms("2026-01-01T00:00:00Z"),
+    });
   });
 
   test("the filter's types (with a trailing *) and locations, client-side", async () => {
@@ -258,6 +277,46 @@ describe("types", () => {
       ["e2-standard-2", ["us-central1-b", "europe-west4-a"]],
       ["n2-standard-2", ["us-central1-b", "europe-west4-a"]],
     ]);
+  });
+
+  test("a filter location that isn't a zone is ignored, and the listing called incomplete", async () => {
+    const s = stub([machineTypes(), skus()]);
+    const types = await catalog.types(s.ctx, {
+      types: ["e2-standard-2"],
+      locations: ["europe-west4", "us-central1-b"],
+    });
+    expect(types.map((t) => [t.type, t.locations.map((l) => l.code)])).toEqual([
+      ["e2-standard-2", ["us-central1-b"]],
+    ]);
+    const warned = s.warnings.filter((w) => w.includes(MAY_BE_INCOMPLETE));
+    expect(warned).toHaveLength(1);
+    expect(warned[0]).toContain('"europe-west4"');
+
+    // Only regions: nothing listed, and nothing may be taken as removed.
+    const only = stub([machineTypes()]);
+    expect(
+      await catalog.types(only.ctx, { locations: ["europe-west4"] }),
+    ).toEqual([]);
+    expect(only.warnings.join("\n")).toContain(MAY_BE_INCOMPLETE);
+  });
+
+  test("a cut SKU listing leaves the types unpriced, never the listing incomplete", async () => {
+    const script = Array.from({ length: 20 }, (_, i) =>
+      skus({
+        query: {
+          currencyCode: "USD",
+          pageSize: "5000",
+          ...(i === 0 ? {} : { pageToken: `p${i}` }),
+        },
+        reply: { skus: [], nextPageToken: `p${i + 1}` },
+      }),
+    );
+    const s = stub([machineTypes(), ...script]);
+    const types = await catalog.types(s.ctx, {});
+    expect(types).toHaveLength(7);
+    expect(types.every((t) => !t.pricesComplete)).toBe(true);
+    expect(s.warnings.length).toBeGreaterThan(0);
+    for (const w of s.warnings) expect(w).not.toContain(MAY_BE_INCOMPLETE);
   });
 
   test("no matching type reads no SKUs", async () => {
@@ -329,6 +388,41 @@ describe("types", () => {
     expect(cut.warnings.join("\n")).toContain(
       `hit the ${TYPES_PAGE_CAP}-page cap`,
     );
+  });
+
+  test("a repeated page token throws; a full last page with no token warns", async () => {
+    const empty = (token?: string) => ({
+      kind: "compute#machineTypeAggregatedList",
+      items: {},
+      ...(token === undefined ? {} : { nextPageToken: token }),
+    });
+    const loop = stub([
+      machineTypes({ reply: empty("m2") }),
+      machineTypes({ reply: empty("m2") }, "m2"),
+    ]);
+    await expect(catalog.types(loop.ctx, {})).rejects.toMatchObject({
+      code: "incomplete_listing",
+    });
+    expect(loop.warnings.join("\n")).toContain(MAY_BE_INCOMPLETE);
+
+    const entries = Array.from({ length: 500 }, (_, i) => ({
+      name: `x${i}-standard-1`,
+      zone: "us-central1-a",
+      guestCpus: 1,
+      memoryMb: 1024,
+    }));
+    const full = stub([
+      machineTypes({
+        reply: {
+          kind: "compute#machineTypeAggregatedList",
+          items: { "zones/us-central1-a": { machineTypes: entries } },
+        },
+      }),
+    ]);
+    expect(await catalog.types(full.ctx, { types: ["z9-*"] })).toEqual([]);
+    expect(full.warnings).toHaveLength(1);
+    expect(full.warnings[0]).toContain("full page (500)");
+    expect(full.warnings[0]).toContain(MAY_BE_INCOMPLETE);
   });
 
   test("an unreachable zone fails the listing (transient), never part of it", async () => {

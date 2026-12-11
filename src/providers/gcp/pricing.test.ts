@@ -20,6 +20,7 @@
  */
 import { describe, expect, test } from "vitest";
 import { type Expected, fx, googleError, stub } from "../../../test/gcp.js";
+import { MAY_BE_INCOMPLETE } from "../../shared/paging.js";
 import {
   hourlyOf,
   hourlyPrices,
@@ -27,6 +28,7 @@ import {
   type PricedType,
   ratesOf,
   SKU_PAGE_CAP,
+  SKU_PAGE_SIZE,
 } from "./pricing.js";
 
 const HOST = "cloudbilling.googleapis.com";
@@ -235,10 +237,63 @@ describe("hourlyPrices", () => {
       type({ type: "a2-highgpu-1g", bundled: true }),
     ]);
     expect(prices.size).toBe(0);
-    expect(s.warnings).toEqual([
-      "some GCP types are unpriced: shared-core types are not priced yet (e2-micro); types with bundled GPUs or local SSDs, billed apart, are not priced (a2-highgpu-1g)",
-    ]);
+    // Expected to be unpriced: no warning at every sync.
+    expect(s.warnings).toEqual([]);
     expect(await hourlyPrices(stub([]).ctx, [])).toEqual(new Map());
+  });
+
+  test("the warning names only unexpected gaps, with a count of every unpriced type", async () => {
+    const s = stub([skus()]);
+    await hourlyPrices(s.ctx, [
+      type({ type: "e2-micro", sharedCore: true }),
+      type({ type: "a2-highgpu-1g", bundled: true }),
+      type({ type: "e2-standard-2" }),
+      type({ type: "t2a-standard-1", cpus: 1, memoryMb: 4096 }),
+    ]);
+    expect(s.warnings).toHaveLength(1);
+    expect(s.warnings[0]).toMatch(/^some GCP types are unpriced \(3 in all/);
+    expect(s.warnings[0]).toContain(
+      "no on-demand core and RAM SKUs for t2a in us-central1",
+    );
+    expect(s.warnings[0]).not.toContain("e2-micro");
+    expect(s.warnings[0]).not.toContain("a2-highgpu-1g");
+  });
+
+  test("N1 is priced on its predefined SKUs only for standard, highmem and highcpu", async () => {
+    const s = stub([skus()]);
+    const prices = await hourlyPrices(s.ctx, [
+      type({ type: "n1-highmem-2", cpus: 2, memoryMb: 13312 }),
+      type({ type: "n1-highcpu-2", cpus: 2, memoryMb: 1843 }),
+      // Billed on Memory-optimized SKUs, not N1 Predefined.
+      type({ type: "n1-megamem-96", cpus: 96, memoryMb: 1468006 }),
+      type({ type: "n1-ultramem-40", cpus: 40, memoryMb: 984064 }),
+    ]);
+    expect(prices.get("n1-highmem-2")?.get("us-central1")).toBe(
+      hourlyOf(2, 13312, 31611000n, 4237000n),
+    );
+    expect(prices.get("n1-highcpu-2")?.get("us-central1")).toBe(
+      hourlyOf(2, 1843, 31611000n, 4237000n),
+    );
+    expect(prices.get("n1-megamem-96")?.size ?? 0).toBe(0);
+    expect(prices.get("n1-ultramem-40")?.size ?? 0).toBe(0);
+    expect(s.warnings).toHaveLength(1);
+    expect(s.warnings[0]).toContain("n1-megamem-96");
+    expect(s.warnings[0]).toContain("n1-ultramem-40");
+    expect(s.warnings[0]).not.toContain("n1-highmem-2");
+  });
+
+  test("SKUs fold across pages: a second SKU on a later page makes the price ambiguous", async () => {
+    const list = skuList() as Record<string, unknown>[];
+    const twin = { ...list[1], skuId: "0001-AAAA-9999" };
+    const s = stub([
+      skus({ reply: { skus: list, nextPageToken: "p2" } }),
+      skus({ reply: { skus: [twin] } }, "p2"),
+    ]);
+    const prices = await hourlyPrices(s.ctx, [type({ type: "e2-standard-2" })]);
+    expect(prices.get("e2-standard-2")?.get("us-central1")).toBeUndefined();
+    expect(s.warnings[0]).toContain(
+      "more than one on-demand core or RAM SKU for e2 in us-central1",
+    );
   });
 
   test("follows the page token", async () => {
@@ -265,8 +320,36 @@ describe("hourlyPrices", () => {
     expect(prices.size).toBe(0);
     expect(s.warnings).toHaveLength(1);
     expect(s.warnings[0]).toMatch(
-      /^no GCP prices: the Cloud Billing SKU listing hit the 20-page cap/,
+      /^no GCP prices this sync: the Cloud Billing SKU listing was cut at 20 pages/,
     );
+    // A price problem never marks the catalog's type listing incomplete.
+    expect(s.warnings[0]).not.toContain(MAY_BE_INCOMPLETE);
+  });
+
+  test("a full last page with no token is taken as cut: nothing priced", async () => {
+    const padding = Array.from(
+      { length: SKU_PAGE_SIZE - skuList().length },
+      (_, i) => ({ skuId: `pad-${i}`, description: "Padding" }),
+    );
+    const s = stub([skus({ reply: { skus: [...skuList(), ...padding] } })]);
+    const prices = await hourlyPrices(s.ctx, [type({ type: "e2-standard-2" })]);
+    expect(prices.size).toBe(0);
+    expect(s.warnings).toHaveLength(1);
+    expect(s.warnings[0]).toMatch(/^no GCP prices this sync: /);
+    expect(s.warnings[0]).toContain("full page");
+    expect(s.warnings[0]).not.toContain(MAY_BE_INCOMPLETE);
+  });
+
+  test("a repeated page token is taken as cut: nothing priced", async () => {
+    const s = stub([
+      skus({ reply: { skus: skuList(), nextPageToken: "p2" } }),
+      skus({ reply: { skus: [], nextPageToken: "p2" } }, "p2"),
+    ]);
+    const prices = await hourlyPrices(s.ctx, [type({ type: "e2-standard-2" })]);
+    expect(prices.size).toBe(0);
+    expect(s.warnings).toHaveLength(1);
+    expect(s.warnings[0]).toMatch(/^no GCP prices this sync: /);
+    expect(s.warnings[0]).not.toContain(MAY_BE_INCOMPLETE);
   });
 
   test("SERVICE_DISABLED warns and prices nothing", async () => {

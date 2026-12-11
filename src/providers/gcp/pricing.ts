@@ -1,5 +1,5 @@
 import { isProviderCallError } from "../../shared/classify.js";
-import { boundedPages, malformedReply } from "../../shared/paging.js";
+import { malformedReply, type PageOf } from "../../shared/paging.js";
 import type { AdapterContext } from "../types.js";
 import { classify } from "./errors.js";
 import { google } from "./http.js";
@@ -16,9 +16,12 @@ import { google } from "./http.js";
  *
  * Best effort, never guessed: a family and region without exactly one
  * core and one RAM SKU leave the type unpriced there; shared-core types,
- * types with bundled accelerators or local SSDs, and every type when the
- * Billing API refuses (a `SERVICE_DISABLED` project) or its listing is cut
- * stay unpriced, with one warning.
+ * types with bundled accelerators or local SSDs, N1's memory-optimized
+ * types, and every type when the Billing API refuses (a `SERVICE_DISABLED`
+ * project) or its listing is cut stay unpriced. A cut or refused listing
+ * warns once; the rest is summed up in one warning that names only what
+ * is unexpectedly unpriced. No price warning ever says the type list may
+ * be incomplete: a price problem must not keep withdrawn types.
  *
  * UNVERIFIED until the recording run and the live price sample (plan
  * Contract 13): the SKU description patterns below (from the Cloud
@@ -164,22 +167,95 @@ export type Rates = Map<string, bigint | null>;
 const rateKey = (family: string, kind: Kind, region: string) =>
   `${family}|${kind}|${region}`;
 
+/**
+ * A running fold of SKUs into rates, page by page, so no raw page is kept:
+ * per key only the first SKU id seen is remembered (a SKU listed twice
+ * counts once; another id makes the rate `null`, for good).
+ */
+export function rateTable(): {
+  add(skus: readonly unknown[]): void;
+  rates: Rates;
+} {
+  const firstId = new Map<string, string>();
+  const rates: Rates = new Map();
+  return {
+    rates,
+    add(skus) {
+      for (const raw of skus) {
+        const sku = machineSku(raw);
+        if (sku === undefined) continue;
+        for (const region of sku.regions) {
+          const key = rateKey(sku.family, sku.kind, region);
+          const first = firstId.get(key);
+          if (first === undefined) {
+            firstId.set(key, sku.skuId);
+            rates.set(key, sku.nanos);
+          } else if (first !== sku.skuId) {
+            rates.set(key, null);
+          } else if (rates.get(key) !== null) {
+            rates.set(key, sku.nanos);
+          }
+        }
+      }
+    },
+  };
+}
+
 /** The rates in a list of SKUs (any order; a SKU listed twice counts once). */
 export function ratesOf(skus: readonly unknown[]): Rates {
-  const ids = new Map<string, Set<string>>();
-  const rates: Rates = new Map();
-  for (const raw of skus) {
-    const sku = machineSku(raw);
-    if (sku === undefined) continue;
-    for (const region of sku.regions) {
-      const key = rateKey(sku.family, sku.kind, region);
-      const seen = ids.get(key) ?? new Set<string>();
-      seen.add(sku.skuId);
-      ids.set(key, seen);
-      rates.set(key, seen.size === 1 ? sku.nanos : null);
-    }
+  const table = rateTable();
+  table.add(skus);
+  return table.rates;
+}
+
+/**
+ * How a page walk ended: `last` (a page with no cursor), `fullLast` (the
+ * same, but a full page: paging metadata may have gone missing), `cap`
+ * (still going after `cap` pages) or `repeat` (a cursor came back).
+ */
+export type Walk = {
+  end: "last" | "fullLast" | "cap" | "repeat";
+  pages: number;
+  /** Items handed to `fold`, all pages together. */
+  items: number;
+  /** Items on the last page read. */
+  lastItems: number;
+};
+
+/**
+ * Reads `fetchPage` from the first page (`cursor` undefined), handing each
+ * page's items to `fold` as it arrives and keeping none, until a page has
+ * no cursor (or an empty one), `cap` pages were read, or a cursor repeats.
+ * The caller says what an incomplete walk means (`boundedPages`' rules,
+ * without its warning text, which marks a list incomplete).
+ */
+export async function foldPages<T>(
+  fetchPage: (cursor?: string) => Promise<PageOf<T>>,
+  opts: { cap: number; pageSize: number },
+  fold: (items: T[]) => void,
+): Promise<Walk> {
+  if (!Number.isInteger(opts.cap) || opts.cap < 1) {
+    throw new Error(`a page cap is a positive integer, not ${opts.cap}`);
   }
-  return rates;
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  let items = 0;
+  let lastItems = 0;
+  for (let pages = 1; pages <= opts.cap; pages++) {
+    const page = await fetchPage(cursor);
+    lastItems = page.items.length;
+    items += lastItems;
+    fold(page.items);
+    if (page.cursor === undefined || page.cursor === "") {
+      const end = lastItems >= opts.pageSize ? "fullLast" : "last";
+      return { end, pages, items, lastItems };
+    }
+    if (seen.has(page.cursor))
+      return { end: "repeat", pages, items, lastItems };
+    seen.add(page.cursor);
+    cursor = page.cursor;
+  }
+  return { end: "cap", pages: opts.cap, items, lastItems };
 }
 
 /**
@@ -208,48 +284,63 @@ export function hourlyOf(
   return decimal(per1024 * 5n ** 10n);
 }
 
-/**
- * Every SKU of Compute Engine's listing, in USD; `undefined` (warned
- * once) when the Billing API refuses or the listing was cut, so nothing
- * is priced from part of it.
- */
-export async function readSkus(
+/** One page of the SKU listing. */
+async function skuPage(
   ctx: AdapterContext,
-): Promise<unknown[] | undefined> {
-  const cut: string[] = [];
+  cursor?: string,
+): Promise<PageOf<unknown>> {
+  const body = await google<unknown>(ctx, SKUS_URL, {
+    currencyCode: "USD",
+    pageSize: String(SKU_PAGE_SIZE),
+    ...(cursor === undefined ? {} : { pageToken: cursor }),
+  });
+  if (!isObject(body)) throw malformedReply("GET skus: not a SKU list");
+  // proto3 JSON leaves an empty `skus` out.
+  if (body.skus !== undefined && !Array.isArray(body.skus)) {
+    throw malformedReply("GET skus: not a SKU list");
+  }
+  const items = (body.skus ?? []) as unknown[];
+  return typeof body.nextPageToken === "string" && body.nextPageToken !== ""
+    ? { items, cursor: body.nextPageToken }
+    : { items };
+}
+
+/** Why a SKU walk that didn't end on a short last page is taken as cut. */
+function cutReason(walk: Walk): string {
+  switch (walk.end) {
+    case "cap":
+      return `was cut at ${walk.pages} pages (the page cap) with pages left`;
+    case "repeat":
+      return `was cut at ${walk.pages} pages: a page token repeated`;
+    default:
+      return `ended after ${walk.pages} pages on a full page (${walk.lastItems} SKUs) with no page token, so it may have been cut`;
+  }
+}
+
+/**
+ * The rates of Compute Engine's SKU listing in USD, folded page by page;
+ * `undefined` (warned once) when the Billing API refuses or the listing
+ * was cut, so nothing is priced from part of it. A full last page with no
+ * token counts as cut: a missing second SKU could make an ambiguous price
+ * look like one.
+ */
+export async function readRates(
+  ctx: AdapterContext,
+): Promise<Rates | undefined> {
+  const table = rateTable();
   try {
-    const listed = await boundedPages(
-      async (cursor) => {
-        const body = await google<unknown>(ctx, SKUS_URL, {
-          currencyCode: "USD",
-          pageSize: String(SKU_PAGE_SIZE),
-          ...(cursor === undefined ? {} : { pageToken: cursor }),
-        });
-        if (!isObject(body)) throw malformedReply("GET skus: not a SKU list");
-        // proto3 JSON leaves an empty `skus` out.
-        if (body.skus !== undefined && !Array.isArray(body.skus)) {
-          throw malformedReply("GET skus: not a SKU list");
-        }
-        const items = (body.skus ?? []) as unknown[];
-        return typeof body.nextPageToken === "string" &&
-          body.nextPageToken !== ""
-          ? { items, cursor: body.nextPageToken }
-          : { items };
-      },
-      {
-        cap: SKU_PAGE_CAP,
-        onWarn: (m) => cut.push(m),
-        pageSize: SKU_PAGE_SIZE,
-      },
+    const walk = await foldPages(
+      (cursor) => skuPage(ctx, cursor),
+      { cap: SKU_PAGE_CAP, pageSize: SKU_PAGE_SIZE },
+      (items) => table.add(items),
     );
-    if (!listed.complete) {
+    if (walk.end !== "last") {
       ctx.warn(
-        `no GCP prices: the Cloud Billing SKU listing ${cut.join("; ")}, and prices are not built from part of it`,
+        `no GCP prices this sync: the Cloud Billing SKU listing ${cutReason(walk)}, and prices are not built from part of it`,
       );
       return undefined;
     }
-    for (const m of cut) ctx.warn(`the Cloud Billing SKU listing: ${m}`);
-    return listed.items;
+    return table.rates;
   } catch (e) {
     if (!isProviderCallError(e)) throw e;
     const hint =
@@ -263,6 +354,12 @@ export async function readSkus(
   }
 }
 
+/**
+ * N1 types priced on N1's predefined SKUs; the rest of N1
+ * (`n1-megamem-*`, `n1-ultramem-*`) is billed on Memory-optimized SKUs.
+ */
+const N1_PREDEFINED = /^n1-(?:standard|highmem|highcpu)-/;
+
 /** At most this many items are named in a warning, then a count. */
 const NAMED = 8;
 
@@ -273,32 +370,36 @@ const named = (items: readonly string[]) =>
 
 /**
  * Hourly USD prices per type and region, best effort. Reads the SKU
- * listing only when some type can be priced; warns once naming what is
- * left unpriced and why.
+ * listing only when some type can be priced. Warns at most once more
+ * (after a cut or refused listing's own warning), naming only what is
+ * unexpectedly unpriced: shared-core and accelerator (bundled) types are
+ * unpriced by design, so they are only counted, and alone warn nothing.
  */
 export async function hourlyPrices(
   ctx: AdapterContext,
   types: readonly PricedType[],
 ): Promise<Map<string, Map<string, string>>> {
   const out = new Map<string, Map<string, string>>();
-  const shared = types.filter((t) => t.sharedCore).map((t) => t.type);
-  const bundled = types
-    .filter((t) => !t.sharedCore && t.bundled)
-    .map((t) => t.type);
-  const priceable = types.filter((t) => !t.sharedCore && !t.bundled);
-  const notes: string[] = [];
-  if (shared.length > 0) {
-    notes.push(`shared-core types are not priced yet (${named(shared)})`);
+  let unpriced = 0;
+  const otherN1: string[] = [];
+  const priceable: PricedType[] = [];
+  for (const t of types) {
+    if (t.sharedCore || t.bundled) unpriced++;
+    else if (t.family === "n1" && !N1_PREDEFINED.test(t.type)) {
+      unpriced++;
+      otherN1.push(t.type);
+    } else priceable.push(t);
   }
-  if (bundled.length > 0) {
+  const notes: string[] = [];
+  if (otherN1.length > 0) {
     notes.push(
-      `types with bundled GPUs or local SSDs, billed apart, are not priced (${named(bundled)})`,
+      `N1 types other than standard, highmem and highcpu, billed on memory-optimized SKUs, are not priced (${named(otherN1)})`,
     );
   }
   if (priceable.length > 0) {
-    const skus = await readSkus(ctx);
-    if (skus !== undefined) {
-      const rates = ratesOf(skus);
+    const rates = await readRates(ctx);
+    if (rates === undefined) unpriced += priceable.length;
+    else {
       const missing = new Set<string>();
       const ambiguous = new Set<string>();
       for (const t of priceable) {
@@ -311,6 +412,7 @@ export async function hourlyPrices(
           else if (core === undefined || ram === undefined) missing.add(where);
           else byRegion.set(region, hourlyOf(t.cpus, t.memoryMb, core, ram));
         }
+        if (byRegion.size < t.regions.length) unpriced++;
         out.set(t.type, byRegion);
       }
       if (missing.size > 0) {
@@ -326,7 +428,9 @@ export async function hourlyPrices(
     }
   }
   if (notes.length > 0) {
-    ctx.warn(`some GCP types are unpriced: ${notes.join("; ")}`);
+    ctx.warn(
+      `some GCP types are unpriced (${unpriced} in all, shared-core and accelerator types included): ${notes.join("; ")}`,
+    );
   }
   return out;
 }
