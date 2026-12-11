@@ -517,7 +517,11 @@ describe("candidateSupports", () => {
   test("names the capability a candidate's provider lacks", () => {
     const noOutbound = {
       ...FAKE_CAPABILITIES,
-      firewalls: { attach: "atCreate" as const, outbound: false },
+      firewalls: {
+        attach: "atCreate" as const,
+        outbound: false,
+        denyAllOutbound: false,
+      },
     };
     expect(candidateSupports(noOutbound, { firewalls: [web] })).toBe(true);
     expect(candidateSupports(noOutbound, { firewalls: [egress] })).toBe(false);

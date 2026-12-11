@@ -173,6 +173,7 @@ export default defineSchema({
     .index("by_account_kind_status", ["account", "kind", "status"])
     .index("by_status_next", ["status", "nextCheckAt"])
     .index("by_tenant", ["tenant", "kind", "createdAt"])
+    .index("by_tenant_kind_status", ["tenant", "kind", "status", "createdAt"])
     // Usage without a tenant.
     .index("by_kind_created", ["kind", "createdAt"])
     .index("by_region", ["kind", "region", "status"])

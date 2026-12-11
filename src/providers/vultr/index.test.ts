@@ -197,7 +197,11 @@ describe("capabilities", () => {
     expect(VULTR_CAPABILITIES).toEqual({
       reservedIps: { attach: "afterReady", pinsLocation: true },
       scope: { firewall: "account", sshKey: "account" },
-      firewalls: { attach: "atCreate", outbound: false },
+      firewalls: {
+        attach: "atCreate",
+        outbound: false,
+        denyAllOutbound: false,
+      },
       sshKeys: "object",
       images: { regional: false, copy: false, snapshotReboots: false },
       power: true,

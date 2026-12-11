@@ -11,7 +11,7 @@ export const DIGITALOCEAN_CAPABILITIES: Capabilities = deepFreeze({
   reservedIps: { attach: "afterReady", pinsLocation: true },
   // A firewall can't be named in a droplet create; it selects droplets by tag.
   scope: { firewall: "account", sshKey: "account" },
-  firewalls: { attach: "selectorTag", outbound: true },
+  firewalls: { attach: "selectorTag", outbound: true, denyAllOutbound: true },
   sshKeys: "object",
   // Snapshots are held per region. A `transfer` adds a region to the same
   // image id (`sameObject`: no second row). A live snapshot doesn't reboot the droplet (product

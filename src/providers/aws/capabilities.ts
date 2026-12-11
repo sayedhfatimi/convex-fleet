@@ -22,7 +22,7 @@ export const AWS_CAPABILITIES: Capabilities = deepFreeze({
   reservedIps: { attach: "afterReady", pinsLocation: true },
   // Security groups and key pairs belong to a region.
   scope: { firewall: "location", sshKey: "location" },
-  firewalls: { attach: "atCreate", outbound: true },
+  firewalls: { attach: "atCreate", outbound: true, denyAllOutbound: true },
   sshKeys: "object",
   images: { regional: true, copy: "newObject", snapshotReboots: true },
   power: true,

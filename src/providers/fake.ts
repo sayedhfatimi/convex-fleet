@@ -222,10 +222,19 @@ function capability(name: string): FleetError {
 // Capabilities and catalog
 // ---------------------------------------------------------------------------
 
-/** `Partial<Capabilities>`, with `carriers` and `failover` partial too. */
+/**
+ * `Partial<Capabilities>`, with `carriers` and `failover` partial too, and
+ * `firewalls`' `denyAllOutbound` optional: absent, it is the `outbound`
+ * given.
+ */
 export type FakeCapabilities = Partial<
-  Omit<Capabilities, "carriers" | "failover">
+  Omit<Capabilities, "carriers" | "failover" | "firewalls">
 > & {
+  firewalls?:
+    | false
+    | (Omit<Exclude<Capabilities["firewalls"], false>, "denyAllOutbound"> & {
+        denyAllOutbound?: boolean;
+      });
   carriers?: Partial<Capabilities["carriers"]>;
   failover?: Partial<Capabilities["failover"]>;
 };
@@ -234,7 +243,7 @@ export type FakeCapabilities = Partial<
 export const FAKE_CAPABILITIES: Capabilities = {
   reservedIps: { attach: "afterReady", pinsLocation: true },
   scope: { firewall: "account", sshKey: "account" },
-  firewalls: { attach: "atCreate", outbound: true },
+  firewalls: { attach: "atCreate", outbound: true, denyAllOutbound: true },
   sshKeys: "object",
   images: { regional: false, copy: "newObject", snapshotReboots: false },
   power: true,
@@ -383,6 +392,14 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
   const caps: Capabilities = structuredClone({
     ...FAKE_CAPABILITIES,
     ...o,
+    firewalls:
+      o.firewalls === undefined
+        ? FAKE_CAPABILITIES.firewalls
+        : o.firewalls && {
+            ...o.firewalls,
+            denyAllOutbound:
+              o.firewalls.denyAllOutbound ?? o.firewalls.outbound,
+          },
     carriers: { ...FAKE_CAPABILITIES.carriers, ...o.carriers },
     failover: { ...FAKE_CAPABILITIES.failover, ...o.failover },
   });
