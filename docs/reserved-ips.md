@@ -38,14 +38,18 @@ An attach that fails is retried with backoff; one whose retries run out leaves t
 A reserved IP lives in one account and one location, so a create that names one is pinned there:
 
 - a direct create must name the IP's account and location (`PINNED` otherwise);
-- a region create tries only the candidates in the IP's account and location, and never fails over: a capacity refusal there is final, not even moved to another server type in the same location ([Regions and failover](regions-and-failover.md#what-pins-a-create));
+- a region create tries only the candidates in the IP's account and location, and never fails over: a capacity refusal there is final, not even moved to another server type in the same location ([Regions and failover](regions-and-failover.md#what-pins-a-create)). GCP is the exception: there the pin is the IP's region, and a region create fails over within it ([below](#gcp-regional-addresses-pinned-to-a-region));
 - an IP a live server already holds is refused with `VALIDATION`.
 
-### GCP: regional addresses, pinned to a zone
+### GCP: regional addresses, pinned to a region
 
-On GCP a reserved IP is a regional static external address, made in the region of the zone you name as its `location` (`us-central1-a` makes it in `us-central1`), and its provider id is `<region>/<name>`. Any zone of that region could take it, but the pin is exact: a create naming it is pinned to the zone its row was made with, and never fails over to another zone of the region. A pin that matches any zone of the IP's region is a later change.
+On GCP a reserved IP is a regional static external address, made in the region of the zone you name as its `location` (`us-central1-a` makes it in `us-central1`), and its provider id is `<region>/<name>`. Any zone of that region can take it, so the pin is the region, since 0.3.0:
 
-An address listed by the sweep or by [adoption](adoption.md#on-gcp) reports its region as its location, so an **adopted** GCP address pins every create out: its row's location is a region, which no zone equals, so a create naming it is refused with `PINNED`. Until a pin can match any zone of the region, an adopted address can't be bound to a fleet server; make the addresses the fleet should bind with `createReservedIp`.
+- a direct create naming it may go to any zone of its region (a zone of another region is `PINNED`);
+- a region create tries only the candidates in the IP's account and region, and a capacity or quota refusal fails over to the next of those, whether another server type in the same zone or another zone of the region. A candidate in another region is never tried, and an IP another live server holds by the time of the failover ends the chain;
+- the row keeps the location it was made with; nothing is rewritten.
+
+An address listed by the sweep or by [adoption](adoption.md#on-gcp) reports its region as its location. An **adopted** GCP address passes the pin, but it still can't be bound: its name can't take this fleet's id (`noCarrier`), and the fleet binds only an address it can prove is its own. A create naming one writes its row, which then fails with `FOREIGN` (`this reservedIp does not carry this fleet's id; not attached`), and no instance is made. Make the addresses the fleet should bind with `createReservedIp`.
 
 Only external regional addresses are reserved IPs: internal addresses (subnet, load-balancer and peering reservations) and global ones are never listed.
 

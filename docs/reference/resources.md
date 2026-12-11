@@ -22,7 +22,7 @@ Registers a server and queues its create; returns the row's id at once, with the
   - `name` (`string`), required. Your name for the server; 1 to 26 lower-case letters, digits and hyphens where a provider carries the fleet id in the name.
   - `tenant` (`string`), optional. Stored on the row, for scoping and usage.
   - `bootParams` (`Record<string, Value>`), optional. Plain, non-secret data for the `bootScript` handle, stored on the row.
-  - `reservedIp` (`string`), optional. A created reserved IP's row id: the create is pinned to its account and location, and the IP is bound to the server.
+  - `reservedIp` (`string`), optional. A created reserved IP's row id: the create is pinned to its account and location (on GCP, any zone of the IP's region), and the IP is bound to the server.
   - `firewalls` (`string[]`), optional. Declared firewalls, by name.
   - `keySets` (`string[]`), optional. Declared key sets, by name.
   - `expiresAt` (`number`), optional. When the sweep deletes the server, in epoch milliseconds.

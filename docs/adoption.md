@@ -52,8 +52,8 @@ A resource carrying another fleet's id is never touched, and one a live row alre
 ## On GCP
 
 - **Servers and images** carry the fleet id in labels (`convex-fleet-fleet`, `convex-fleet-token`), so adoption writes it in place with one label write, keeping the resource's other labels.
-- **Reserved IPs** carry it at the end of their name, and an address can't be renamed, so an adopted address is `noCarrier`. Its row's location is the address's region, never a zone, so a create naming it is refused with `PINNED` until a pin may match any zone of the region ([Reserved IPs](reserved-ips.md#gcp-regional-addresses-pinned-to-a-zone)).
-- **Firewall rules** are listed as the fleet's rule groups, and every other rule on its own, by its name (the `default` network's `default-allow-ssh`, say). A rule can be adopted as a row, but it never gets the fleet id (`noCarrier`): the adapter has no in-place write for rules, so the fleet never deletes an adopted rule: a delete of its row is refused (`FOREIGN`), and the sweep leaves it alone.
+- **Reserved IPs** carry it at the end of their name, and an address can't be renamed, so an adopted address is `noCarrier`. Its row's location is the address's region, which the pin takes since 0.3.0, but it still can't be bound: a create naming it writes its row, which fails with `FOREIGN` at the create, before any instance is made (0.2.x refused it with `PINNED` before any write) ([Reserved IPs](reserved-ips.md#gcp-regional-addresses-pinned-to-a-region)).
+- **Firewall rules** are listed as the fleet's rule groups, and every other rule on its own, by its name (the `default` network's `default-allow-ssh`, say). A rule can be adopted as a row, but it never gets the fleet id (`noCarrier`): the adapter has no in-place write for rules, so the fleet never deletes an adopted rule: a delete of its row is refused (`FOREIGN`), and the sweep leaves it alone. The GCP adapter itself also refuses to delete any rule that isn't one of the fleet's rule groups, before any request, so a rule whose description was made to look like the fleet's is safe too.
 
 ## Reading a run
 

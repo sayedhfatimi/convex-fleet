@@ -86,7 +86,7 @@ A create no candidate can take is refused with the first passed-over candidate's
 
 ## What pins a create
 
-A reserved IP or a registered image pins a create ([Reserved IPs](reserved-ips.md#an-ip-pins-a-create), [Images](images.md#an-image-pins-a-create)): only the candidates in the pinned account (and location) are tried, and `PINNED` is thrown when none is. A create pinned to a reserved IP never fails over at all, not even to another server type in the same location. On GCP the pin is the IP's exact zone, though its address is regional ([Reserved IPs](reserved-ips.md#gcp-regional-addresses-pinned-to-a-zone)).
+A reserved IP or a registered image pins a create ([Reserved IPs](reserved-ips.md#an-ip-pins-a-create), [Images](images.md#an-image-pins-a-create)): only the candidates in the pinned account (and location) are tried, and `PINNED` is thrown when none is. A create pinned to a reserved IP never fails over at all, not even to another server type in the same location, except on GCP: there the pin is the IP's region, and a refused attempt fails over to the region's next candidate in that region, another server type or another zone ([Reserved IPs](reserved-ips.md#gcp-regional-addresses-pinned-to-a-region)).
 
 ## Attempts and ids
 

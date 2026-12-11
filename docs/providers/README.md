@@ -308,45 +308,49 @@ Also not proven live: quota refusals, power, snapshots and image transfers (the 
 
 Live test: 2026-12-11, us-central1-a, e2-micro ([results](../verified-live.md#gcp-results-us-central1-a-e2-micro)).
 
-| Capability                                      | Declared      | Status           |
-| ----------------------------------------------- | ------------- | ---------------- |
-| `reservedIps.attach`                            | `atCreate`    | proven live      |
-| `reservedIps.pinsLocation`                      | yes           | unit-tested only |
-| `scope.firewall`                                | `account`     | proven live      |
-| `scope.sshKey`                                  | `account`     | unit-tested only |
-| `firewalls.attach`                              | `selectorTag` | proven live      |
-| `firewalls.outbound`                            | yes           | proven live      |
-| `firewalls.denyAllOutbound`                     | yes           | proven live      |
-| `sshKeys`                                       | `inline`      | proven live      |
-| `images.regional`                               | no            | unit-tested only |
-| `images.copy`                                   | no            | unit-tested only |
-| `images.snapshotReboots`                        | no            | unit-tested only |
-| `power`                                         | yes           | proven live      |
-| `stock`                                         | no            | unit-tested only |
-| `quotas`                                        | yes           | proven live      |
-| `prices`                                        | `bestEffort`  | proven live      |
-| `bootScript.encoding`                           | `plain`       | proven live      |
-| `bootScript.maxBytes`                           | 262144        | unit-tested only |
-| `bootScript.gate`                               | `none`        | proven live      |
-| `carriers.server`                               | `labels`      | proven live      |
-| `carriers.reservedIp`                           | `name`        | proven live      |
-| `carriers.firewall`                             | `description` | proven live      |
-| `carriers.sshKey`                               | `none`        | proven live      |
-| `carriers.image`                                | `labels`      | proven live      |
-| `failover.capacity`                             | yes           | unit-tested only |
-| `failover.quota`                                | yes           | unit-tested only |
-| The capacity matcher                            |               | unit-tested only |
-| The quota matcher                               |               | proven live      |
-| A firewall's rule group matches its declaration |               | proven live      |
-| The `default` network's allows overridden       |               | unit-tested only |
-| A running server imaged                         |               | proven live      |
-| A server's delete frees its reserved IP         |               | proven live      |
-| The booted URL called by a real server          |               | proven live      |
-| A lost create reply reconciled by token         |               | proven live      |
-| The sweep keeps to its own fleet                |               | proven live      |
-| Adoption                                        |               | unit-tested only |
-| Protection                                      |               | unit-tested only |
-| Usage against real billing                      |               | unit-tested only |
+| Capability                                           | Declared      | Status           |
+| ---------------------------------------------------- | ------------- | ---------------- |
+| `reservedIps.attach`                                 | `atCreate`    | proven live      |
+| `reservedIps.pinsLocation`                           | yes           | unit-tested only |
+| `scope.firewall`                                     | `account`     | proven live      |
+| `scope.sshKey`                                       | `account`     | unit-tested only |
+| `firewalls.attach`                                   | `selectorTag` | proven live      |
+| `firewalls.outbound`                                 | yes           | proven live      |
+| `firewalls.denyAllOutbound`                          | yes           | proven live      |
+| `sshKeys`                                            | `inline`      | proven live      |
+| `images.regional`                                    | no            | unit-tested only |
+| `images.copy`                                        | no            | unit-tested only |
+| `images.snapshotReboots`                             | no            | unit-tested only |
+| `power`                                              | yes           | proven live      |
+| `stock`                                              | no            | unit-tested only |
+| `quotas`                                             | yes           | proven live      |
+| `prices`                                             | `bestEffort`  | proven live      |
+| `bootScript.encoding`                                | `plain`       | proven live      |
+| `bootScript.maxBytes`                                | 262144        | unit-tested only |
+| `bootScript.gate`                                    | `none`        | proven live      |
+| `carriers.server`                                    | `labels`      | proven live      |
+| `carriers.reservedIp`                                | `name`        | proven live      |
+| `carriers.firewall`                                  | `description` | proven live      |
+| `carriers.sshKey`                                    | `none`        | proven live      |
+| `carriers.image`                                     | `labels`      | proven live      |
+| `failover.capacity`                                  | yes           | unit-tested only |
+| `failover.quota`                                     | yes           | unit-tested only |
+| The capacity matcher                                 |               | unit-tested only |
+| The quota matcher                                    |               | proven live      |
+| A firewall's rule group matches its declaration      |               | proven live      |
+| The `default` network's allows overridden            |               | unit-tested only |
+| A running server imaged                              |               | proven live      |
+| A server's delete frees its reserved IP              |               | proven live      |
+| The booted URL called by a real server               |               | proven live      |
+| A lost create reply reconciled by token              |               | proven live      |
+| The sweep keeps to its own fleet                     |               | proven live      |
+| Adoption                                             |               | unit-tested only |
+| Protection                                           |               | unit-tested only |
+| Usage against real billing                           |               | unit-tested only |
+| A reserved IP binds in any zone of its region        |               | unit-tested only |
+| Region quotas shown per zone                         |               | unit-tested only |
+| A declared network and subnetwork                    |               | unit-tested only |
+| A lone firewall rule's delete refused in the adapter |               | unit-tested only |
 
 GCP passed its live test on 2026-12-11. Each row's evidence is in [its results](../verified-live.md#gcp-results-us-central1-a-e2-micro).
 
@@ -359,4 +363,4 @@ GCP passed its live test on 2026-12-11. Each row's evidence is in [its results](
 - **Vultr:** a server takes one firewall group, and groups take no outbound rules (a declared `outbound`, even `[]`, is `CAPABILITY`). Reserved IPs attach once the instance is active. Don't turn on Vultr's API IP allowlist ([Security](../security.md#provider-ip-allowlists)). A plan the region doesn't offer is a capacity refusal and fails over (recorded live); quota refusals don't fail over until one is recorded. Ubuntu 24.04 needs a plan with at least 1 GB of memory (`vc2-1c-0.5gb` is refused for it): the catalog can't know an image's minimum, so the create is refused by Vultr.
 - **Linode:** a server takes one firewall, keys go inline, and boot scripts work only in regions with the `Metadata` capability. Reserved IPs carry no fleet id yet: their tags were kept and found live, but the adapter doesn't read them. A region restricted for new resources is a capacity refusal and fails over (recorded live); quota refusals don't fail over until one is recorded. A shutdown sent just after a reboot was answered "Linode busy." for about 50 s (the only case recorded), and a power call answered so is retried. Tags are account-level objects on Linode, and deleting one strips it from everything carrying it. A delete removes its resource's token tag once nothing carries it, and warns, keeping it, if the tag still lists an object (unit-tested only: the live test's token lacked the account scope). The fleet tag (`convex-fleet-fleet:`) is shared by every resource of the fleet and is never deleted, since a create could take it up between the check and the delete; an operator may remove an empty one by hand. A token without the account scope can't delete tags at all, so give the token that scope, or have an operator remove empty `convex-fleet-token:` tags now and then.
 - **DigitalOcean:** firewalls apply by tag; images are regional and a copy is a transfer that keeps the image's id. Reserved IPs have nowhere to carry the fleet id, so the sweep only reports them. Boot scripts work only in regions with the `metadata` feature. An account takes a public key once, so dev and prod sharing an account can't both register the same key (`VALIDATION`; see [Firewalls and SSH keys](../firewalls-and-keys.md#provider-limits)). A size the region doesn't offer is a capacity refusal and fails over (recorded live); the droplet-limit (quota) refusal doesn't fail over until one is recorded. A deleted droplet's or image's token tag, and a deleted firewall's selector tag, are removed once nothing carries them. A droplet's delete never removes its firewalls' selector tags, which go only with their firewall; the fleet tag is never removed. A known limit follows: a firewall deleted while droplets still carry its selector tag leaves that tag on them, and once they are gone it stays behind, empty, since no delete owns it any more. Remove such a `convex-fleet-fw-` tag by hand.
-- **GCP:** a location is a zone (`us-central1-a`), and the account is one project. Provider ids: a server's is `<zone>/<name>`, a reserved IP's `<region>/<name>`, a firewall's its selector network tag (`convex-fleet-fw-<row token>`), an image's its name. Servers go on the project's `default` network only (a project without one refuses every server create with `VALIDATION`), with an ephemeral external IPv4 unless a reserved IP is named, no service account, and a `pd-balanced` boot disk the image's size (`hyperdisk-balanced` for series that take only Hyperdisk); none of it is configurable yet. Names start with a letter: a server or reserved IP name starting with a digit is `VALIDATION` there, so a region create with one fails on its GCP candidate rather than skipping it. A create waits on its zone operation, up to about four minutes, so capacity and quota refusals that Google reports only then still fail a region over; one still running after that is left `unknown` and reconciled by token. Reserved IPs are regional static external addresses bound in the create, pinned to the exact zone they were made for; an adopted one reports its region and pins every create out ([Reserved IPs](../reserved-ips.md#gcp-regional-addresses-pinned-to-a-zone)). A firewall is a group of VPC firewall rules whose deny-all at priority 65000 overrides the `default` network's allow rules, and a server with no fleet firewall is open to SSH from anywhere through `default-allow-ssh` ([Firewalls and SSH keys](../firewalls-and-keys.md#gcp-rule-groups-and-inline-keys)). SSH keys go inline for the user `fleet`. The boot script is metadata `startup-script`, run at every boot ([Boot scripts](../boot-scripts.md#provider-limits)). Images are global, never copied, and taken from a running server without a reboot (crash-consistent); base images are `<project>/<family>` references. The catalog lists every type in every zone from one listing; its prices are hourly, best effort, the machine only ([Catalog and prices](../catalog-and-prices.md#gcp-prices)), and its limits project-wide quotas only. The credentials are a service-account key or an access token, with the APIs and permissions listed in [Accounts and credentials](../accounts-and-credentials.md#what-each-account-needs).
+- **GCP:** a location is a zone (`us-central1-a`), and the account is one project. Provider ids: a server's is `<zone>/<name>`, a reserved IP's `<region>/<name>`, a firewall's its selector network tag (`convex-fleet-fw-<row token>`), an image's its name. Servers go on the project's `default` network (a project without one refuses every server create with `VALIDATION`), or on the network and subnetworks an account declares in `gcp` ([Accounts and credentials](../accounts-and-credentials.md#what-each-account-needs)), with an ephemeral external IPv4 unless a reserved IP is named, no service account, and a `pd-balanced` boot disk the image's size (`hyperdisk-balanced` for series that take only Hyperdisk). Names start with a letter: a server or reserved IP name starting with a digit is `VALIDATION` there, so a region create with one fails on its GCP candidate rather than skipping it. A create waits on its zone operation, up to about four minutes, so capacity and quota refusals that Google reports only then still fail a region over; one still running after that is left `unknown` and reconciled by token. Reserved IPs are regional static external addresses bound in the create, pinned to their region, within which an IP-pinned region create fails over; an adopted one passes the pin but can't be bound, as it can't carry the fleet id ([Reserved IPs](../reserved-ips.md#gcp-regional-addresses-pinned-to-a-region)). A firewall is a group of VPC firewall rules whose deny-all at priority 65000 overrides the `default` network's allow rules, and a server with no fleet firewall is open to SSH from anywhere through `default-allow-ssh` ([Firewalls and SSH keys](../firewalls-and-keys.md#gcp-rule-groups-and-inline-keys)). SSH keys go inline for the user `fleet`. The boot script is metadata `startup-script`, run at every boot ([Boot scripts](../boot-scripts.md#provider-limits)). Images are global, never copied, and taken from a running server without a reboot (crash-consistent); base images are `<project>/<family>` references. The catalog lists every type in every zone from one listing; its prices are hourly, best effort, the machine only ([Catalog and prices](../catalog-and-prices.md#gcp-prices)), and its limits are the project's quotas plus each candidate zone's region quotas. The credentials are a service-account key or an access token, with the APIs and permissions listed in [Accounts and credentials](../accounts-and-credentials.md#what-each-account-needs).
