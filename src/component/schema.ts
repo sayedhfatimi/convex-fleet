@@ -40,6 +40,13 @@ export default defineSchema({
     declHash: v.optional(v.string()),
     /** A firewall's rules updates refused in a row (their backoff). */
     updateFailures: v.optional(v.number()),
+    /**
+     * The `declHash` of a firewall declaration whose rules update can never
+     * succeed (its provider lacks a capability it needs): not sent, reported
+     * once (`updateRefused`), and not tried again until the declaration
+     * changes.
+     */
+    refusedDeclHash: v.optional(v.string()),
     region: v.optional(v.string()),
     providerId: v.optional(v.string()),
     ip: v.optional(v.string()),

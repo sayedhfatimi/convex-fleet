@@ -39,6 +39,8 @@ import {
 } from "./calls.js";
 import { accountOf, configByHash, recordConfig } from "./config.js";
 import { describeError } from "./credentials.js";
+import { emit } from "./events.js";
+import { lacking } from "./pinning.js";
 
 /**
  * Declared firewalls and key sets, materialised where a server needs them:
@@ -391,7 +393,7 @@ async function materialiseOne(
 /**
  * Records the config the app passed (`recordConfig`), then queues a rules
  * update for each of its declared firewalls' materialised rows whose
- * `declHash` differs from the declaration's.
+ * `declHash` differs from the declaration's (`toDeclaration`).
  */
 export async function record(
   ctx: MutationCtx,
@@ -427,17 +429,102 @@ async function syncFirewalls(
       );
     }
     for (const row of rows) {
+      const decl = config.firewalls?.find((f) => f.name === row.group);
       const hash = row.group === undefined ? undefined : hashes.get(row.group);
       if (
+        decl !== undefined &&
         hash !== undefined &&
         !row.adopted &&
-        row.fleetId === config.fleetId &&
-        row.declHash !== hash
+        row.fleetId === config.fleetId
       ) {
-        await enqueueUpdate(ctx, row, config.hash);
+        await toDeclaration(ctx, row, config, decl, hash, false);
       }
     }
   }
+}
+
+/**
+ * Brings a firewall row (this fleet's, not adopted) to its declaration
+ * (`hash`, its `firewallHash`). Already there: nothing to send, and a
+ * refusal it carried is cleared. A declaration its provider can never take
+ * (`lacking`): not sent, the reason on `failure`, no recheck, and
+ * `updateRefused` raised once per declaration (`refusedDeclHash`). Else
+ * the update is queued (`enqueueUpdate`).
+ */
+async function toDeclaration(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+  config: FleetConfig,
+  decl: FirewallDecl,
+  hash: string,
+  force: boolean,
+): Promise<"current" | "refused" | "queued"> {
+  if (row.declHash === hash) {
+    if (row.refusedDeclHash !== undefined) {
+      await ctx.db.patch(row._id, {
+        refusedDeclHash: undefined,
+        failure: undefined,
+      });
+    }
+    return "current";
+  }
+  const reason = impossible(row, decl);
+  if (reason !== null) {
+    await refuseForGood(ctx, row, config, hash, reason);
+    return "refused";
+  }
+  if (row.refusedDeclHash !== undefined) {
+    // The refused declaration is gone; `failure` clears once this lands.
+    await ctx.db.patch(row._id, { refusedDeclHash: undefined });
+  }
+  await enqueueUpdate(ctx, row, config.hash, force);
+  return "queued";
+}
+
+/**
+ * Why a firewall row's provider can never take a declaration's rules (it
+ * lacks a capability the declaration needs), or `null` when it can.
+ */
+function impossible(row: Doc<"resources">, decl: FirewallDecl): string | null {
+  const lack = lacking(adapterFor(row.provider).capabilities, {
+    firewalls: [decl],
+  });
+  if (lack === null) return null;
+  return `CAPABILITY: this provider ${lack.reason} (${lack.capability}), so firewall "${decl.name}" keeps its rules until its declaration changes`;
+}
+
+/**
+ * Stops a firewall's rules update that can never succeed: the reason on
+ * `failure`, no recheck by `tick`, and `updateRefused`, raised only the
+ * first time this declaration (`hash`) is refused.
+ */
+async function refuseForGood(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+  config: FleetConfig | null,
+  hash: string,
+  reason: string,
+): Promise<void> {
+  const first = row.refusedDeclHash !== hash;
+  if (
+    !first &&
+    row.failure === reason &&
+    row.nextCheckAt === undefined &&
+    row.updateFailures === undefined
+  ) {
+    return;
+  }
+  await ctx.db.patch(row._id, {
+    refusedDeclHash: hash,
+    failure: reason,
+    nextCheckAt: undefined,
+    updateFailures: undefined,
+  });
+  if (!first) return;
+  console.warn(
+    `[convex-fleet] the rules update of firewall ${row._id} is not sent: ${reason}`,
+  );
+  await emit(ctx, config, { type: "updateRefused", id: row._id, reason });
 }
 
 /**
@@ -465,7 +552,8 @@ export async function enqueueUpdate(
 /**
  * A firewall row `tick` found due (an update that never landed): updated
  * again if it is this fleet's, not adopted, and its rules still differ
- * from the declaration's; otherwise nothing is due.
+ * from the declaration's, unless its provider can never take them
+ * (`toDeclaration`); otherwise nothing is due.
  */
 export async function recheckFirewall(
   ctx: MutationCtx,
@@ -477,27 +565,56 @@ export async function recheckFirewall(
     decl !== undefined &&
     !row.adopted &&
     row.fleetId === config.fleetId &&
-    row.declHash !== (await firewallHash(decl))
+    (await toDeclaration(
+      ctx,
+      row,
+      config,
+      decl,
+      await firewallHash(decl),
+      true,
+    )) === "queued"
   ) {
-    await enqueueUpdate(ctx, row, config.hash, true);
     return;
   }
   await ctx.db.patch(row._id, { nextCheckAt: undefined });
 }
 
-/** The rules a firewall row now carries: its `declHash`. */
+/**
+ * The rules a firewall row now carries: its `declHash`. A refusal for good
+ * of a later declaration (an update that landed after it was refused)
+ * stays on the row.
+ */
 export const setDeclHash = internalMutation({
   args: { ...vJob, declHash: v.string() },
   returns: v.null(),
   handler: async (ctx, { rowId, declHash }) => {
     const row = await ctx.db.get(rowId);
     if (row === null) return null;
+    const refused =
+      row.refusedDeclHash !== undefined && row.refusedDeclHash !== declHash;
     await ctx.db.patch(rowId, {
       declHash,
       nextCheckAt: undefined,
-      failure: undefined,
       updateFailures: undefined,
+      ...(refused ? {} : { failure: undefined, refusedDeclHash: undefined }),
     });
+    return null;
+  },
+});
+
+/**
+ * A rules update the action found its provider can never take (one queued
+ * before the declaration was checked): stopped and reported as
+ * `toDeclaration` does.
+ */
+export const refuseUpdate = internalMutation({
+  args: { ...vJob, declHash: v.string(), reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { rowId, configHash, declHash, reason }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "created") return null;
+    const config = await configByHash(ctx, configHash);
+    await refuseForGood(ctx, row, config, declHash, reason);
     return null;
   },
 });
@@ -535,7 +652,8 @@ export const updateRefused = internalMutation({
  * Applies the declared rules (of the config the job carries) to a
  * materialised firewall, after checking it is this deployment's. Nothing to
  * do when its `declHash` already matches, the firewall is no longer
- * declared, or it is adopted (an adopted firewall's rules are the owner's). A refusal is noted on the row, and `tick` tries again.
+ * declared, or it is adopted (an adopted firewall's rules are the owner's). Rules its provider can never take are not sent
+ * (`refuseUpdate`). A refusal is noted on the row, and `tick` tries again.
  */
 export const update = internalAction({
   args: vJob,
@@ -561,6 +679,15 @@ export const update = internalAction({
     const adapter = adapterFor(row.provider);
     const group = adapter.firewalls;
     if (!group) return null;
+    const reason = impossible(row, decl);
+    if (reason !== null) {
+      await ctx.runMutation(internal.materialise.refuseUpdate, {
+        ...job,
+        declHash,
+        reason,
+      });
+      return null;
+    }
     const requeue = (runAfter: number) =>
       poolFor(row.provider).enqueueAction(
         ctx,
