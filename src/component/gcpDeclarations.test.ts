@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
 /**
- * The component over an account declared with GCP's capabilities, on the
- * fake adapter (plan Task 8). The fake classifies its own `FAKE_ERRORS`,
+ * Not GCP adapter coverage: the component under GCP's declarations, on the
+ * fake (GCP plan Task 8). The component over an account declared with GCP's
+ * capabilities, on the fake adapter. The fake classifies its own `FAKE_ERRORS`,
  * never Google's codes, so these suites prove the component follows GCP's
  * declarations (its `failover` flags, `listsPerLocation` false, inline
  * keys, no `setCarrier` on reserved IPs and firewalls); Google's codes are
