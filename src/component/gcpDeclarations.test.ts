@@ -20,7 +20,7 @@ import type {
   CreateServerInput,
   FleetAdapter,
 } from "../providers/types.js";
-import { FleetError } from "../shared/types.js";
+import { FleetError, type RegionDecl } from "../shared/types.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -203,8 +203,11 @@ const THREE_ZONES = {
  * its region first, as GCP binds it anywhere there. Calls and failures are
  * still the original fake's (`s.fake`).
  */
-function regional(of: (l: string) => string | null = regionOf) {
-  const s = gcp(THREE_ZONES);
+function regional(
+  of: (l: string) => string | null = regionOf,
+  regions: { regions: RegionDecl[] } = THREE_ZONES,
+) {
+  const s = gcp(regions);
   const fake = s.fake;
   const ips = fake.reservedIps as NonNullable<FleetAdapter["reservedIps"]>;
   registerAdapter("gcp", {
@@ -279,6 +282,33 @@ describe("a GCP-shaped account binds a reserved IP anywhere in its region", () =
       ["loc-b", "created", ip],
     ]);
     expect(rows[0]?.failure).toMatch(/failing over to candidate 2/);
+    expect(rows[1]?.attempt).toEqual({ index: 1, of: 3 });
+  });
+
+  test("it fails over to another server type in the same zone too", async () => {
+    const s = regional(regionOf, {
+      regions: [
+        {
+          name: "us",
+          candidates: [
+            { account: "main", location: "loc-a", serverType: "small" },
+            { account: "main", location: "loc-a", serverType: "large" },
+            { account: "main", location: "loc-b", serverType: "small" },
+          ],
+        },
+      ],
+    });
+    const ip = await madeIp(s);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    await inRegionWith(s, ip);
+    await s.settle();
+    const rows = await serverRows(s);
+    expect(
+      rows.map((r) => [r.location, r.serverType, r.status, r.reservedIp]),
+    ).toEqual([
+      ["loc-a", "small", "failed", ip],
+      ["loc-a", "large", "created", ip],
+    ]);
     expect(rows[1]?.attempt).toEqual({ index: 1, of: 3 });
   });
 
