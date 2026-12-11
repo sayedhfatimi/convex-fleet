@@ -1,0 +1,19 @@
+{
+  "kind": "compute#region",
+  "id": "1000",
+  "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+  "name": "us-central1",
+  "description": "us-central1",
+  "status": "UP",
+  "zones": [
+    "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a",
+    "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-b"
+  ],
+  "quotas": [],
+  "quotaStatusWarning": {
+    "code": "QUOTA_INFO_UNAVAILABLE",
+    "message": "Quota information is temporarily unavailable for this region.",
+    "data": [{ "key": "region", "value": "us-central1" }]
+  },
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/us-central1"
+}

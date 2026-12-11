@@ -18,6 +18,11 @@
  *   (`metric`, `limit`, `usage`).
  * - `servicesSkusList`: Compute Engine's `services.skus.list` page (see
  *   `pricing.test.ts`'s header).
+ * - `regionsGet.quotaWarning`: `regions.get`'s `compute#region` with an
+ *   empty `quotas[]` and its documented `quotaStatusWarning` (`code`,
+ *   `message`, `data[]`; sample values).
+ * - `regionsGet.recorded`: recorded (`test/fixtures/README.md`), us-central1
+ *   with its 113 region quotas.
  */
 import { describe, expect, test } from "vitest";
 import { type Expected, fx, PROJECT, stub } from "../../../test/gcp.js";
@@ -486,6 +491,87 @@ describe("quotas", () => {
   test("a project reply without quotas is malformed, never 'no limits'", async () => {
     const { ctx } = stub([{ ...project, reply: { kind: "compute#project" } }]);
     await expect(catalog.quotas?.(ctx)).rejects.toMatchObject({
+      code: "malformed_reply",
+    });
+  });
+});
+
+describe("locationQuotas", () => {
+  const region = (name: string, reply: Expected["reply"]): Expected => ({
+    method: "GET",
+    path: `regions/${name}`,
+    reply,
+  });
+  const read = (
+    ctx: Parameters<NonNullable<typeof catalog.locationQuotas>>[0],
+    l: string,
+  ) =>
+    (catalog.locationQuotas as NonNullable<typeof catalog.locationQuotas>)(
+      ctx,
+      l,
+    );
+
+  test("a zone's quotas are its region's (regions.get, recorded)", async () => {
+    const { ctx, left } = stub([region("us-central1", "regionsGet.recorded")]);
+    const got = await read(ctx, "us-central1-a");
+    expect(got).toHaveLength(113);
+    expect(got.slice(0, 3)).toEqual([
+      { name: "CPUS", limit: 200, used: 1 },
+      { name: "DISKS_TOTAL_GB", limit: 4096, used: 0 },
+      { name: "SNAPSHOTS", limit: 1000, used: 0 },
+    ]);
+    expect(left()).toBe(0);
+  });
+
+  test("two zones of one region cost one request a sync; another region its own", async () => {
+    const { ctx, left } = stub([
+      region("us-central1", "regionsGet.recorded"),
+      region("europe-west4", "regionsGet.recorded"),
+    ]);
+    const a = await read(ctx, "us-central1-a");
+    const b = await read(ctx, "us-central1-b");
+    const r = await read(ctx, "us-central1");
+    expect(b).toEqual(a);
+    expect(r).toEqual(a);
+    expect(left()).toBe(1);
+    await read(ctx, "europe-west4-a");
+    expect(left()).toBe(0);
+    // A new context (the next sync) reads again.
+    const next = stub([region("us-central1", "regionsGet.recorded")]);
+    await read(next.ctx, "us-central1-a");
+    expect(next.left()).toBe(0);
+  });
+
+  test("a quota status warning is warned, and reads as no answer", async () => {
+    const { ctx, warnings } = stub([
+      region("us-central1", "regionsGet.quotaWarning"),
+    ]);
+    expect(await read(ctx, "us-central1-a")).toEqual([]);
+    expect(warnings).toEqual([
+      expect.stringContaining(
+        "GCP couldn't report region us-central1's quotas (QUOTA_INFO_UNAVAILABLE)",
+      ),
+    ]);
+  });
+
+  test("a location that is no zone or region is warned and skipped, before any request", async () => {
+    const { ctx, warnings, left } = stub([
+      region("us-central1", "regionsGet.recorded"),
+    ]);
+    expect(await read(ctx, "loc-a")).toEqual([]);
+    expect(warnings).toEqual([
+      expect.stringContaining('"loc-a" is not a GCP zone or region'),
+    ]);
+    // The next location is still read.
+    expect(await read(ctx, "us-central1-a")).toHaveLength(113);
+    expect(left()).toBe(0);
+  });
+
+  test("a region reply without quotas is malformed, never 'no limits'", async () => {
+    const { ctx } = stub([
+      region("us-central1", { kind: "compute#region", name: "us-central1" }),
+    ]);
+    await expect(read(ctx, "us-central1-a")).rejects.toMatchObject({
       code: "malformed_reply",
     });
   });

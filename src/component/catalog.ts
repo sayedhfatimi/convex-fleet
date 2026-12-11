@@ -784,7 +784,10 @@ export const removeGone = internalMutation({
 /**
  * One account's limits, with its `quota` credentials: once account-wide,
  * or per location (each its region candidates and catalog filter name)
- * where the provider's API is regional.
+ * where the provider's API is regional. A provider that lists account-wide
+ * but has limits per location too (`catalog.locationQuotas`, GCP's region
+ * quotas) is read account-wide, then once per such location, each
+ * answer stored at its location.
  */
 export const quotaStep = internalAction({
   args: vStepJob,
@@ -796,18 +799,18 @@ export const quotaStep = internalAction({
     const adapter = adapterFor(account.provider);
     const read = adapter.catalog.quotas;
     if (!adapter.capabilities.quotas || read === undefined) return null;
-    const locations: (string | undefined)[] = listsPerLocation(
-      adapter.capabilities,
-    )
-      ? [
-          ...new Set([
-            ...candidateLocations(config, account.id),
-            ...(account.catalog?.locations ?? []),
-          ]),
-        ].sort()
-      : [undefined];
+    const named = [
+      ...new Set([
+        ...candidateLocations(config, account.id),
+        ...(account.catalog?.locations ?? []),
+      ]),
+    ].sort();
+    const regional = listsPerLocation(adapter.capabilities);
+    const locations: (string | undefined)[] = regional ? named : [undefined];
     // A regional provider with no location named: nothing to read.
     if (locations.length === 0) return null;
+    const readAt = adapter.catalog.locationQuotas;
+    const perLocation = !regional && readAt !== undefined ? named : [];
     await runOwned(
       ctx,
       config,
@@ -820,12 +823,11 @@ export const quotaStep = internalAction({
         onFailure: stopped(account.id, "quota"),
       },
       async (actx) => {
-        for (const location of locations) {
-          let got: CatalogQuota[] = await read.call(
-            adapter.catalog,
-            actx,
-            location,
-          );
+        const store = async (
+          location: string | undefined,
+          answer: CatalogQuota[],
+        ) => {
+          let got = answer;
           if (got.length > MAX_QUOTAS) {
             actx.warn(
               `${account.id} reports ${got.length} limits; only the first ${MAX_QUOTAS} are kept`,
@@ -841,6 +843,22 @@ export const quotaStep = internalAction({
                 defined({ name: q.name, limit: q.limit, used: q.used }),
               ),
             }),
+          );
+        };
+        for (const location of locations) {
+          await store(
+            location,
+            await read.call(adapter.catalog, actx, location),
+          );
+        }
+        for (const location of perLocation) {
+          await store(
+            location,
+            await (readAt as NonNullable<typeof readAt>).call(
+              adapter.catalog,
+              actx,
+              location,
+            ),
           );
         }
       },

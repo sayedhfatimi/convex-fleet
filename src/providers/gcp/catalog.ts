@@ -15,11 +15,13 @@ import {
   aggregatedPage,
   allPages,
   COMPUTE_BASE,
+  compute,
   google,
   lastSegment,
   listPage,
   MAX_RESULTS,
   regionOf,
+  regionOfLocation,
   seg,
   timeOf,
   zoneOf,
@@ -334,8 +336,7 @@ export const catalog: FleetAdapter["catalog"] = {
    * `projects.get`'s project-wide quotas (`metric`, `limit`, `usage`),
    * whatever `location` is: the component reads a provider that lists
    * account-wide once, with no location, and keeps the rows account-wide
-   * (plan Contract 12). Region quotas (`regions.get`: `CPUS`,
-   * `INSTANCES`, `IN_USE_ADDRESSES` per region) are not read in 0.2.0.
+   * (plan Contract 12). Region quotas come from `locationQuotas`.
    */
   async quotas(ctx): Promise<CatalogQuota[]> {
     const { projectId } = await accessFor(ctx);
@@ -345,20 +346,79 @@ export const catalog: FleetAdapter["catalog"] = {
       ctx,
       `${COMPUTE_BASE}/projects/${seg(projectId, "GCP project id")}`,
     );
-    const out: CatalogQuota[] = [];
-    for (const q of itemsAt(body, "quotas", "GET project")) {
-      if (!isObject(q)) continue;
-      const { metric, limit, usage } = q;
-      if (typeof metric !== "string" || metric === "") continue;
-      if (typeof limit !== "number" || !Number.isFinite(limit)) continue;
-      out.push({
-        name: metric,
-        limit,
-        ...(typeof usage === "number" && Number.isFinite(usage)
-          ? { used: usage }
-          : {}),
-      });
+    return quotasIn(body, "GET project");
+  },
+
+  /**
+   * A zone's (or a region's) region quotas, from `regions.get` (`CPUS`,
+   * `INSTANCES`, `IN_USE_ADDRESSES`, …): the component stores them at each
+   * candidate zone, so every zone of a region shows the same headroom.
+   * Read once per region for one adapter context (one sync). A reply with
+   * `quotaStatusWarning` (Google couldn't read them), or a location that is
+   * no zone or region, is warned and answers nothing, so the last rows
+   * synced stay and the next location is still read.
+   */
+  async locationQuotas(ctx, location) {
+    let region: string;
+    try {
+      region = regionOfLocation(location);
+    } catch {
+      ctx.warn(
+        `${JSON.stringify(location.slice(0, 64))} is not a GCP zone or region; its region quotas are not read`,
+      );
+      return [];
     }
-    return out;
+    let memo = regionQuotas.get(ctx);
+    if (memo === undefined) {
+      memo = new Map();
+      regionQuotas.set(ctx, memo);
+    }
+    let got = memo.get(region);
+    if (got === undefined) {
+      got = readRegionQuotas(ctx, region);
+      memo.set(region, got);
+    }
+    return got;
   },
 };
+
+/** One sync's region quota reads, by region, per adapter context. */
+const regionQuotas = new WeakMap<
+  AdapterContext,
+  Map<string, Promise<CatalogQuota[]>>
+>();
+
+async function readRegionQuotas(
+  ctx: AdapterContext,
+  region: string,
+): Promise<CatalogQuota[]> {
+  const body = await compute<unknown>(ctx, "GET", `regions/${region}`);
+  if (isObject(body) && body.quotaStatusWarning !== undefined) {
+    const w = body.quotaStatusWarning;
+    const code = isObject(w) && typeof w.code === "string" ? w.code : "no code";
+    ctx.warn(
+      `GCP couldn't report region ${region}'s quotas (${code}); the last ones synced stay`,
+    );
+    return [];
+  }
+  return quotasIn(body, "GET region");
+}
+
+/** A reply's `quotas[]` (`metric`, `limit`, `usage`); an entry without a metric or a limit is skipped. */
+function quotasIn(body: unknown, what: string): CatalogQuota[] {
+  const out: CatalogQuota[] = [];
+  for (const q of itemsAt(body, "quotas", what)) {
+    if (!isObject(q)) continue;
+    const { metric, limit, usage } = q;
+    if (typeof metric !== "string" || metric === "") continue;
+    if (typeof limit !== "number" || !Number.isFinite(limit)) continue;
+    out.push({
+      name: metric,
+      limit,
+      ...(typeof usage === "number" && Number.isFinite(usage)
+        ? { used: usage }
+        : {}),
+    });
+  }
+  return out;
+}

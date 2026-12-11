@@ -12,7 +12,7 @@ import {
 import { GCP_CAPABILITIES } from "../providers/gcp/capabilities.js";
 import { HETZNER_CAPABILITIES } from "../providers/hetzner/capabilities.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
-import type { CatalogType } from "../providers/types.js";
+import type { CatalogType, FleetAdapter } from "../providers/types.js";
 import type { FleetEvent, FleetOptions } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
 
@@ -245,6 +245,146 @@ describe("catalog sync", () => {
       [{ name: "servers", limit: 8, used: 0, headroom: 8 }],
       [{ name: "servers", limit: 8, used: 0, headroom: 8 }],
     ]);
+  });
+
+  describe("per-location limits beside account-wide ones (catalog.locationQuotas)", () => {
+    type Quota = { name: string; limit: number; used?: number };
+    /**
+     * Registers `s.fake` again with account-wide `quotas` answering
+     * FIREWALLS and a `locationQuotas` answering `at(location)`; returns
+     * the locations it was asked for.
+     */
+    const withLocationQuotas = (
+      s: Setup,
+      provider: "gcp" | "aws",
+      at: (location: string) => Quota[],
+    ) => {
+      const asked: string[] = [];
+      registerAdapter(provider, {
+        ...s.fake,
+        catalog: {
+          ...s.fake.catalog,
+          quotas: async () => [{ name: "FIREWALLS", limit: 100, used: 3 }],
+          locationQuotas: async (_ctx: unknown, location: string) => {
+            asked.push(location);
+            return at(location);
+          },
+        },
+      } as FleetAdapter);
+      return asked;
+    };
+    const { failover: _, ...gcpCaps } = GCP_CAPABILITIES;
+    const gcpShaped = () =>
+      setup({
+        provider: "gcp",
+        capabilities: gcpCaps,
+        options: {
+          accounts: [
+            { id: "main", provider: "gcp", catalog: { locations: ["loc-c"] } },
+          ],
+          regions: [
+            {
+              name: "eu",
+              candidates: [
+                { account: "main", location: "loc-b", serverType: "small" },
+                { account: "main", location: "loc-a", serverType: "small" },
+                { account: "main", location: "loc-a", serverType: "large" },
+              ],
+            },
+          ],
+        },
+      });
+    /** `[location, name, limit]` rows, account-wide (`null`) last. */
+    const byLocation = (rows: Row[]) =>
+      rows
+        .map((q) => [
+          (q.location as string | undefined) ?? null,
+          q.name,
+          q.limit,
+        ])
+        .sort((x, y) => {
+          const [a, b] = [x[0] as string | null, y[0] as string | null];
+          return a === b
+            ? 0
+            : a === null
+              ? 1
+              : b === null
+                ? -1
+                : a < b
+                  ? -1
+                  : 1;
+        });
+
+    test("a provider listing account-wide reads each location once, beside the account", async () => {
+      const s = gcpShaped();
+      const asked = withLocationQuotas(s, "gcp", () => [
+        { name: "CPUS", limit: 24, used: 2 },
+      ]);
+      await sync(s);
+      expect(asked).toEqual(["loc-a", "loc-b", "loc-c"]);
+      expect(byLocation((await s.rows("catalogQuotas")) as Row[])).toEqual([
+        ["loc-a", "CPUS", 24],
+        ["loc-b", "CPUS", 24],
+        ["loc-c", "CPUS", 24],
+        [null, "FIREWALLS", 100],
+      ]);
+      // A candidate sees its own location's rows and the account's.
+      const got = await s.t.run((ctx) =>
+        s.fleet.availability(ctx, { region: "eu" }),
+      );
+      expect(
+        got.candidates[0]?.quotas.map((q) => [q.name, q.headroom]).sort(),
+      ).toEqual([
+        ["CPUS", 22],
+        ["FIREWALLS", 97],
+      ]);
+    });
+
+    test("an empty answer at one location keeps that location's last rows", async () => {
+      const s = gcpShaped();
+      let limit = 24;
+      let emptyAt: string | null = null;
+      withLocationQuotas(s, "gcp", (l) =>
+        l === emptyAt ? [] : [{ name: "CPUS", limit }],
+      );
+      await sync(s);
+      limit = 32;
+      emptyAt = "loc-b";
+      await s.advance(HOUR);
+      await sync(s);
+      const rows = (await s.rows("catalogQuotas")) as Row[];
+      expect(byLocation(rows.filter((r) => r.location !== undefined))).toEqual([
+        ["loc-a", "CPUS", 32],
+        ["loc-b", "CPUS", 24],
+        ["loc-c", "CPUS", 32],
+      ]);
+    });
+
+    test("a provider that lists per location never asks locationQuotas", async () => {
+      const s = setup({
+        provider: "aws",
+        capabilities: { scope: { firewall: "location", sshKey: "location" } },
+        options: {
+          accounts: [{ id: "main", provider: "aws" }],
+          regions: [
+            {
+              name: "eu",
+              candidates: [
+                { account: "main", location: "loc-a", serverType: "small" },
+              ],
+            },
+          ],
+        },
+      });
+      const asked = withLocationQuotas(s, "aws", () => [
+        { name: "CPUS", limit: 1 },
+      ]);
+      await sync(s);
+      expect(asked).toEqual([]);
+      expect(byLocation((await s.rows("catalogQuotas")) as Row[])).toEqual([
+        ["loc-a", "FIREWALLS", 100],
+      ]);
+    });
   });
 
   test("a region-scoped account named by no region syncs no types", async () => {
