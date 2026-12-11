@@ -135,10 +135,11 @@ export type ProviderName =
   | "aws"
   | "vultr"
   | "linode"
-  | "digitalocean";
+  | "digitalocean"
+  | "gcp";
 ```
 
-The five providers with built-in adapters.
+The six providers with built-in adapters (`gcp` is Google Compute Engine).
 
 **See also:** [Providers](../providers/README.md).
 
@@ -148,7 +149,7 @@ The five providers with built-in adapters.
 export type IdCarrier = "labels" | "tags" | "name" | "description" | "none";
 ```
 
-Where a kind of resource carries the fleet id and the row's token: key/value `labels` (Hetzner), `tags` (key/value on AWS, bare strings `convex-fleet-fleet:<id>` and `convex-fleet-token:<token>` on DigitalOcean, Vultr and Linode), the carrier `cf-<fleetId>-<token>` at the end of its `name` or in its `description`, or `none`, where the provider has nowhere to put it: such a kind is only reported by the sweep, and a direct delete needs the row's stored fleet id to equal the deployment's.
+Where a kind of resource carries the fleet id and the row's token: key/value `labels` (Hetzner, and GCP, whose label keys are `convex-fleet-fleet` and `convex-fleet-token` since its keys can't hold a `/`), `tags` (key/value on AWS, bare strings `convex-fleet-fleet:<id>` and `convex-fleet-token:<token>` on DigitalOcean, Vultr and Linode), the carrier `cf-<fleetId>-<token>` at the end of its `name` or in its `description`, or `none`, where the provider has nowhere to put it: such a kind is only reported by the sweep, and a direct delete needs the row's stored fleet id to equal the deployment's.
 
 ### `Capabilities`
 
@@ -432,10 +433,12 @@ What a provider call is for. `price` is reserved; prices currently arrive with `
 ```ts
 export type ProviderCredentials =
   | { token: string }
-  | { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+  | { accessKeyId: string; secretAccessKey: string; sessionToken?: string }
+  | { serviceAccountKey: string; projectId?: string }
+  | { accessToken: string; projectId: string };
 ```
 
-An API token (Hetzner, Vultr, Linode, DigitalOcean) or AWS access keys, with a session token for temporary ones.
+An API token (Hetzner, Vultr, Linode, DigitalOcean), AWS access keys, with a session token for temporary ones, or a GCP service account: its JSON key file's text (`serviceAccountKey`; the project is the key's `project_id` unless `projectId` names another), or an OAuth access token your app mints itself (`accessToken`, with the project it acts on).
 
 ### `EnvCredentialsMap`
 
@@ -444,6 +447,8 @@ export type EnvCredentialsMap = Record<
   string,
   | { token: string }
   | { accessKeyId: string; secretAccessKey: string; sessionToken?: string }
+  | { serviceAccountKey: string; projectId?: string }
+  | { accessToken: string; projectId: string }
 >;
 ```
 

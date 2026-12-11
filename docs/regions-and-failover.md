@@ -68,6 +68,7 @@ Each candidate is tried in order. The create moves to the next candidate only wh
 
 - **Hetzner and AWS**: their adapters classify capacity and quota refusals from each provider's reference and field evidence, so both fail over. Their live tests provoked none of these codes, so they rest on the documentation ([Verified live](verified-live.md)).
 - **Vultr, Linode and DigitalOcean** document none. Their live tests recorded one capacity refusal each (a type or region the location can't take), so capacity fails over there. Quota refusals were not recorded, so a quota refusal there is final and never fails over (`failover.quota` is `false` in [Providers](providers/README.md#the-capability-matrix)).
+- **GCP**: its adapter classifies capacity refusals (such as `ZONE_RESOURCE_POOL_EXHAUSTED`) and quota refusals (`QUOTA_EXCEEDED`) from Google's documented codes, so both fail over. Its live test hasn't run, so neither has been seen live.
 
 Nothing else fails over. A rate limit (a 429, or AWS's `RequestLimitExceeded`) queues the same attempt again on the same candidate, after the provider's `Retry-After`, up to five attempts, then fails its row ([Servers](servers.md#what-a-row-goes-through)). A credentials, validation or unknown error ends the create with the row `failed`, and a lost reply leaves the row `unknown` for reconciliation, never trying a second candidate meanwhile, so failover never leaves a second server untracked. The chain also stops when a delete is asked for during an attempt.
 

@@ -67,12 +67,32 @@ export type ProviderFetchOptions = {
   timeoutMs?: number;
 };
 
-/** Every string in a set of credentials. */
+/**
+ * Every secret string in a set of credentials: a GCP key's whole text, and
+ * its `private_key` as parsed (with real line breaks, as a message quoting
+ * it would hold it), never its project id.
+ */
 export function credentialSecrets(c: ProviderCredentials): string[] {
   if ("token" in c) return [c.token];
+  if ("accessToken" in c) return [c.accessToken];
+  if ("serviceAccountKey" in c) {
+    return [c.serviceAccountKey, ...privateKeyOf(c.serviceAccountKey)];
+  }
   return [c.accessKeyId, c.secretAccessKey, c.sessionToken].filter(
     (s): s is string => typeof s === "string",
   );
+}
+
+/** A key file's `private_key`, if the text parses and holds one. */
+function privateKeyOf(keyText: string): string[] {
+  try {
+    const key = JSON.parse(keyText) as { private_key?: unknown };
+    return typeof key?.private_key === "string" && key.private_key !== ""
+      ? [key.private_key]
+      : [];
+  } catch {
+    return [];
+  }
 }
 
 /**

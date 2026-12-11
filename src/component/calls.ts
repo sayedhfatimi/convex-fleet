@@ -63,6 +63,7 @@ const POOLS: Record<ProviderName, Workpool> = {
   vultr: new Workpool(components.vultr, { maxParallelism: 10 }),
   linode: new Workpool(components.linode, { maxParallelism: 10 }),
   digitalocean: new Workpool(components.digitalocean, { maxParallelism: 10 }),
+  gcp: new Workpool(components.gcp, { maxParallelism: 10 }),
 };
 
 /** The pool serving a provider's calls. */

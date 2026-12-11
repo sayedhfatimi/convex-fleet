@@ -16,6 +16,7 @@ component.use(workpool, { name: "aws" });
 component.use(workpool, { name: "vultr" });
 component.use(workpool, { name: "linode" });
 component.use(workpool, { name: "digitalocean" });
+component.use(workpool, { name: "gcp" });
 component.use(workpool, { name: "callbacks" });
 
 export default component;
@@ -30,7 +31,7 @@ The component definition, the default export of `@sayedhfatimi/convex-fleet/conv
 **Behaviour:**
 
 - `components.<name>` is the `component` you pass to `new Fleet`, and `<name>` is the `name` you pass to [`register`](testing.md#register) in tests.
-- The component installs six Workpools of its own, named `hetzner`, `aws`, `vultr`, `linode`, `digitalocean` and `callbacks`, from `@convex-dev/workpool`. Each provider's calls run on its own pool, so each provider gets its own ceiling, on top of each account's `concurrency`; `callbacks` carries the calls to your `onEvent`. They are part of the component: you do not mount them.
+- The component installs seven Workpools of its own, named `hetzner`, `aws`, `vultr`, `linode`, `digitalocean`, `gcp` and `callbacks`, from `@convex-dev/workpool`. Each provider's calls run on its own pool, so each provider gets its own ceiling, on top of each account's `concurrency`; `callbacks` carries the calls to your `onEvent`. They are part of the component: you do not mount them.
 - Construct one `Fleet` per mount. To run two fleets side by side in one deployment, mount the component twice under two names and construct one `Fleet` for each.
 
 **See also:** [`Fleet`](fleet-client.md#fleet), [`ComponentApi`](#componentapi), [Get started](../get-started/README.md#install).

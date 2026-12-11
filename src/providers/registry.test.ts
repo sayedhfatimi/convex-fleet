@@ -11,6 +11,7 @@ const PROVIDERS = [
   "vultr",
   "linode",
   "digitalocean",
+  "gcp",
 ] as const;
 
 describe("built-in adapters", () => {
@@ -59,6 +60,7 @@ describe("registry", () => {
     expect(Object.keys(CAPABILITIES).sort()).toEqual([
       "aws",
       "digitalocean",
+      "gcp",
       "hetzner",
       "linode",
       "vultr",

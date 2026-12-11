@@ -244,7 +244,31 @@ const PROVIDERS: ProviderName[] = [
   "vultr",
   "linode",
   "digitalocean",
+  "gcp",
 ];
+
+/**
+ * Each adapter's status: supported once its live test passed, experimental
+ * until then (GCP, until its live test).
+ */
+const EXPECTED_STATUS: Record<ProviderName, "supported" | "experimental"> = {
+  hetzner: "supported",
+  aws: "supported",
+  vultr: "supported",
+  linode: "supported",
+  digitalocean: "supported",
+  gcp: "experimental",
+};
+
+/** How a line names each adapter, for the status checks. */
+const NAMED: Record<ProviderName, RegExp> = {
+  hetzner: /\bhetzner\b/i,
+  aws: /\baws\b/i,
+  vultr: /\bvultr\b/i,
+  linode: /\blinode\b/i,
+  digitalocean: /\bdigitalocean\b/i,
+  gcp: /\b(gcp|google)\b/i,
+};
 
 /** Every leaf of a declaration, by dotted path, in declaration order. */
 function leaves(c: unknown, prefix = ""): [string, unknown][] {
@@ -314,6 +338,7 @@ const NAMES: Record<ProviderName, string> = {
   vultr: "Vultr",
   linode: "Linode",
   digitalocean: "DigitalOcean",
+  gcp: "GCP",
 };
 
 /** A table line's cells, trimmed. */
@@ -427,9 +452,9 @@ describe("the per-provider capability tables", () => {
   });
 });
 
-/** A mention of an adapter: a provider's name, "adapter(s)" or "all five". */
+/** A mention of an adapter: a provider's name, "adapter(s)", "all five" or "all six". */
 const ADAPTER =
-  /\b(hetzner|aws|vultr|linode|digitalocean|adapters?|all five)\b/i;
+  /\b(hetzner|aws|vultr|linode|digitalocean|gcp|google|adapters?|all five|all six)\b/i;
 
 /**
  * A sentence stating an adapter's status in plain prose: it names an
@@ -475,7 +500,7 @@ describe("adapter status", () => {
   const STATUS =
     "supported, with the capabilities proven live listed per provider";
 
-  test("the providers page's status table marks all five supported", () => {
+  test("the providers page's status table gives each adapter its status", () => {
     const page = pages["../../docs/providers/README.md"] ?? "";
     const rows = page
       .split("\n")
@@ -485,7 +510,9 @@ describe("adapter status", () => {
         (r) => PROVIDERS.some((p) => r[0] === `\`${p}\``) && r.length === 4,
       );
     expect(rows.map((r) => r[0])).toEqual(PROVIDERS.map((p) => `\`${p}\``));
-    expect(rows.map((r) => r[2])).toEqual(PROVIDERS.map(() => "supported"));
+    expect(rows.map((r) => r[2])).toEqual(
+      PROVIDERS.map((p) => EXPECTED_STATUS[p]),
+    );
   });
 
   test("the README, the providers page, Verified live and the changelog state it", () => {
@@ -538,7 +565,18 @@ describe("adapter status", () => {
     ]);
   });
 
-  test("no status line or per-provider Status cell calls an adapter experimental", () => {
+  test("no status line or per-provider Status cell calls a supported adapter experimental", () => {
+    // A line naming an experimental adapter, and no supported one, may say
+    // "experimental" (GCP until its live test).
+    const experimental = PROVIDERS.filter(
+      (p) => EXPECTED_STATUS[p] === "experimental",
+    );
+    const supported = PROVIDERS.filter(
+      (p) => EXPECTED_STATUS[p] === "supported",
+    );
+    const allowed = (line: string) =>
+      experimental.some((p) => NAMED[p].test(line)) &&
+      !supported.some((p) => NAMED[p].test(line));
     const texts: [string, string][] = [
       ["README.md", pages["../../README.md"] ?? ""],
       ["CHANGELOG.md", changelog ?? ""],
@@ -549,11 +587,11 @@ describe("adapter status", () => {
     ];
     const found = texts.flatMap(([path, text]) =>
       statusLines(text)
-        .filter((l) => /experimental/i.test(l))
+        .filter((l) => /experimental/i.test(l) && !allowed(l))
         .map((l) => `${path}: ${l}`),
     );
     for (const { page, heading } of TABLE_PAGES) {
-      for (const provider of PROVIDERS) {
+      for (const provider of supported) {
         const { body } = tableUnder(pages[page] ?? "", heading(provider));
         for (const row of body) {
           if (/experimental/i.test(row[2] ?? "")) {

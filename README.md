@@ -15,20 +15,22 @@
 
 **[Docs](https://convex-fleet.dev)** · **[API reference](https://convex-fleet.dev/reference/)** · **[npm](https://www.npmjs.com/package/@sayedhfatimi/convex-fleet)** · **[Changelog](https://github.com/sayedhfatimi/convex-fleet/blob/main/CHANGELOG.md)**
 
-A [Convex](https://convex.dev) component that creates, tracks and deletes cloud servers and the resources around them, reserved IPs, firewalls, SSH keys and images, on Hetzner, AWS, Vultr, Linode and DigitalOcean, from your Convex functions. **It provisions and records; it doesn't run a lifecycle.** Deploying, sleeping, waking and updating stay in your app, built from its operations, and so does whatever runs on the box: your app supplies the boot script.
+A [Convex](https://convex.dev) component that creates, tracks and deletes cloud servers and the resources around them, reserved IPs, firewalls, SSH keys and images, on Hetzner, AWS, Vultr, Linode, DigitalOcean and Google Compute Engine, from your Convex functions. **It provisions and records; it doesn't run a lifecycle.** Deploying, sleeping, waking and updating stay in your app, built from its operations, and so does whatever runs on the box: your app supplies the boot script.
 
 ## Why convex-fleet
 
 - **A register of every resource.** Every create writes its row before the provider call, so nothing bills without a row, and a create whose reply was lost is found again by its token wherever the provider can carry one, never retried blindly.
 - **A sweep that deletes only what is provably yours.** Every resource its provider can label carries the deployment's fleet id. The daily sweep deletes this deployment's orphans and expired resources, and only reports everything else: other deployments' resources, unlabelled ones, missing ones. Dev's sweep can't touch prod's servers, even in one provider account.
-- **One interface over five providers**, with each provider's quirks inside its adapter: how a reserved IP binds, how a boot script is encoded, which errors mean capacity. Asking a provider for what it can't do throws, naming the capability.
-- **Declared regions with failover.** A region is an ordered list of candidates, and a create moves to the next only on a capacity or quota refusal: both on Hetzner and AWS, capacity only on Vultr, Linode and DigitalOcean. Each attempt is its own row, and every event says which id your app holds.
+- **One interface over six providers**, with each provider's quirks inside its adapter: how a reserved IP binds, how a boot script is encoded, which errors mean capacity. Asking a provider for what it can't do throws, naming the capability.
+- **Declared regions with failover.** A region is an ordered list of candidates, and a create moves to the next only on a capacity or quota refusal: both on Hetzner, AWS and GCP, capacity only on Vultr, Linode and DigitalOcean. Each attempt is its own row, and every event says which id your app holds.
 - **Firewalls and SSH keys declared once**, in code, made in each account the first time a server there needs them, and kept to their declared rules.
 - **A live catalog** of locations, server types, net prices, stock and limits, read reactively, with events when a price, a deprecation or an offer changes.
 - **A booted signal**: a single-use token each server POSTs once its boot script has run (in the body, never the URL), and an event when one never does.
 - **Adoption, usage and protection**: bring existing servers in without replacing them, count resource-hours and cost by tenant, and keep any row out of every delete.
 
-Status: supported, with the capabilities proven live listed per provider. Every adapter passed its live test against a real account on 2026-12-10. [Providers](https://convex-fleet.dev/providers/#capabilities-by-provider) marks each capability an adapter declares as proven live, unit-tested only or not enabled, and [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) gives the evidence and what is still unproven.
+Status: supported, with the capabilities proven live listed per provider. The Hetzner, AWS, Vultr, Linode and DigitalOcean adapters passed their live tests against real accounts on 2026-12-10. [Providers](https://convex-fleet.dev/providers/#capabilities-by-provider) marks each capability an adapter declares as proven live, unit-tested only or not enabled, and [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) gives the evidence and what is still unproven.
+
+The GCP adapter (Google Compute Engine) is experimental until its live test passes.
 
 The component runs in Convex's default runtime: every adapter calls its provider's HTTP API with `fetch`, with no SDK and no Node actions, and AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 

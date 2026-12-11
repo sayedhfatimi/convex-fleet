@@ -1,18 +1,21 @@
 # Providers
 
-This page lists the five providers the component ships adapters for, each one's status, what each adapter declares it can do, and which of those its live test proved. Asking a provider for something its adapter doesn't declare throws `CAPABILITY`, naming the capability: nothing is flattened or emulated.
+This page lists the six providers the component ships adapters for, each one's status, what each adapter declares it can do, and which of those its live test proved. Asking a provider for something its adapter doesn't declare throws `CAPABILITY`, naming the capability: nothing is flattened or emulated.
 
 ## Status
 
-| `provider`     | Provider        | Status    | Credentials                       |
-| -------------- | --------------- | --------- | --------------------------------- |
-| `hetzner`      | Hetzner Cloud   | supported | a project API token               |
-| `aws`          | Amazon EC2      | supported | access keys (and a session token) |
-| `vultr`        | Vultr           | supported | a personal API key                |
-| `linode`       | Linode (Akamai) | supported | a personal access token           |
-| `digitalocean` | DigitalOcean    | supported | a personal access token           |
+| `provider`     | Provider              | Status       | Credentials                              |
+| -------------- | --------------------- | ------------ | ---------------------------------------- |
+| `hetzner`      | Hetzner Cloud         | supported    | a project API token                      |
+| `aws`          | Amazon EC2            | supported    | access keys (and a session token)        |
+| `vultr`        | Vultr                 | supported    | a personal API key                       |
+| `linode`       | Linode (Akamai)       | supported    | a personal access token                  |
+| `digitalocean` | DigitalOcean          | supported    | a personal access token                  |
+| `gcp`          | Google Compute Engine | experimental | a service-account key or an access token |
 
-All five adapters are **supported, with the capabilities proven live listed per provider**. An adapter is supported once it has passed its live test against a real, throwaway account, and all five passed theirs on 2026-12-10 ([Verified live](../verified-live.md)). Passing doesn't mean every capability was proven live: [Capabilities by provider](#capabilities-by-provider) marks each one, and names what each live test left unproven.
+Hetzner, AWS, Vultr, Linode and DigitalOcean are **supported, with the capabilities proven live listed per provider**. An adapter is supported once it has passed its live test against a real, throwaway account, and those five passed theirs on 2026-12-10 ([Verified live](../verified-live.md)). Passing doesn't mean every capability was proven live: [Capabilities by provider](#capabilities-by-provider) marks each one, and names what each live test left unproven.
+
+GCP is experimental: its live test hasn't run yet, so every one of its capabilities is unit-tested only.
 
 Every adapter calls its provider's HTTP API with `fetch` in Convex's default runtime: no provider SDK and no Node actions. AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 
@@ -20,33 +23,33 @@ Every adapter calls its provider's HTTP API with `fetch` in Convex's default run
 
 The values are the adapters' own declarations, and [`capabilities`](../reference/catalog.md#capabilities) returns them at runtime. A test keeps this table equal to them.
 
-| Capability                  | `hetzner`  | `aws`        | `vultr`       | `linode`             | `digitalocean`       |
-| --------------------------- | ---------- | ------------ | ------------- | -------------------- | -------------------- |
-| `reservedIps.attach`        | `atCreate` | `afterReady` | `afterReady`  | `atCreate`           | `afterReady`         |
-| `reservedIps.pinsLocation`  | yes        | yes          | yes           | yes                  | yes                  |
-| `scope.firewall`            | `account`  | `location`   | `account`     | `account`            | `account`            |
-| `scope.sshKey`              | `account`  | `location`   | `account`     | `account`            | `account`            |
-| `firewalls.attach`          | `atCreate` | `atCreate`   | `atCreate`    | `atCreate`           | `selectorTag`        |
-| `firewalls.outbound`        | yes        | yes          | no            | yes                  | yes                  |
-| `firewalls.denyAllOutbound` | no         | yes          | no            | yes                  | yes                  |
-| `sshKeys`                   | `object`   | `object`     | `object`      | `inline`             | `object`             |
-| `images.regional`           | no         | yes          | no            | no                   | yes                  |
-| `images.copy`               | no         | `newObject`  | no            | no                   | `sameObject`         |
-| `images.snapshotReboots`    | no         | yes          | no            | no                   | no                   |
-| `power`                     | yes        | yes          | yes           | yes                  | yes                  |
-| `stock`                     | yes        | no           | yes           | yes                  | yes                  |
-| `quotas`                    | no         | yes          | no            | no                   | yes                  |
-| `prices`                    | `complete` | `bestEffort` | `complete`    | `complete`           | `complete`           |
-| `bootScript.encoding`       | `plain`    | `base64`     | `base64`      | `base64`             | `plain`              |
-| `bootScript.maxBytes`       | 32768      | 16384        | 65536         | 49149                | 65536                |
-| `bootScript.gate`           | `none`     | `none`       | `none`        | `locationCapability` | `locationCapability` |
-| `carriers.server`           | `labels`   | `tags`       | `tags`        | `tags`               | `tags`               |
-| `carriers.reservedIp`       | `labels`   | `tags`       | `name`        | `none`               | `none`               |
-| `carriers.firewall`         | `labels`   | `tags`       | `description` | `tags`               | `name`               |
-| `carriers.sshKey`           | `labels`   | `tags`       | `name`        | `none`               | `name`               |
-| `carriers.image`            | `labels`   | `tags`       | `description` | `tags`               | `name`               |
-| `failover.capacity`         | yes        | yes          | yes           | yes                  | yes                  |
-| `failover.quota`            | yes        | yes          | no            | no                   | no                   |
+| Capability                  | `hetzner`  | `aws`        | `vultr`       | `linode`             | `digitalocean`       | `gcp`         |
+| --------------------------- | ---------- | ------------ | ------------- | -------------------- | -------------------- | ------------- |
+| `reservedIps.attach`        | `atCreate` | `afterReady` | `afterReady`  | `atCreate`           | `afterReady`         | `atCreate`    |
+| `reservedIps.pinsLocation`  | yes        | yes          | yes           | yes                  | yes                  | yes           |
+| `scope.firewall`            | `account`  | `location`   | `account`     | `account`            | `account`            | `account`     |
+| `scope.sshKey`              | `account`  | `location`   | `account`     | `account`            | `account`            | `account`     |
+| `firewalls.attach`          | `atCreate` | `atCreate`   | `atCreate`    | `atCreate`           | `selectorTag`        | `selectorTag` |
+| `firewalls.outbound`        | yes        | yes          | no            | yes                  | yes                  | yes           |
+| `firewalls.denyAllOutbound` | no         | yes          | no            | yes                  | yes                  | yes           |
+| `sshKeys`                   | `object`   | `object`     | `object`      | `inline`             | `object`             | `inline`      |
+| `images.regional`           | no         | yes          | no            | no                   | yes                  | no            |
+| `images.copy`               | no         | `newObject`  | no            | no                   | `sameObject`         | no            |
+| `images.snapshotReboots`    | no         | yes          | no            | no                   | no                   | no            |
+| `power`                     | yes        | yes          | yes           | yes                  | yes                  | yes           |
+| `stock`                     | yes        | no           | yes           | yes                  | yes                  | no            |
+| `quotas`                    | no         | yes          | no            | no                   | yes                  | yes           |
+| `prices`                    | `complete` | `bestEffort` | `complete`    | `complete`           | `complete`           | `bestEffort`  |
+| `bootScript.encoding`       | `plain`    | `base64`     | `base64`      | `base64`             | `plain`              | `plain`       |
+| `bootScript.maxBytes`       | 32768      | 16384        | 65536         | 49149                | 65536                | 262144        |
+| `bootScript.gate`           | `none`     | `none`       | `none`        | `locationCapability` | `locationCapability` | `none`        |
+| `carriers.server`           | `labels`   | `tags`       | `tags`        | `tags`               | `tags`               | `labels`      |
+| `carriers.reservedIp`       | `labels`   | `tags`       | `name`        | `none`               | `none`               | `name`        |
+| `carriers.firewall`         | `labels`   | `tags`       | `description` | `tags`               | `name`               | `description` |
+| `carriers.sshKey`           | `labels`   | `tags`       | `name`        | `none`               | `name`               | `none`        |
+| `carriers.image`            | `labels`   | `tags`       | `description` | `tags`               | `name`               | `labels`      |
+| `failover.capacity`         | yes        | yes          | yes           | yes                  | yes                  | yes           |
+| `failover.quota`            | yes        | yes          | no            | no                   | no                   | yes           |
 
 What each row means:
 
@@ -68,7 +71,7 @@ Each provider's table has a row for every capability its adapter declares, in th
 - **unit-tested only**: the adapter's or the component's suite covers it, against recorded or documented replies, but no live test proved it. A `no` usually has this mark: it declares what the provider lacks, which a live test can't show.
 - **not enabled**: proven live, but switched off in 0.1.0.
 
-The failover rows say whether a refusal of that class fails over to a region's next candidate (`yes`) or not (`no`). That hop never ran live on any provider, so every failover row is unit-tested only. The matcher rows say whether a refusal of that class was recorded live and classed (capacity on Vultr, Linode and DigitalOcean) or rests on the provider's documentation (Hetzner, AWS); no quota refusal was recorded anywhere. [Failover matchers](../verified-live.md#failover-matchers) lists what each class matches. [Verified live](../verified-live.md#per-provider) gives each row's evidence, and [Gaps still to prove](../verified-live.md#gaps-still-to-prove) everything the live tests left open.
+The failover rows say whether a refusal of that class fails over to a region's next candidate (`yes`) or not (`no`). That hop never ran live on any provider, so every failover row is unit-tested only. The matcher rows say whether a refusal of that class was recorded live and classed (capacity on Vultr, Linode and DigitalOcean) or rests on the provider's documentation (Hetzner, AWS, GCP); no quota refusal was recorded anywhere. [Failover matchers](../verified-live.md#failover-matchers) lists what each class matches. [Verified live](../verified-live.md#per-provider) gives each row's evidence, and [Gaps still to prove](../verified-live.md#gaps-still-to-prove) everything the live tests left open.
 
 ### Hetzner
 
@@ -302,6 +305,48 @@ Live test: fra1, `s-1vcpu-512mb-10gb`.
 | Usage against real billing                            |                      | unit-tested only |
 
 Also not proven live: quota refusals, power, snapshots and image transfers (the rows above), a droplet's keys read back, re-creating a tag that already exists (adoption), and the text of the `422` a locked droplet answers with.
+
+### GCP
+
+Live test: not yet run.
+
+| Capability                              | Declared      | Status           |
+| --------------------------------------- | ------------- | ---------------- |
+| `reservedIps.attach`                    | `atCreate`    | unit-tested only |
+| `reservedIps.pinsLocation`              | yes           | unit-tested only |
+| `scope.firewall`                        | `account`     | unit-tested only |
+| `scope.sshKey`                          | `account`     | unit-tested only |
+| `firewalls.attach`                      | `selectorTag` | unit-tested only |
+| `firewalls.outbound`                    | yes           | unit-tested only |
+| `firewalls.denyAllOutbound`             | yes           | unit-tested only |
+| `sshKeys`                               | `inline`      | unit-tested only |
+| `images.regional`                       | no            | unit-tested only |
+| `images.copy`                           | no            | unit-tested only |
+| `images.snapshotReboots`                | no            | unit-tested only |
+| `power`                                 | yes           | unit-tested only |
+| `stock`                                 | no            | unit-tested only |
+| `quotas`                                | yes           | unit-tested only |
+| `prices`                                | `bestEffort`  | unit-tested only |
+| `bootScript.encoding`                   | `plain`       | unit-tested only |
+| `bootScript.maxBytes`                   | 262144        | unit-tested only |
+| `bootScript.gate`                       | `none`        | unit-tested only |
+| `carriers.server`                       | `labels`      | unit-tested only |
+| `carriers.reservedIp`                   | `name`        | unit-tested only |
+| `carriers.firewall`                     | `description` | unit-tested only |
+| `carriers.sshKey`                       | `none`        | unit-tested only |
+| `carriers.image`                        | `labels`      | unit-tested only |
+| `failover.capacity`                     | yes           | unit-tested only |
+| `failover.quota`                        | yes           | unit-tested only |
+| The capacity matcher                    |               | unit-tested only |
+| The quota matcher                       |               | unit-tested only |
+| The booted URL called by a real server  |               | unit-tested only |
+| A lost create reply reconciled by token |               | unit-tested only |
+| The sweep keeps to its own fleet        |               | unit-tested only |
+| Adoption                                |               | unit-tested only |
+| Protection                              |               | unit-tested only |
+| Usage against real billing              |               | unit-tested only |
+
+GCP's live test hasn't run, so no row is proven live: every one rests on the adapter's suite, against Google's documented replies.
 
 ## Notes by provider
 

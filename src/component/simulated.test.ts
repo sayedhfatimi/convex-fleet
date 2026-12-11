@@ -152,6 +152,24 @@ describe("simulated accounts", () => {
     }
   });
 
+  test("a simulated GCP account gets a placeholder access token, never a key", async () => {
+    const s = setup({
+      provider: "gcp",
+      options: { accounts: [simulated("gcp")] },
+    });
+    const seen = recordContexts("gcp", s.fake);
+    const id = await s.created();
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    expect(script.calls).toEqual([]);
+    expect(seen.length).toBeGreaterThan(0);
+    for (const call of seen) {
+      expect(call.credentials).toEqual({
+        accessToken: "simulated",
+        projectId: "simulated",
+      });
+    }
+  });
+
   test("endpoint reaches the adapter context", async () => {
     // A simulated account's endpoint, with the placeholder.
     const sim = setup({ options: { accounts: [simulated("hetzner")] } });
@@ -307,4 +325,43 @@ describe("the component's own endpoint guard", () => {
     expect(script.calls).toEqual([]);
     expect(seen).toEqual([]);
   });
+});
+
+describe("GCP credentials from the app's handle", () => {
+  const KEY = JSON.stringify({ type: "service_account", project_id: "p" });
+  for (const [what, credentials] of [
+    ["a service-account key", { serviceAccountKey: KEY }],
+    [
+      "a key with a project override",
+      { serviceAccountKey: KEY, projectId: "q" },
+    ],
+    ["an access token", { accessToken: "ya29.x", projectId: "p" }],
+  ] as const) {
+    test(`${what} reaches the adapter`, async () => {
+      const s = setup({ provider: "gcp" });
+      const seen = recordContexts("gcp", s.fake);
+      script.respond = () => credentials;
+      const id = await s.created();
+      expect(await s.row(id)).toMatchObject({ status: "created" });
+      expect(seen.map((c) => c.credentials)).toContainEqual(credentials);
+    });
+  }
+
+  for (const [what, credentials] of [
+    ["an empty key", { serviceAccountKey: "" }],
+    ["a key with an empty project", { serviceAccountKey: KEY, projectId: "" }],
+    ["an access token with no project", { accessToken: "ya29.x" }],
+    ["an empty access token", { accessToken: "", projectId: "p" }],
+  ] as const) {
+    test(`${what} fails the row CREDENTIALS`, async () => {
+      const s = setup({ provider: "gcp" });
+      script.respond = () => credentials;
+      const id = await s.created();
+      expect(await s.row(id)).toMatchObject({
+        status: "failed",
+        failure: expect.stringMatching(/^CREDENTIALS: /),
+      });
+      expect(s.fake.calls).toEqual([]);
+    });
+  }
 });

@@ -35,7 +35,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -139,7 +140,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -190,7 +192,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           candidates: Array<{
             account: string;
             location: string;
-            provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            provider:
+              "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
             serverType: string;
           }>;
           region: string;
@@ -201,7 +204,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             available: boolean | null;
             index: number;
             location: string;
-            provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            provider:
+              "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
             quotas: Array<{
               headroom: number | null;
               limit: number;
@@ -267,7 +271,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -323,7 +328,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -376,7 +382,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -430,7 +437,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -487,7 +495,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -550,7 +559,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -629,7 +639,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           pendingLocations?: Array<string>;
           protected: boolean;
-          provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+          provider:
+            "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
           providerId?: string;
           region?: string;
           reservedIp?: string;
@@ -711,7 +722,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             };
             pendingLocations?: Array<string>;
             protected: boolean;
-            provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+            provider:
+              "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
             providerId?: string;
             region?: string;
             reservedIp?: string;
@@ -742,7 +754,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -794,7 +807,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;
@@ -880,7 +894,8 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
               concurrency?: number;
               endpoint?: string;
               id: string;
-              provider: "hetzner" | "aws" | "vultr" | "linode" | "digitalocean";
+              provider:
+                "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
               simulated?: true;
             }>;
             bootDeadline?: string;

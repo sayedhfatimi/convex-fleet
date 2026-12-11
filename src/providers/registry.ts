@@ -4,6 +4,7 @@
 import type { ProviderName } from "../shared/types.js";
 import { awsAdapter } from "./aws/index.js";
 import { digitaloceanAdapter } from "./digitalocean/index.js";
+import { gcpAdapter } from "./gcp/index.js";
 import { hetznerAdapter } from "./hetzner/index.js";
 import { linodeAdapter } from "./linode/index.js";
 import type { FleetAdapter } from "./types.js";
@@ -16,6 +17,7 @@ const builtIn: Record<ProviderName, FleetAdapter> = {
   vultr: vultrAdapter,
   linode: linodeAdapter,
   digitalocean: digitaloceanAdapter,
+  gcp: gcpAdapter,
 };
 
 const registered = new Map<ProviderName, FleetAdapter>();

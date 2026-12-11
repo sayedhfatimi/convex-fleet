@@ -2,7 +2,9 @@
 
 This page says what has been checked against real providers, what each adapter's live test proved, and the gaps still to prove.
 
-**Every adapter ran its live test on 2026-12-10**, against throwaway accounts on Hetzner, AWS, Vultr, Linode and DigitalOcean: [Results](#results) says what passed, what didn't, and what was fixed. All five passed, so all five are **supported, with the capabilities proven live listed per provider**: each provider's results below mark every capability its adapter declares as proven live, unit-tested only or not enabled.
+**Five adapters ran their live tests on 2026-12-10**, against throwaway accounts on Hetzner, AWS, Vultr, Linode and DigitalOcean: [Results](#results) says what passed, what didn't, and what was fixed. All five passed, so all five are **supported, with the capabilities proven live listed per provider**: each provider's results below mark every capability its adapter declares as proven live, unit-tested only or not enabled.
+
+The sixth adapter, GCP, has not been live-tested yet: it is experimental until its live test passes, and [its results](#gcp-results-not-yet-run) mark every row unit-tested only.
 
 ## What is checked today
 
@@ -81,6 +83,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - re-creating a tag that already exists (adoption), and `?tag_name=` for an unknown tag;
   - hourly price rounding beyond the five decimals the pricing page shows;
   - the text of the `422` a locked droplet answers with.
+- **GCP:** everything: its live test hasn't run, so every row of [its results](#gcp-results-not-yet-run) is unit-tested only.
 - **The component:**
   - adoption, protection and usage against real billing, never run live;
   - the booted token's absence from a cloud deployment's request logs (the self-hosted backend probe checks the logs it can read);
@@ -127,7 +130,7 @@ Each provider's table has a row for every capability its adapter declares (the r
 - **unit-tested only**: the adapter's or the component's suite covers it, against recorded or documented replies, but this run didn't prove it;
 - **not enabled**: proven live, but switched off in 0.1.0.
 
-The failover rows show the adapter's flags: `yes` fails over on that class, `no` doesn't. Each is marked apart from its matcher. The hop to a region's next candidate never ran live on any provider, so every failover row is unit-tested only. The matcher rows say whether a refusal of that class was recorded live and classed (capacity on Vultr, Linode and DigitalOcean) or rests on the provider's documentation (Hetzner, AWS); no quota refusal was recorded anywhere ([Failover matchers](#failover-matchers)).
+The failover rows show the adapter's flags: `yes` fails over on that class, `no` doesn't. Each is marked apart from its matcher. The hop to a region's next candidate never ran live on any provider, so every failover row is unit-tested only. The matcher rows say whether a refusal of that class was recorded live and classed (capacity on Vultr, Linode and DigitalOcean) or rests on the provider's documentation (Hetzner, AWS, GCP); no quota refusal was recorded anywhere ([Failover matchers](#failover-matchers)).
 
 #### Hetzner results (hel1, cpx02)
 
@@ -394,6 +397,46 @@ Observed once, cause unclear:
 
 - **A reserved IP held for about 35 minutes.** After its droplet was destroyed, every unassign errored, and every DELETE was refused 422 or answered 204 without effect, until DigitalOcean released it 34m39s after the destroy. In the same window DigitalOcean's API misbehaved elsewhere too, so this is likely a transient on DigitalOcean's side. With the fix (unit-tested; live retest pending through the component), such a delete stays `deleting` (busy, then `deleteStuck` and a retry every 15 minutes) until the IP is gone, and the row never says `deleted` over a live IP.
 - **A key still listed about 70 s after its delete.** GET by fingerprint already answered 404, while GET by id and the key listing still showed it. A repeat delete was gone everywhere within 5 s.
+
+#### GCP results (not yet run)
+
+| Capability                              | Declared      | Status           | Evidence    |
+| --------------------------------------- | ------------- | ---------------- | ----------- |
+| `reservedIps.attach`                    | `atCreate`    | unit-tested only | not yet run |
+| `reservedIps.pinsLocation`              | yes           | unit-tested only | not yet run |
+| `scope.firewall`                        | `account`     | unit-tested only | not yet run |
+| `scope.sshKey`                          | `account`     | unit-tested only | not yet run |
+| `firewalls.attach`                      | `selectorTag` | unit-tested only | not yet run |
+| `firewalls.outbound`                    | yes           | unit-tested only | not yet run |
+| `firewalls.denyAllOutbound`             | yes           | unit-tested only | not yet run |
+| `sshKeys`                               | `inline`      | unit-tested only | not yet run |
+| `images.regional`                       | no            | unit-tested only | not yet run |
+| `images.copy`                           | no            | unit-tested only | not yet run |
+| `images.snapshotReboots`                | no            | unit-tested only | not yet run |
+| `power`                                 | yes           | unit-tested only | not yet run |
+| `stock`                                 | no            | unit-tested only | not yet run |
+| `quotas`                                | yes           | unit-tested only | not yet run |
+| `prices`                                | `bestEffort`  | unit-tested only | not yet run |
+| `bootScript.encoding`                   | `plain`       | unit-tested only | not yet run |
+| `bootScript.maxBytes`                   | 262144        | unit-tested only | not yet run |
+| `bootScript.gate`                       | `none`        | unit-tested only | not yet run |
+| `carriers.server`                       | `labels`      | unit-tested only | not yet run |
+| `carriers.reservedIp`                   | `name`        | unit-tested only | not yet run |
+| `carriers.firewall`                     | `description` | unit-tested only | not yet run |
+| `carriers.sshKey`                       | `none`        | unit-tested only | not yet run |
+| `carriers.image`                        | `labels`      | unit-tested only | not yet run |
+| `failover.capacity`                     | yes           | unit-tested only | not yet run |
+| `failover.quota`                        | yes           | unit-tested only | not yet run |
+| The capacity matcher                    |               | unit-tested only | not yet run |
+| The quota matcher                       |               | unit-tested only | not yet run |
+| The booted URL called by a real server  |               | unit-tested only | not yet run |
+| A lost create reply reconciled by token |               | unit-tested only | not yet run |
+| The sweep keeps to its own fleet        |               | unit-tested only | not yet run |
+| Adoption                                |               | unit-tested only | not yet run |
+| Protection                              |               | unit-tested only | not yet run |
+| Usage against real billing              |               | unit-tested only | not yet run |
+
+GCP's live test hasn't run: every row rests on the adapter's suite, against Google's documented replies.
 
 ### Price samples
 

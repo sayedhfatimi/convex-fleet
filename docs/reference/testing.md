@@ -11,7 +11,7 @@ export function register(
 ) {
 ```
 
-Registers the component and its six Workpools in a `convex-test` instance. It needs no Convex `ctx`; call it once per test instance.
+Registers the component and its seven Workpools in a `convex-test` instance. It needs no Convex `ctx`; call it once per test instance.
 
 **Parameters:**
 
@@ -22,7 +22,7 @@ Registers the component and its six Workpools in a `convex-test` instance. It ne
 
 **Behaviour:**
 
-- It registers the Workpools `<name>/hetzner`, `<name>/aws`, `<name>/vultr`, `<name>/linode`, `<name>/digitalocean` and `<name>/callbacks`, then the component itself under `name`.
+- It registers the Workpools `<name>/hetzner`, `<name>/aws`, `<name>/vultr`, `<name>/linode`, `<name>/digitalocean`, `<name>/gcp` and `<name>/callbacks`, then the component itself under `name`.
 - Provider calls, events and the sweep run on those Workpools in the background, as in a deployment. Use `vi.useFakeTimers()` and drain them with `await t.finishAllScheduledFunctions(vi.runAllTimers)`; that also runs the boot deadline, 15 minutes on.
 
 **Example:**

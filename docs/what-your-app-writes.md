@@ -82,7 +82,7 @@ Each method call sends the component the declarations and the handles as plain d
 
 Everything the fleet works with is declared in code, so it is reviewed in the repo like the rest of the app:
 
-- **Accounts** ([`options.accounts`](reference/fleet-client.md#optionsaccounts)): a provider account (a Hetzner project, an AWS account, a Vultr, Linode or DigitalOcean account) with an id your app chooses. A deployment may declare several per provider. Every row records the account it lives in; the sweep, the catalog, the limits and the concurrency caps all work per account. See [Accounts and credentials](accounts-and-credentials.md).
+- **Accounts** ([`options.accounts`](reference/fleet-client.md#optionsaccounts)): a provider account (a Hetzner project, an AWS account, a Vultr, Linode or DigitalOcean account, a GCP project) with an id your app chooses. A deployment may declare several per provider. Every row records the account it lives in; the sweep, the catalog, the limits and the concurrency caps all work per account. See [Accounts and credentials](accounts-and-credentials.md).
 - **Regions** ([`options.regions`](reference/fleet-client.md#optionsregions)): a name and an ordered list of candidates, each an account, a location and a server type. The component ships no region names. See [Regions and failover](regions-and-failover.md).
 - **Firewalls** ([`options.firewalls`](reference/fleet-client.md#optionsfirewalls)) and **key sets** ([`options.keySets`](reference/fleet-client.md#optionskeysets)): rules and public keys under a name, made in each account (or location) the first time a server there names them. See [Firewalls and SSH keys](firewalls-and-keys.md).
 

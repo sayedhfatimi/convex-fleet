@@ -11,19 +11,25 @@ export type ProviderName =
   | "aws"
   | "vultr"
   | "linode"
-  | "digitalocean";
+  | "digitalocean"
+  | "gcp";
 
 /**
- * The shape of each provider's credentials: an API token, or AWS-style
- * access keys. A simulated account gets the placeholder of its provider's
- * shape (`simulatedCredentials`).
+ * The shape of each provider's credentials: an API token, AWS-style access
+ * keys, or a GCP service account (its key, or an access token minted for
+ * it). A simulated account gets the placeholder of its provider's shape
+ * (`simulatedCredentials`).
  */
-export const CREDENTIAL_SHAPE: Record<ProviderName, "token" | "keys"> = {
+export const CREDENTIAL_SHAPE: Record<
+  ProviderName,
+  "token" | "keys" | "serviceAccount"
+> = {
   hetzner: "token",
   aws: "keys",
   vultr: "token",
   linode: "token",
   digitalocean: "token",
+  gcp: "serviceAccount",
 };
 
 export type ResourceKind =
@@ -35,7 +41,9 @@ export type ResourceKind =
 
 /**
  * Where a resource carries the fleet id and the row's token: k/v `labels`
- * (Hetzner) or key/value `tags` (AWS) or bare-string `tags` (DigitalOcean,
+ * (Hetzner; GCP, whose label keys are `convex-fleet-fleet` and
+ * `convex-fleet-token`, since its keys can't hold a `/`) or key/value
+ * `tags` (AWS) or bare-string `tags` (DigitalOcean,
  * Vultr, Linode); the carrier token (`cf-<fleetId>-<token>`) at the end of
  * its `name` or in its `description`; or `none`, where the provider has
  * nowhere to put it (the sweep only reports such a kind, and a direct delete
@@ -225,18 +233,32 @@ export type CredentialPurpose =
   | "quota"
   | "price";
 
-/** An API token (Hetzner, Vultr, Linode, DigitalOcean) or AWS keys. */
+/**
+ * An API token (Hetzner, Vultr, Linode, DigitalOcean), AWS keys, or a GCP
+ * service account: its JSON key file's text (`serviceAccountKey`; the
+ * project is the key's `project_id` unless `projectId` names another), or
+ * an OAuth access token the app mints itself (`accessToken`, with the
+ * project it acts on).
+ */
 export type ProviderCredentials =
   | { token: string }
-  | { accessKeyId: string; secretAccessKey: string; sessionToken?: string };
+  | { accessKeyId: string; secretAccessKey: string; sessionToken?: string }
+  | { serviceAccountKey: string; projectId?: string }
+  | { accessToken: string; projectId: string };
 
 /** The fixed placeholder a simulated account's calls get, in its provider's credential shape. */
 export function simulatedCredentials(
   provider: ProviderName,
 ): ProviderCredentials {
-  return CREDENTIAL_SHAPE[provider] === "keys"
-    ? { accessKeyId: "SIMULATED", secretAccessKey: "simulated" }
-    : { token: "simulated" };
+  const shape = CREDENTIAL_SHAPE[provider];
+  if (shape === "keys") {
+    return { accessKeyId: "SIMULATED", secretAccessKey: "simulated" };
+  }
+  // An access token, never a key: a simulated account needs no private key.
+  if (shape === "serviceAccount") {
+    return { accessToken: "simulated", projectId: "simulated" };
+  }
+  return { token: "simulated" };
 }
 
 /** What the app's `credentials` handle receives. */

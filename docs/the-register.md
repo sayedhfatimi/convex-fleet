@@ -6,10 +6,10 @@ This page covers the register: the component's table of every resource it has ma
 
 Every create writes its row first, with a fresh random token, and only then calls the provider. The resource is made carrying the deployment's fleet id and the row's token, in the place its adapter declares for that kind ([`IdCarrier`](reference/types.md#idcarrier)):
 
-- **labels** (Hetzner): `convex-fleet/fleet` and `convex-fleet/token`;
+- **labels**: `convex-fleet/fleet` and `convex-fleet/token` on Hetzner; `convex-fleet-fleet` and `convex-fleet-token` on GCP, whose label keys allow only lower-case letters, digits, `_` and `-`;
 - **tags**: the same two keys on AWS; on DigitalOcean, Vultr and Linode, whose tags are bare strings, `convex-fleet-fleet:<fleet id>` and `convex-fleet-token:<token>`;
 - **name** or **description**: `cf-<fleet id>-<token>` at the end, after your name and a hyphen;
-- **none**, where the provider has nowhere to put it (DigitalOcean's reserved IPs, Linode's for now, and Linode's inline keys, which make no object at all).
+- **none**, where the provider has nowhere to put it (DigitalOcean's reserved IPs, Linode's for now, and Linode's and GCP's inline keys, which make no object at all).
 
 So a resource whose create reply was lost can be found again by its token wherever it carries one, and nothing is ever deleted unless it carries this deployment's fleet id. Each row also keeps the fleet id and the configuration it was created under.
 

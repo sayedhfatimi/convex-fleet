@@ -34,7 +34,7 @@ export function awsKeys(ctx: AdapterContext): AwsKeys {
   if (!("accessKeyId" in c)) {
     throw new FleetError(
       "CREDENTIALS",
-      "this account's credentials are an API token; AWS needs an access key id and secret",
+      "this account's credentials are not AWS access keys; AWS needs an access key id and secret",
     );
   }
   return c;

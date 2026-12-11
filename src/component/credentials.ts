@@ -81,6 +81,14 @@ function isProviderCredentials(x: unknown): x is ProviderCredentials {
   if (typeof x !== "object" || x === null) return false;
   const c = x as Record<string, unknown>;
   if ("token" in c) return isText(c.token);
+  // GCP: the key's JSON is parsed by the adapter, not here.
+  if ("serviceAccountKey" in c) {
+    return (
+      isText(c.serviceAccountKey) &&
+      (c.projectId === undefined || isText(c.projectId))
+    );
+  }
+  if ("accessToken" in c) return isText(c.accessToken) && isText(c.projectId);
   return (
     isText(c.accessKeyId) &&
     isText(c.secretAccessKey) &&

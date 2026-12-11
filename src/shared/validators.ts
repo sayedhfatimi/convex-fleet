@@ -8,6 +8,7 @@ export const vProviderName = v.union(
   v.literal("vultr"),
   v.literal("linode"),
   v.literal("digitalocean"),
+  v.literal("gcp"),
 );
 
 export const vResourceKind = v.union(

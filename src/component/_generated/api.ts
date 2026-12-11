@@ -87,5 +87,6 @@ export const components = componentsGeneric() as unknown as {
   vultr: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"vultr">;
   linode: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"linode">;
   digitalocean: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"digitalocean">;
+  gcp: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"gcp">;
   callbacks: import("@convex-dev/workpool/_generated/component.js").ComponentApi<"callbacks">;
 };

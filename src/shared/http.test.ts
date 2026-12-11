@@ -434,4 +434,27 @@ describe("credentialSecrets", () => {
       }),
     ).toEqual(["k", "s", "t"]);
   });
+
+  test("a GCP access token", () => {
+    expect(
+      credentialSecrets({ accessToken: "ya29.tok", projectId: "proj-1" }),
+    ).toEqual(["ya29.tok"]);
+  });
+
+  test("a GCP key: its text and, when it parses, its private key", () => {
+    const pem =
+      "-----BEGIN PRIVATE KEY-----\nMIIEabc\n-----END PRIVATE KEY-----\n";
+    const key = JSON.stringify({
+      type: "service_account",
+      project_id: "proj-1",
+      private_key_id: "kid1",
+      private_key: pem,
+      client_email: "sa@proj-1.iam.gserviceaccount.com",
+    });
+    expect(credentialSecrets({ serviceAccountKey: key })).toEqual([key, pem]);
+    // A key that doesn't parse is still scrubbed whole.
+    expect(credentialSecrets({ serviceAccountKey: "{not json" })).toEqual([
+      "{not json",
+    ]);
+  });
 });

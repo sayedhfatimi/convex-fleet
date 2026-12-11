@@ -325,6 +325,36 @@ describe("envCredentials", () => {
     ).toBe(null);
   });
 
+  test("reads GCP's two credential variants", async () => {
+    process.env.GCP_KEY = '{"type":"service_account"}';
+    process.env.GCP_PROJECT = "proj-2";
+    process.env.GCP_TOKEN = "ya29.tok";
+    process.env.FLEET_ID = "dev";
+    const handler = envCredentials(
+      {
+        key: { serviceAccountKey: "GCP_KEY" },
+        keyOther: { serviceAccountKey: "GCP_KEY", projectId: "GCP_PROJECT" },
+        token: { accessToken: "GCP_TOKEN", projectId: "GCP_PROJECT" },
+      },
+      { fleetId: "FLEET_ID" },
+    );
+    const args = (account: string) =>
+      ({ account, purpose: "read", fleetId: "dev" }) as const;
+    expect(await handler({}, args("key"))).toEqual({
+      serviceAccountKey: '{"type":"service_account"}',
+    });
+    expect(await handler({}, args("keyOther"))).toEqual({
+      serviceAccountKey: '{"type":"service_account"}',
+      projectId: "proj-2",
+    });
+    expect(await handler({}, args("token"))).toEqual({
+      accessToken: "ya29.tok",
+      projectId: "proj-2",
+    });
+    delete process.env.GCP_PROJECT;
+    await expect(handler({}, args("token"))).rejects.toThrow(/GCP_PROJECT/);
+  });
+
   test("a missing variable throws naming it", async () => {
     delete process.env.HZ_TOKEN;
     process.env.FLEET_ID = "dev";

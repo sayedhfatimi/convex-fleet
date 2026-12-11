@@ -9,6 +9,7 @@ component.use(workpool, { name: "aws" });
 component.use(workpool, { name: "vultr" });
 component.use(workpool, { name: "linode" });
 component.use(workpool, { name: "digitalocean" });
+component.use(workpool, { name: "gcp" });
 component.use(workpool, { name: "callbacks" });
 
 export default component;

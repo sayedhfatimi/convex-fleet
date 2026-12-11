@@ -990,6 +990,8 @@ export type EnvCredentialsMap = Record<
   string,
   | { token: string }
   | { accessKeyId: string; secretAccessKey: string; sessionToken?: string }
+  | { serviceAccountKey: string; projectId?: string }
+  | { accessToken: string; projectId: string }
 >;
 
 /**
@@ -1035,6 +1037,20 @@ export function envCredentials(
       return value;
     };
     if ("token" in names) return { token: read(names.token) };
+    if ("serviceAccountKey" in names) {
+      return {
+        serviceAccountKey: read(names.serviceAccountKey),
+        ...(names.projectId === undefined
+          ? {}
+          : { projectId: read(names.projectId) }),
+      };
+    }
+    if ("accessToken" in names) {
+      return {
+        accessToken: read(names.accessToken),
+        projectId: read(names.projectId),
+      };
+    }
     return {
       accessKeyId: read(names.accessKeyId),
       secretAccessKey: read(names.secretAccessKey),

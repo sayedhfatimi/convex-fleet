@@ -4,7 +4,7 @@ This page covers declared accounts, the `credentials` handle that hands the comp
 
 ## Accounts
 
-An account is a provider account, declared in code with an id your app chooses and its provider: one of `hetzner`, `aws`, `vultr`, `linode` and `digitalocean`. A deployment may declare several per provider, two Hetzner projects, say:
+An account is a provider account, declared in code with an id your app chooses and its provider: one of `hetzner`, `aws`, `vultr`, `linode`, `digitalocean` and `gcp`. A deployment may declare several per provider, two Hetzner projects, say:
 
 ```ts
   accounts: [
@@ -35,7 +35,7 @@ The component calls your `credentials` handle before every provider call, with t
 - `purpose`: what the call is for (below);
 - `fleetId`: the fleet id of the configuration the job runs under.
 
-It returns the account's [`ProviderCredentials`](reference/types.md#providercredentials), `{ token }` for Hetzner, Vultr, Linode and DigitalOcean and `{ accessKeyId, secretAccessKey, sessionToken? }` for AWS, or `null` when it has none. The answer is used in memory for that one call and never written to a table, a job, a log line, an event or an error message; provider error texts are scrubbed of it before they are kept.
+It returns the account's [`ProviderCredentials`](reference/types.md#providercredentials), `{ token }` for Hetzner, Vultr, Linode and DigitalOcean, `{ accessKeyId, secretAccessKey, sessionToken? }` for AWS, and for GCP either `{ serviceAccountKey, projectId? }` or `{ accessToken, projectId }`, or `null` when it has none. The answer is used in memory for that one call and never written to a table, a job, a log line, an event or an error message; provider error texts are scrubbed of it before they are kept.
 
 `null`, an answer of the wrong shape, or a throw fails the call with `CREDENTIALS`. Whatever the handle throws is dropped, since its message might carry a secret: only the component's own text (`CREDENTIALS: credentials callback failed`) reaches the row.
 
@@ -141,6 +141,7 @@ The component calls each provider's HTTP API directly with `fetch`; there is no 
 - **Vultr:** a personal API key. Don't turn on Vultr's API IP allowlist for it: Convex's functions call out from addresses that change, so an allowlist breaks the fleet's calls at random (see [Security](security.md#provider-ip-allowlists)).
 - **Linode:** a personal access token that can read and write Linodes, IPs, firewalls and images.
 - **DigitalOcean:** a personal access token with read and write.
+- **Google Compute Engine (GCP):** a service account, as its JSON key file's text (`serviceAccountKey`), or as an OAuth access token your app mints for it (`accessToken`, with the `projectId` it acts on). With a key, the project is the key's `project_id` unless `projectId` names another.
 
 The scopes above follow each provider's documentation; the live tests (2026-12-10, [Verified live](verified-live.md)) ran with them. One gap showed: a Linode token without the account scope can't read or delete tags, so it leaves deleted resources' empty `convex-fleet-token:` tags behind ([Providers](providers/README.md#notes-by-provider)).
 
@@ -165,7 +166,7 @@ export const demoAccounts: AccountDecl[] = [
 ```
 
 - `simulated: true` and `endpoint` go together; the constructor refuses either without the other. The endpoint is any `http` or `https` URL without a query or fragment, and it must speak the provider's own API, since the provider's adapter talks to it.
-- The app's `credentials` handle is never called for a simulated account. Every call gets a fixed placeholder credential in its provider's shape instead, so no real credential can reach the stand-in.
+- The app's `credentials` handle is never called for a simulated account. Every call gets a fixed placeholder credential in its provider's shape instead, so no real credential can reach the stand-in. A simulated GCP account's placeholder is an access token, never a service-account key: a stand-in needs no private key.
 - Never point a simulated account at a real provider's API, and never use simulated accounts with real credentials: the placeholder is all a simulated account ever sends.
 - Don't reuse a simulated account's id for a real account. Its rows would then be acted on with real credentials: a later delete of an old simulated row would go to the real provider.
 

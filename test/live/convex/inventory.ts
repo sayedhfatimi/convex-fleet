@@ -83,6 +83,8 @@ export function credentialsOf(provider: ProviderName): ProviderCredentials {
       return { token: env("LINODE_TOKEN") };
     case "digitalocean":
       return { token: env("DIGITALOCEAN_TOKEN") };
+    case "gcp":
+      return { serviceAccountKey: env("GCP_SERVICE_ACCOUNT_KEY") };
   }
 }
 

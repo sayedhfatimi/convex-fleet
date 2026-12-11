@@ -71,6 +71,7 @@ export const POOLS = [
   "vultr",
   "linode",
   "digitalocean",
+  "gcp",
   "callbacks",
 ] as const;
 

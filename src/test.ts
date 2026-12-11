@@ -26,7 +26,7 @@ export { registerAdapter, resetAdapters } from "./providers/registry.js";
 const modules = import.meta.glob("./component/**/*.ts");
 
 /**
- * Register the component and its six Workpools.
+ * Register the component and its seven Workpools.
  * @param t - The test convex instance, e.g. from calling `convexTest`.
  * @param name - The name of the component, as registered in convex.config.ts.
  * @returns a component api to test via ctx.runMutation.
@@ -40,6 +40,7 @@ export function register(
   workpool.register(t, `${name}/vultr`);
   workpool.register(t, `${name}/linode`);
   workpool.register(t, `${name}/digitalocean`);
+  workpool.register(t, `${name}/gcp`);
   workpool.register(t, `${name}/callbacks`);
   return t.registerComponent(name, schema, modules) as unknown as ComponentApi;
 }

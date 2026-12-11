@@ -16,7 +16,7 @@ Your handle the component asks for credentials before every provider call. Requi
 - `purpose` ([`CredentialPurpose`](types.md#credentialpurpose)), required. What the call is for.
 - `fleetId` (`string`), required. The fleet id of the configuration the job runs under.
 
-**Returns:** the handle returns [`ProviderCredentials`](types.md#providercredentials), `{ token }` or AWS's `{ accessKeyId, secretAccessKey, sessionToken? }`, or `null` when it has none.
+**Returns:** the handle returns [`ProviderCredentials`](types.md#providercredentials), `{ token }`, AWS's `{ accessKeyId, secretAccessKey, sessionToken? }`, GCP's `{ serviceAccountKey, projectId? }` (a service-account key file's JSON text) or `{ accessToken, projectId }` (an access token your app mints), or `null` when it has none.
 
 **Behaviour:**
 
@@ -167,7 +167,7 @@ A `credentials` handler that reads each account's credentials from environment v
 
 **Parameters:**
 
-- `map` ([`EnvCredentialsMap`](types.md#envcredentialsmap)), required. For each account id, the names of the variables holding its credentials: `{ token }`, or `{ accessKeyId, secretAccessKey, sessionToken? }`.
+- `map` ([`EnvCredentialsMap`](types.md#envcredentialsmap)), required. For each account id, the names of the variables holding its credentials: `{ token }`, `{ accessKeyId, secretAccessKey, sessionToken? }`, `{ serviceAccountKey, projectId? }` or `{ accessToken, projectId }`.
 - `options` (`{ fleetId: string }`), required:
   - `fleetId` (`string`), required. The name of the variable that holds the deployment's fleet id, such as `"FLEET_ID"`.
 
