@@ -529,7 +529,9 @@ function impossible(row: Doc<"resources">, decl: FirewallDecl): string | null {
  * declaration came between, as when two app versions tick in a rollout),
  * it is not reported, and the recheck and backoff of an update the other
  * declaration queued are left as they are: when due, `recheckFirewall`
- * handles them under whichever declaration is then pushed.
+ * handles them under whichever declaration is then pushed. Until that
+ * backoff is over, nothing is written: `failure` keeps the reason that
+ * update was refused.
  */
 async function refuseForGood(
   ctx: MutationCtx,
@@ -540,6 +542,12 @@ async function refuseForGood(
 ): Promise<void> {
   const reported = row.reportedDeclHashes ?? [];
   if (reported.includes(hash)) {
+    // Another declaration's refused update is backing off: the row keeps
+    // that reason until it is due (and is not marked refused, so should
+    // that update land, nothing stale is left on it).
+    const backingOff =
+      row.updateFailures !== undefined && (row.nextCheckAt ?? 0) > Date.now();
+    if (backingOff) return;
     if (row.refusedDeclHash !== hash || row.failure !== reason) {
       await ctx.db.patch(row._id, { refusedDeclHash: hash, failure: reason });
     }

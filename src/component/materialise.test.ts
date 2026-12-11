@@ -986,6 +986,88 @@ describe("declared firewalls and key sets", () => {
     ).toHaveLength(1);
   }, 120_000);
 
+  test("in a rollout, the failure of rules backing off is not hidden by the refusal of outbound []", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    s.fake.fail("firewalls.update", 1000, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    const refused = (await s.row(fw?._id as string))?.failure;
+    expect(refused).toBeDefined();
+    expect(refused).not.toMatch(/^CAPABILITY: /);
+    // Both versions tick while the refused rules back off.
+    for (let i = 0; i < 2; i++) {
+      for (const fleet of [denyAll, egress]) {
+        await s.advance(MINUTE);
+        await s.t.run((ctx) => fleet.tick(ctx));
+        await s.settle();
+        expect((await s.row(fw?._id as string))?.failure).toEqual(refused);
+      }
+    }
+    // The rollout ends on outbound []: once the backoff is over, the row
+    // shows the refusal, and `tick` no longer rechecks it.
+    for (let i = 0; i < 20; i++) {
+      await s.advance(MINUTE);
+      await s.t.run((ctx) => denyAll.tick(ctx));
+      await s.settle();
+    }
+    const after = await s.row(fw?._id as string);
+    expect(after?.failure).toContain("can't deny all outbound");
+    expect(after?.nextCheckAt).toBeUndefined();
+    expect(
+      script.events.filter((e) => e.type === "updateRefused"),
+    ).toHaveLength(1);
+  });
+
+  test("in a rollout, rules that land after a refused send leave no stale failure", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    s.fake.fail("firewalls.update", 1, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    // The backoff runs out: the rules are queued again, the other version
+    // ticks before they are sent, and then they are taken.
+    await s.advance(UPDATE_GUARD_MS);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(2);
+    const after = await s.row(fw?._id as string);
+    expect(after?.failure ?? "").not.toMatch(/^credentials: /);
+  });
+
   test("a declared name too long for a name carrier is refused before any write", async () => {
     const s = setup({
       capabilities: { carriers: { firewall: "name", sshKey: "name" } },
