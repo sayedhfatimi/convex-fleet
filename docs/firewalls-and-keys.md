@@ -63,7 +63,7 @@ How a firewall reaches a server is the adapter's business: named in the create o
 
 Change a firewall's rules in the declarations and deploy: the next [`tick`](reference/background.md#tick) finds every copy made from an older declaration and updates its rules at the provider. An update the provider refuses is noted on the row's `failure` and retried with a growing pause, up to an hour apart, until it lands. One that can never land, because the provider lacks what the declaration needs (a Hetzner firewall already made, then declared with `outbound: []`; a Vultr firewall then declared with `outbound`), is not sent at all: the row keeps its rules, its `failure` says why (`CAPABILITY: this provider can't deny all outbound (firewalls.outbound), …`), `tick` stops retrying it, and an [`updateRefused`](events.md#every-event) event is raised once. It is tried again only when the firewall's declaration changes: give it outbound rules again, or declare a new firewall. An adopted firewall's rules are never rewritten: they are its owner's ([Adoption](adoption.md)).
 
-While two deployed versions of the app with different rules for one firewall both run (a rollout), each one's calls queue an update back to its own rules, so the rules flap until the old version stops calling. Finish a rollout before you judge a firewall's rules.
+While two deployed versions of the app with different rules for one firewall both run (a rollout), each one's calls queue an update back to its own rules, so the rules flap until the old version stops calling. Finish a rollout before you judge a firewall's rules. If one version declares rules the provider can't take, its `updateRefused` is raised once, not on each of its calls.
 
 ## Never deleted while a row registers them
 
