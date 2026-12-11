@@ -2,10 +2,16 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
 import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
+import type { Fleet } from "../client/index.js";
 import { FAKE_ERRORS, type FakeCall } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
-import type { FirewallDecl, FleetOptions } from "../shared/types.js";
+import type {
+  FirewallDecl,
+  FleetConfig,
+  FleetOptions,
+} from "../shared/types.js";
 import { internal } from "./_generated/api.js";
+import { UPDATE_GUARD_MS } from "./materialise.js";
 
 // Each test drives whole pools through fake time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -54,6 +60,42 @@ const WEB: FirewallDecl = {
   name: "web",
   inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
 };
+
+const SSH: FirewallDecl = {
+  name: "ssh",
+  inbound: [{ protocol: "tcp", ports: "22", sources: ["10.0.0.0/8"] }],
+};
+
+type Scheduling = {
+  scheduler: {
+    runAfter(ms: number, ref: unknown, args: unknown): Promise<unknown>;
+  };
+};
+
+/** Records a fleet's config as a create or tick would, without its firewall check; returns its hash. */
+async function recordWithoutTick(s: Setup, fleet: Fleet): Promise<string> {
+  // Function handles need a live function context.
+  const config = await s.t.run(() =>
+    (fleet as unknown as { config(): Promise<FleetConfig> }).config(),
+  );
+  await s.inComponent((ctx) =>
+    ctx.db.insert("config", {
+      hash: config.hash,
+      config,
+      updatedAt: Date.now(),
+    }),
+  );
+  return config.hash;
+}
+
+/** Queues a firewall row's rules update under a config, as `enqueueUpdate` does. */
+function queueUpdate(ctx: unknown, rowId: string, configHash: string) {
+  return (ctx as Scheduling).scheduler.runAfter(
+    0,
+    internal.materialise.update,
+    { rowId, configHash },
+  );
+}
 
 /** Hetzner's firewalls: outbound rules, but no deny-all. */
 const HETZNER_FIREWALLS = {
@@ -561,17 +603,56 @@ describe("declared firewalls and key sets", () => {
     expect(refused).toEqual([
       { type: "updateRefused", id: fw?._id, reason: after?.failure },
     ]);
-    // A create pushes the config too.
-    await s
-      .created({ firewalls: ["web"], name: "web-2" }, denyAll)
-      .catch(() => {});
-    await s.t.run((ctx) => denyAll.tick(ctx));
+    // A create pushes the config too, here one naming another firewall
+    // (one naming "web" is refused before it records anything).
+    const withSsh = s.makeFleet({
+      firewalls: [{ ...WEB, outbound: [] }, SSH],
+    });
+    const other = await s.created(
+      { firewalls: ["ssh"], name: "web-2" },
+      withSsh,
+    );
+    expect(await s.row(other)).toMatchObject({ status: "created" });
+    await s.t.run((ctx) => withSsh.tick(ctx));
     await s.settle();
     expect(
       script.events.filter((e) => e.type === "updateRefused"),
     ).toHaveLength(1);
     expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
   }, 180_000);
+
+  test.each([
+    ["its current rules", WEB],
+    [
+      "other rules it can take",
+      {
+        ...WEB,
+        outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+      } satisfies FirewallDecl,
+    ],
+  ])(
+    "a rollout alternating outbound [] with %s reports the refusal once",
+    async (_, valid) => {
+      const s = setup({
+        capabilities: HETZNER_FIREWALLS,
+        options: { firewalls: [WEB] },
+      });
+      await s.created({ firewalls: ["web"] });
+      const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+      const other = s.makeFleet({ firewalls: [valid] });
+      // Two deployed versions of the app, each ticking.
+      for (let i = 0; i < 10; i++) {
+        for (const fleet of [denyAll, other]) {
+          await s.t.run((ctx) => fleet.tick(ctx));
+          await s.settle();
+          await s.advance(MINUTE);
+        }
+      }
+      expect(
+        script.events.filter((e) => e.type === "updateRefused"),
+      ).toHaveLength(1);
+    },
+  );
 
   test("a refused firewall is updated once its declaration changes to one the provider can take", async () => {
     const s = setup({
@@ -603,13 +684,16 @@ describe("declared firewalls and key sets", () => {
     expect(after?.failure).toBeUndefined();
     expect(after?.declHash).not.toEqual(fw?.declHash);
     expect(after?.nextCheckAt).toBeUndefined();
-    // Declaring outbound [] again is a change: refused and reported again.
+    // Declaring outbound [] again is refused again, but was reported already.
     await s.t.run((ctx) => denyAll.tick(ctx));
     await s.settle();
     expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
+    expect((await s.row(fw?._id as string))?.failure).toContain(
+      "can't deny all outbound",
+    );
     expect(
       script.events.filter((e) => e.type === "updateRefused"),
-    ).toHaveLength(2);
+    ).toHaveLength(1);
   });
 
   test("a firewall redeclared with outbound rules where the provider takes none is refused once", async () => {
@@ -687,8 +771,9 @@ describe("declared firewalls and key sets", () => {
     ).toHaveLength(1);
   });
 
-  test("an update already queued for a declaration the provider can't take is not sent", async () => {
-    // As 0.1.2 left it: the update queued, the adapter refusing it each time.
+  test("an update already queued for a declaration the provider can't take is not sent, and tick reports it once", async () => {
+    // As 0.1.2 left it: the config recorded, the update queued and backing
+    // off, the adapter refusing it each time.
     const s = setup({
       capabilities: HETZNER_FIREWALLS,
       options: { firewalls: [WEB] },
@@ -696,42 +781,72 @@ describe("declared firewalls and key sets", () => {
     await s.created({ firewalls: ["web"] });
     const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
     const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
-    // Records the config; then the row is put back as 0.1.2 left it.
-    await s.t.run((ctx) => denyAll.tick(ctx));
-    await s.settle();
-    const configs = (await s.rows("config")) as unknown as {
-      hash: string;
-      config: { firewalls?: FirewallDecl[] };
-    }[];
-    const configHash = configs.find((c) =>
-      c.config.firewalls?.some((f) => f.outbound !== undefined),
-    )?.hash;
-    expect(configHash).toBeDefined();
-    type Scheduling = {
-      scheduler: {
-        runAfter(ms: number, ref: unknown, args: unknown): Promise<unknown>;
-      };
-    };
+    const configHash = await recordWithoutTick(s, denyAll);
     await s.inComponent(async (ctx) => {
       await ctx.db.patch(fw?._id as string, {
-        refusedDeclHash: undefined,
         failure:
           "CAPABILITY: Hetzner firewalls can't deny all outbound traffic",
         updateFailures: 3,
         nextCheckAt: Date.now() + HOUR,
       });
-      await (ctx as unknown as Scheduling).scheduler.runAfter(
-        0,
-        internal.materialise.update,
-        { rowId: fw?._id, configHash },
-      );
+      await queueUpdate(ctx, fw?._id as string, configHash);
     });
+    await s.settle();
+    expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
+    // The job only stands down; the next config push reports it.
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    await s.t.run((ctx) => denyAll.tick(ctx));
     await s.settle();
     expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
     const after = await s.row(fw?._id as string);
     expect(after?.failure).toContain("can't deny all outbound");
     expect(after?.nextCheckAt).toBeUndefined();
     expect(after?.updateFailures).toBeUndefined();
+    expect(
+      script.events.filter((e) => e.type === "updateRefused"),
+    ).toHaveLength(1);
+  });
+
+  test("a job queued for a declaration since replaced reports nothing, and the new one is applied", async () => {
+    // A resolve queues an update under the config it carried (force), with
+    // the in-flight guard set; the app then declares rules it can take.
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const stale = await recordWithoutTick(s, denyAll);
+    await s.inComponent(async (ctx) => {
+      await ctx.db.patch(fw?._id as string, {
+        nextCheckAt: Date.now() + UPDATE_GUARD_MS,
+      });
+      await queueUpdate(ctx, fw?._id as string, stale);
+    });
+    const egress: FirewallDecl = {
+      ...WEB,
+      outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+    };
+    const fixed = s.makeFleet({ firewalls: [egress] });
+    // The push is guarded by the queued job, so it queues nothing itself.
+    await s.t.run((ctx) => fixed.tick(ctx));
+    await s.settle();
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
+    expect((await s.row(fw?._id as string))?.failure).toBeUndefined();
+    // The next push applies the declaration at once.
+    await s.t.run((ctx) => fixed.tick(ctx));
+    await s.settle();
+    const updates = callsOf(s.fake, "firewalls.update");
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.args[1]).toEqual({
+      inbound: egress.inbound,
+      outbound: egress.outbound,
+    });
+    expect((await s.row(fw?._id as string))?.failure).toBeUndefined();
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
   });
 
   test("a declared name too long for a name carrier is refused before any write", async () => {

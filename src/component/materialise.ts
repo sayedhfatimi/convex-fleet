@@ -58,6 +58,8 @@ import { lacking } from "./pinning.js";
  */
 export const UPDATE_GUARD_MS = 5 * 60_000;
 export const UPDATE_BACKOFF_MAX_MS = 60 * 60_000;
+/** Refused declarations a firewall row remembers having reported (`reportedDeclHashes`). */
+export const REPORTED_MAX = 10;
 /** Rows read per declared object (newest first); history past this is not looked at. */
 const GROUP_SCAN = 50;
 
@@ -447,9 +449,10 @@ async function syncFirewalls(
  * Brings a firewall row (this fleet's, not adopted) to its declaration
  * (`hash`, its `firewallHash`). Already there: nothing to send, and a
  * refusal it carried is cleared. A declaration its provider can never take
- * (`lacking`): not sent, the reason on `failure`, no recheck, and
- * `updateRefused` raised once per declaration (`refusedDeclHash`). Else
- * the update is queued (`enqueueUpdate`).
+ * (`lacking`): not sent, the reason on `failure`, no recheck
+ * (`refusedDeclHash`), and `updateRefused` raised once per declaration
+ * (`reportedDeclHashes`). Else the update is queued (`enqueueUpdate`).
+ * Only here, under the config the app is pushing, is a refusal reported.
  */
 async function toDeclaration(
   ctx: MutationCtx,
@@ -498,19 +501,21 @@ function impossible(row: Doc<"resources">, decl: FirewallDecl): string | null {
 
 /**
  * Stops a firewall's rules update that can never succeed: the reason on
- * `failure`, no recheck by `tick`, and `updateRefused`, raised only the
- * first time this declaration (`hash`) is refused.
+ * `failure`, no recheck by `tick`, and `updateRefused`, raised only if
+ * this declaration (`hash`) was not reported before.
  */
 async function refuseForGood(
   ctx: MutationCtx,
   row: Doc<"resources">,
-  config: FleetConfig | null,
+  config: FleetConfig,
   hash: string,
   reason: string,
 ): Promise<void> {
-  const first = row.refusedDeclHash !== hash;
+  const reported = row.reportedDeclHashes ?? [];
+  const first = !reported.includes(hash);
   if (
     !first &&
+    row.refusedDeclHash === hash &&
     row.failure === reason &&
     row.nextCheckAt === undefined &&
     row.updateFailures === undefined
@@ -522,6 +527,9 @@ async function refuseForGood(
     failure: reason,
     nextCheckAt: undefined,
     updateFailures: undefined,
+    ...(first
+      ? { reportedDeclHashes: [...reported, hash].slice(-REPORTED_MAX) }
+      : {}),
   });
   if (!first) return;
   console.warn(
@@ -606,18 +614,21 @@ export const setDeclHash = internalMutation({
 });
 
 /**
- * A rules update the action found its provider can never take (one queued
- * before the declaration was checked): stopped and reported as
- * `toDeclaration` does.
+ * A queued rules update the action found its provider can never take
+ * (queued before the declaration was checked, as by a resolve, or by
+ * 0.1.2). Its config may no longer be the app's, so it reports nothing
+ * and sets no `failure`: it only lifts the in-flight guard, so the next
+ * config push (`toDeclaration`) handles the row under the app's current
+ * declaration, refusing and reporting it there if it still can't be
+ * taken.
  */
-export const refuseUpdate = internalMutation({
-  args: { ...vJob, declHash: v.string(), reason: v.string() },
+export const updateNotSent = internalMutation({
+  args: vJob,
   returns: v.null(),
-  handler: async (ctx, { rowId, configHash, declHash, reason }) => {
+  handler: async (ctx, { rowId }) => {
     const row = await ctx.db.get(rowId);
     if (row?.status !== "created") return null;
-    const config = await configByHash(ctx, configHash);
-    await refuseForGood(ctx, row, config, declHash, reason);
+    await ctx.db.patch(rowId, { nextCheckAt: undefined });
     return null;
   },
 });
@@ -656,7 +667,7 @@ export const updateRefused = internalMutation({
  * materialised firewall, after checking it is this deployment's. Nothing to
  * do when its `declHash` already matches, the firewall is no longer
  * declared, or it is adopted (an adopted firewall's rules are the owner's). Rules its provider can never take are not sent
- * (`refuseUpdate`). A refusal is noted on the row, and `tick` tries again.
+ * (`updateNotSent`). A refusal is noted on the row, and `tick` tries again.
  */
 export const update = internalAction({
   args: vJob,
@@ -682,13 +693,8 @@ export const update = internalAction({
     const adapter = adapterFor(row.provider);
     const group = adapter.firewalls;
     if (!group) return null;
-    const reason = impossible(row, decl);
-    if (reason !== null) {
-      await ctx.runMutation(internal.materialise.refuseUpdate, {
-        ...job,
-        declHash,
-        reason,
-      });
+    if (impossible(row, decl) !== null) {
+      await ctx.runMutation(internal.materialise.updateNotSent, job);
       return null;
     }
     const requeue = (runAfter: number) =>

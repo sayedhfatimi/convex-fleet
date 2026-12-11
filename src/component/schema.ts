@@ -42,11 +42,16 @@ export default defineSchema({
     updateFailures: v.optional(v.number()),
     /**
      * The `declHash` of a firewall declaration whose rules update can never
-     * succeed (its provider lacks a capability it needs): not sent, reported
-     * once (`updateRefused`), and not tried again until the declaration
-     * changes.
+     * succeed (its provider lacks a capability it needs): not sent, and not
+     * tried again until the declaration changes.
      */
     refusedDeclHash: v.optional(v.string()),
+    /**
+     * The declarations (`declHash`es) already reported with `updateRefused`,
+     * the latest `REPORTED_MAX`: each is reported once, even when another
+     * declaration came between (two app versions ticking in a rollout).
+     */
+    reportedDeclHashes: v.optional(v.array(v.string())),
     region: v.optional(v.string()),
     providerId: v.optional(v.string()),
     ip: v.optional(v.string()),
