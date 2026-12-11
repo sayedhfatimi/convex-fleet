@@ -89,6 +89,62 @@ describe("images.snapshot", () => {
     });
   });
 
+  test("an operation that ends in its own error throws it, never pending", async () => {
+    const { ctx } = stub([
+      { method: "GET", path: INSTANCE, reply: "instancesGet" },
+      {
+        method: "POST",
+        path: "global/images",
+        query: { forceCreate: "true" },
+        body: {
+          name: NAME,
+          sourceDisk:
+            "zones/us-central1-a/disks/web-1-cf-fleeta-srvtokenabcdefgh",
+          labels: LABELS,
+        },
+        reply: doneOp({}, "op-img", {
+          httpErrorStatusCode: 403,
+          error: {
+            errors: [
+              { code: "QUOTA_EXCEEDED", message: "Quota 'IMAGES' exceeded." },
+            ],
+          },
+        }),
+      },
+    ]);
+    await expect(images.snapshot(ctx, snapshotInput)).rejects.toMatchObject({
+      code: "QUOTA_EXCEEDED",
+    });
+  });
+
+  test("a failed read after the image is made leaves it pending", async () => {
+    const { ctx } = stub([
+      { method: "GET", path: INSTANCE, reply: "instancesGet" },
+      {
+        method: "POST",
+        path: "global/images",
+        query: { forceCreate: "true" },
+        body: {
+          name: NAME,
+          sourceDisk:
+            "zones/us-central1-a/disks/web-1-cf-fleeta-srvtokenabcdefgh",
+          labels: LABELS,
+        },
+        reply: doneOp({}, "op-img"),
+      },
+      {
+        method: "GET",
+        path: `global/images/${NAME}`,
+        status: 404,
+        reply: googleError(404, "notFound", "not yet"),
+      },
+    ]);
+    expect(await images.snapshot(ctx, snapshotInput)).toMatchObject({
+      providerId: NAME,
+      state: "pending",
+    });
+  });
+
   test("a server with no boot disk is refused before the insert", async () => {
     const { ctx } = stub([
       {
@@ -141,6 +197,30 @@ describe("images reads and writes", () => {
     expect((await images.findByToken(ctx, T_IMG))?.providerId).toBe(NAME);
   });
 
+  test("findByToken reads unfiltered if Google refuses the filter; the name's carrier stands in for missing labels", async () => {
+    const filter = `labels.convex-fleet-token = "${T_IMG}"`;
+    const unlabelled = { ...(fx("imagesGet") as object), labels: undefined };
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "global/images",
+        query: { maxResults: "500", filter },
+        status: 400,
+        reply: googleError(400, "invalid", "Invalid value for field 'filter'"),
+      },
+      {
+        method: "GET",
+        path: "global/images",
+        query: { maxResults: "500" },
+        reply: { kind: "compute#imageList", items: [unlabelled] },
+      },
+    ]);
+    expect(await images.findByToken(ctx, T_IMG)).toMatchObject({
+      providerId: NAME,
+      carrier: { fleetId: FLEET, token: T_IMG },
+    });
+  });
+
   test("delete; setCarrier keeps other labels and sends the fingerprint", async () => {
     const { ctx } = stub([
       {
@@ -183,6 +263,19 @@ describe("images reads and writes", () => {
 });
 
 describe("images.resolveBase", () => {
+  test("a reply naming no image is a malformed reply", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "/compute/v1/projects/debian-cloud/global/images/family/debian-12",
+        reply: { kind: "compute#image" },
+      },
+    ]);
+    await expect(
+      images.resolveBase(ctx, "debian-cloud/debian-12", "us-central1-a"),
+    ).rejects.toMatchObject({ code: "malformed_reply" });
+  });
+
   test("<project>/<family> resolves through getFromFamily to the image's path", async () => {
     const { ctx } = stub([
       {
@@ -198,7 +291,7 @@ describe("images.resolveBase", () => {
 
   test("a ref without exactly one / is VALIDATION", async () => {
     const { ctx } = stub([]);
-    for (const ref of ["debian-12", "a/b/c", "/x", "a/../b"]) {
+    for (const ref of ["debian-12", "a/b/c", "/x", "../b", "a/.."]) {
       await expect(
         images.resolveBase(ctx, ref, "us-central1-a"),
         ref,

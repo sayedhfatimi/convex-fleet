@@ -275,6 +275,27 @@ describe("listings", () => {
     ).toEqual({ items: [{ name: "a" }, { name: "b" }], cursor: "n" });
   });
 
+  test("a scope warning UNREACHABLE is no empty scope", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "aggregated/instances",
+        query: { maxResults: "500", returnPartialSuccess: "true" },
+        reply: {
+          kind: "compute#instanceAggregatedList",
+          items: {
+            "zones/us-east1-c": {
+              warning: { code: "UNREACHABLE", message: "unreachable" },
+            },
+          },
+        },
+      },
+    ]);
+    expect(
+      await thrown(aggregatedPage(ctx, "aggregated/instances", "instances")),
+    ).toMatchObject({ code: "incomplete_listing" });
+  });
+
   test("an aggregated page with unreachable scopes is transient, never part of a list", async () => {
     const reply = {
       items: { "zones/us-central1-a": { instances: [] } },

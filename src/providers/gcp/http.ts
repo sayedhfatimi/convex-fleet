@@ -240,14 +240,19 @@ export async function aggregatedPage<T>(
     throw malformedReply(`GET ${path}: not an aggregated list`);
   }
   const items: T[] = [];
-  const scopes = isObject(body.items) ? Object.values(body.items) : [];
-  for (const scope of scopes) {
-    const list = (scope as Record<string, unknown> | null)?.[key];
-    if (Array.isArray(list)) items.push(...(list as T[]));
-  }
   const unreachable = Array.isArray(body.unreachables)
     ? body.unreachables.filter((u): u is string => typeof u === "string")
     : [];
+  const scopes = isObject(body.items) ? Object.entries(body.items) : [];
+  for (const [name, scope] of scopes) {
+    const s = isObject(scope) ? scope : {};
+    // A scope with no results says so in a warning; one Google couldn't
+    // reach says `UNREACHABLE`, which is no empty scope.
+    const warning = isObject(s.warning) ? s.warning : undefined;
+    if (warning?.code === "UNREACHABLE") unreachable.push(name);
+    const list = s[key];
+    if (Array.isArray(list)) items.push(...(list as T[]));
+  }
   if (unreachable.length > 0) {
     const what = `GET ${path}: ${unreachable.slice(0, 5).join(", ")} unreachable`;
     completeItems({ items, complete: false }, what);

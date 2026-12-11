@@ -1,4 +1,5 @@
 import { isProviderCallError } from "../../shared/classify.js";
+import { malformedReply } from "../../shared/paging.js";
 import {
   carrierFromLabels,
   carrierToken,
@@ -6,6 +7,7 @@ import {
   GCP_LABEL_KEYS,
   GCP_LABEL_TOKEN,
   nameWithCarrier,
+  parseCarrier,
 } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type {
@@ -57,6 +59,8 @@ const STATE: Record<string, ImageState> = {
 
 export function toImage(r: RawImage): ProviderImage {
   const labels = { ...(r.labels ?? {}) };
+  // Labels at insert are UNVERIFIED (plan Contract 9): the name's carrier
+  // stands in where they are missing.
   const image: ProviderImage = {
     providerId: r.name,
     name: r.name,
@@ -64,7 +68,9 @@ export function toImage(r: RawImage): ProviderImage {
       r.status !== undefined && Object.hasOwn(STATE, r.status)
         ? (STATE[r.status] as ImageState)
         : "other",
-    carrier: carrierFromLabels(labels, GCP_LABEL_KEYS),
+    carrier:
+      carrierFromLabels(labels, GCP_LABEL_KEYS) ??
+      (labels[GCP_LABEL_FLEET] === undefined ? parseCarrier(r.name) : null),
     labels,
   };
   const createdAt = timeOf(r.creationTimestamp);
@@ -128,7 +134,21 @@ export const images: NonNullable<FleetAdapter["images"]> = {
         labels,
       };
     }
-    return toImage(await compute<RawImage>(ctx, "GET", imagePath(name)));
+    const made: ProviderImage = {
+      providerId: name,
+      name,
+      state: "pending",
+      carrier: { fleetId: i.fleetId, token: i.token },
+      labels,
+    };
+    // The image is made: a read that fails now leaves it pending, read
+    // again later, never a failed create.
+    try {
+      return toImage(await compute<RawImage>(ctx, "GET", imagePath(name)));
+    } catch (e) {
+      if (isProviderCallError(e)) return made;
+      throw e;
+    }
   },
 
   async get(ctx: AdapterContext, id: string) {
@@ -208,7 +228,12 @@ export const images: NonNullable<FleetAdapter["images"]> = {
       `global/images/family/${family}`,
       { project },
     );
-    const name = gcpName(lastSegment(raw.selfLink) ?? raw.name);
-    return `projects/${project}/global/images/${name}`;
+    const found =
+      lastSegment(raw?.selfLink) ??
+      (typeof raw?.name === "string" ? raw.name : undefined);
+    if (found === undefined) {
+      throw malformedReply(`GET ${project}/global/images/family: no image`);
+    }
+    return `projects/${project}/global/images/${gcpName(found)}`;
   },
 };
