@@ -20,6 +20,7 @@ import {
   lastSegment,
   listPage,
   MAX_RESULTS,
+  orNull,
   regionOf,
   regionOfLocation,
   seg,
@@ -352,11 +353,12 @@ export const catalog: FleetAdapter["catalog"] = {
   /**
    * A zone's (or a region's) region quotas, from `regions.get` (`CPUS`,
    * `INSTANCES`, `IN_USE_ADDRESSES`, …): the component stores them at each
-   * candidate zone, so every zone of a region shows the same headroom.
-   * Read once per region for one adapter context (one sync). A reply with
-   * `quotaStatusWarning` (Google couldn't read them), or a location that is
-   * no zone or region, is warned and answers nothing, so the last rows
-   * synced stay and the next location is still read.
+   * candidate and catalog location, so every zone of a region shows the
+   * same headroom. Read once per region for one adapter context (one
+   * sync). A reply with `quotaStatusWarning` (Google couldn't read them), a
+   * region Google doesn't have, or a location that is no zone or region,
+   * is warned and answers nothing, so the last rows synced stay and the
+   * next location is still read.
    */
   async locationQuotas(ctx, location) {
     let region: string;
@@ -392,7 +394,12 @@ async function readRegionQuotas(
   ctx: AdapterContext,
   region: string,
 ): Promise<CatalogQuota[]> {
-  const body = await compute<unknown>(ctx, "GET", `regions/${region}`);
+  const body = await orNull(compute<unknown>(ctx, "GET", `regions/${region}`));
+  if (body === null) {
+    // A zone-shaped typo (`us-centrl1-a`): warned, so the rest are read.
+    ctx.warn(`GCP has no region ${region}; its quotas are not read`);
+    return [];
+  }
   if (isObject(body) && body.quotaStatusWarning !== undefined) {
     const w = body.quotaStatusWarning;
     const code = isObject(w) && typeof w.code === "string" ? w.code : "no code";

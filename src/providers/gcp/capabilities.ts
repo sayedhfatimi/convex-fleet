@@ -30,9 +30,9 @@ export const GCP_CAPABILITIES: Capabilities = deepFreeze({
   power: true,
   // GCP has no stock signal: the catalog says `null`.
   stock: false,
-  // `projects.get`'s project-wide quotas, read once account-wide, and each
-  // candidate zone's region quotas (`regions.get`, `catalog.locationQuotas`,
-  // since 0.3.0), stored at the zone.
+  // `projects.get`'s project-wide quotas, read once account-wide, and the
+  // region quotas of each candidate and catalog location (`regions.get`,
+  // `catalog.locationQuotas`, since 0.3.0), stored at that location.
   quotas: true,
   // Built from the Cloud Billing Catalog's per-family core and RAM SKUs:
   // a type without one unambiguous price per region gets none.

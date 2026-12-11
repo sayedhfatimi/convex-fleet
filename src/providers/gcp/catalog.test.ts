@@ -25,7 +25,13 @@
  *   with its 113 region quotas.
  */
 import { describe, expect, test } from "vitest";
-import { type Expected, fx, PROJECT, stub } from "../../../test/gcp.js";
+import {
+  type Expected,
+  fx,
+  googleError,
+  PROJECT,
+  stub,
+} from "../../../test/gcp.js";
 import { MAY_BE_INCOMPLETE } from "../../shared/paging.js";
 import type { CatalogType } from "../types.js";
 import { catalog, TYPES_PAGE_CAP } from "./catalog.js";
@@ -563,6 +569,24 @@ describe("locationQuotas", () => {
       expect.stringContaining('"loc-a" is not a GCP zone or region'),
     ]);
     // The next location is still read.
+    expect(await read(ctx, "us-central1-a")).toHaveLength(113);
+    expect(left()).toBe(0);
+  });
+
+  test("a region Google doesn't know (a typo'd zone) is warned and skipped; the next is still read", async () => {
+    const { ctx, warnings, left } = stub([
+      {
+        method: "GET",
+        path: "regions/us-centrl1",
+        status: 404,
+        reply: googleError(404, "notFound", "The resource was not found"),
+      },
+      region("us-central1", "regionsGet.recorded"),
+    ]);
+    expect(await read(ctx, "us-centrl1-a")).toEqual([]);
+    expect(warnings).toEqual([
+      expect.stringContaining("GCP has no region us-centrl1"),
+    ]);
     expect(await read(ctx, "us-central1-a")).toHaveLength(113);
     expect(left()).toBe(0);
   });
