@@ -92,7 +92,11 @@ export function candidateSupports(caps: Capabilities, need: Needs): boolean {
  * where the image is held but not yet usable (`pending`: still being made,
  * copied or transferred; `"any"`: everywhere, an image not yet available
  * at all), and which provider image id serves each usable location
- * (`images`; `"*"`: any).
+ * (`images`; `"*"`: any). A reserved IP's pin may also take any location
+ * of a region (`region`: its name, and the adapter's map from a location
+ * to its region), where the provider binds an address anywhere in its
+ * region. Pins live inside one mutation and are never stored or returned,
+ * so `region.of` may be a function.
  */
 export type Pin = {
   what: string;
@@ -100,6 +104,7 @@ export type Pin = {
   locations: string[] | null;
   pending?: string[] | "any";
   images?: Record<string, string>;
+  region?: { name: string; of: (location: string) => string | null };
 };
 
 export type Pins = {
@@ -139,7 +144,9 @@ const MAKING = new Set(["requested", "creating", "unknown"]);
  * The pins of a create naming a reserved IP (its row id) and an image (a
  * registered image's row id; anything else is a provider image id and pins
  * nothing). A reserved IP pins its account, and its location where the
- * provider's IPs pin one (`reservedIps.pinsLocation`). An image pins its
+ * provider's IPs pin one (`reservedIps.pinsLocation`); where the adapter
+ * also maps a location to its region (`reservedIps.regionOf`, GCP) and
+ * knows the IP's, any location of that region. An image pins its
  * account, and where the provider makes images regional, the locations it
  * is held in: its own (`imageLocations` for a `sameObject` image), and its
  * `newObject` copies' (the rows of its `group`). A location counts only
@@ -161,11 +168,24 @@ export async function pinsFor(
       invalid(`reserved IP ${a.reservedIp} is ${ip.status}, not created`);
     }
     out.ipRow = ip;
-    const ips = adapterFor(ip.provider).capabilities.reservedIps;
+    const adapter = adapterFor(ip.provider);
+    const ips = adapter.capabilities.reservedIps;
+    const pinsLocation = ips !== false && ips.pinsLocation;
+    const region = pinsLocation
+      ? (adapter.reservedIps?.regionOf?.(ip.location) ?? null)
+      : null;
     out.pins.push({
       what: `reserved IP ${a.reservedIp}`,
       account: ip.account,
-      locations: ips !== false && ips.pinsLocation ? [ip.location] : null,
+      locations: pinsLocation ? [ip.location] : null,
+      ...(region === null
+        ? {}
+        : {
+            region: {
+              name: region,
+              of: (l: string) => adapter.reservedIps?.regionOf?.(l) ?? null,
+            },
+          }),
     });
   }
   if (a.image !== undefined) {
@@ -253,6 +273,9 @@ async function imagePin(
 function fitOne(p: Pin, c: { account: string; location: string }): Fit {
   if (p.account !== c.account) return "pinned";
   if (p.locations === null || p.locations.includes(c.location)) return "ok";
+  if (p.region !== undefined && p.region.of(c.location) === p.region.name) {
+    return "ok";
+  }
   if (p.pending === "any" || p.pending?.includes(c.location)) {
     return "unusable";
   }
@@ -303,7 +326,9 @@ export function assertAllowed(
     const where =
       p.locations === null
         ? `account ${p.account}`
-        : `account ${p.account} in ${p.locations.join(", ") || "no usable location"}`;
+        : p.region !== undefined
+          ? `account ${p.account} in region ${p.region.name}`
+          : `account ${p.account} in ${p.locations.join(", ") || "no usable location"}`;
     throw new FleetError(
       "PINNED",
       `the ${p.what} pins this create to ${where}; ${c.account}/${c.location} is not one`,

@@ -14,7 +14,12 @@ import { resetScript } from "../../test/app/script.js";
 import { HOUR, NOW, setup } from "../../test/harness.js";
 import { FAKE_ERRORS, type FakeCall } from "../providers/fake.js";
 import { GCP_CAPABILITIES } from "../providers/gcp/capabilities.js";
-import { resetAdapters } from "../providers/registry.js";
+import { registerAdapter, resetAdapters } from "../providers/registry.js";
+import type {
+  AdapterContext,
+  CreateServerInput,
+  FleetAdapter,
+} from "../providers/types.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -163,5 +168,175 @@ describe("a GCP-shaped account", () => {
     }
     expect(callsOf(s.fake, "servers.setCarrier")).toHaveLength(1);
     expect(callsOf(s.fake, "images.setCarrier")).toHaveLength(1);
+  });
+});
+
+// Plan Contracts 1 and 2 (0.3.0): on GCP a static address binds in any zone
+// of its region, so its pin is the region, and a region create pinned to
+// it fails over within that region.
+const REGIONS: Record<string, string> = {
+  "loc-a": "r1",
+  "loc-b": "r1",
+  "loc-c": "r2",
+  r1: "r1",
+};
+const regionOf = (l: string) => REGIONS[l] ?? null;
+
+const THREE_ZONES = {
+  regions: [
+    {
+      name: "us",
+      candidates: [
+        { account: "main", location: "loc-a", serverType: "small" },
+        { account: "main", location: "loc-b", serverType: "small" },
+        { account: "main", location: "loc-c", serverType: "small" },
+      ],
+    },
+  ],
+};
+
+/**
+ * `gcp()` whose adapter has `reservedIps.regionOf` (`loc-a` and `loc-b` in
+ * `r1`, `loc-c` in `r2`). The fake itself binds an address only in its own
+ * location, so its `servers.create` is wrapped to move the address within
+ * its region first, as GCP binds it anywhere there. Calls and failures are
+ * still the original fake's (`s.fake`).
+ */
+function regional() {
+  const s = gcp(THREE_ZONES);
+  const fake = s.fake;
+  const ips = fake.reservedIps as NonNullable<FleetAdapter["reservedIps"]>;
+  registerAdapter("gcp", {
+    ...fake,
+    reservedIps: { ...ips, regionOf },
+    servers: {
+      ...fake.servers,
+      create: (ctx: AdapterContext, i: CreateServerInput) => {
+        const ip = i.reservedIp;
+        const region = ip === undefined ? null : regionOf(ip.location);
+        if (ip !== undefined && region !== null) {
+          if (region === regionOf(i.location)) {
+            fake.update("reservedIp", ip.providerId, { location: i.location });
+          }
+        }
+        return fake.servers.create(ctx, i);
+      },
+    },
+  } as FleetAdapter);
+  return s;
+}
+
+type Regional = ReturnType<typeof regional>;
+
+const madeIp = async (s: Regional, location = "loc-a") => {
+  const id = await s.t.run((ctx) =>
+    s.fleet.createReservedIp(ctx, { account: "main", location }),
+  );
+  await s.settle();
+  return id;
+};
+
+const inRegionWith = (s: Regional, reservedIp: string, name = "web-1") =>
+  s.t.run((ctx) =>
+    s.fleet.createServer(ctx, {
+      region: "us",
+      image: { base: "debian-cloud/debian-12" },
+      name,
+      reservedIp,
+    }),
+  );
+
+const serverRows = async (s: Regional) =>
+  (await s.rows("resources"))
+    .filter((r) => r.kind === "server")
+    .sort((a, b) => (a.createdAt as number) - (b.createdAt as number));
+
+describe("a GCP-shaped account binds a reserved IP anywhere in its region", () => {
+  test("a direct create in another zone of the IP's region binds it", async () => {
+    const s = regional();
+    const ip = await madeIp(s);
+    const id = await s.created({ reservedIp: ip, location: "loc-b" });
+    const row = await s.row(id);
+    expect(row).toMatchObject({
+      status: "created",
+      location: "loc-b",
+      reservedIp: ip,
+    });
+    const [held] = s.fake.resources("reservedIp");
+    expect(held?.serverId).toBe(row?.providerId);
+  });
+
+  test("a region create pinned to the IP fails over to another zone of its region", async () => {
+    const s = regional();
+    const ip = await madeIp(s);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    await inRegionWith(s, ip);
+    await s.settle();
+    const rows = await serverRows(s);
+    expect(rows.map((r) => [r.location, r.status, r.reservedIp])).toEqual([
+      ["loc-a", "failed", ip],
+      ["loc-b", "created", ip],
+    ]);
+    expect(rows[0]?.failure).toMatch(/failing over to candidate 2/);
+    expect(rows[1]?.attempt).toEqual({ index: 1, of: 3 });
+  });
+
+  test("the chain ends at the region's edge", async () => {
+    const s = regional();
+    const ip = await madeIp(s);
+    s.fake.fail("servers.create", 2, FAKE_ERRORS.capacity);
+    await inRegionWith(s, ip);
+    await s.settle();
+    const rows = await serverRows(s);
+    expect(rows.map((r) => [r.location, r.status])).toEqual([
+      ["loc-a", "failed"],
+      ["loc-b", "failed"],
+    ]);
+    expect(rows[1]?.failure).toMatch(/no candidate is left in region us/);
+    // loc-c is in another region: never tried.
+    expect(
+      callsOf(s.fake, "servers.create").map(
+        (c) => (c.args[0] as { location: string }).location,
+      ),
+    ).toEqual(["loc-a", "loc-b"]);
+  });
+
+  test("an IP another live server holds by then ends the chain", async () => {
+    const s = regional();
+    const ip = await madeIp(s);
+    const other = await s.created({ name: "web-0", location: "loc-b" });
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    const id = await inRegionWith(s, ip);
+    // Another row takes the IP before the refusal comes back.
+    await s.inComponent((ctx) => ctx.db.patch(other, { reservedIp: ip }));
+    await s.settle();
+    const rows = await serverRows(s);
+    expect(rows.map((r) => r._id)).toEqual([other, id]);
+    expect((await s.row(id))?.failure).toContain(
+      `failover stopped: reserved IP ${ip} is held by server ${other}`,
+    );
+  });
+
+  test("an adopted address passes the pin, but its create fails FOREIGN", async () => {
+    const s = regional();
+    const listed = s.fake.seed("reservedIp", { location: "r1" });
+    const runId = await s.t.run((ctx) =>
+      s.fleet.adopt(ctx, {
+        account: "main",
+        kind: "reservedIp",
+        match: { ids: [listed.providerId] },
+      }),
+    );
+    await s.settle();
+    const report = await s.t.run((ctx) => s.fleet.adoptReport(ctx, runId));
+    const adopted = report?.findings[0]?.id;
+    if (adopted === undefined) throw new Error("not adopted");
+    const id = await s.created({ reservedIp: adopted, location: "loc-a" });
+    const row = await s.row(id);
+    expect(row).toMatchObject({ status: "failed" });
+    expect(row?.failure).toContain(
+      "does not carry this fleet's id; not attached",
+    );
+    expect(callsOf(s.fake, "servers.create")).toEqual([]);
   });
 });

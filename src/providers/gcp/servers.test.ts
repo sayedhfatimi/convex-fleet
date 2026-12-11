@@ -425,6 +425,29 @@ describe("servers.create", () => {
       await code(servers.create(ctx, input({ image: "projects/x/../y" }))),
     ).toBe("VALIDATION");
   });
+
+  test("a reserved IP of another region is refused before any request", async () => {
+    const { ctx } = stub([]);
+    await expect(
+      servers.create(
+        ctx,
+        input({
+          reservedIp: {
+            providerId: "europe-west4/ip-cf-fleeta-iptokenabcdefgh",
+            ip: "198.51.100.7",
+            location: "europe-west4",
+            carrier: null,
+          },
+        }),
+      ),
+    ).rejects.toMatchObject({
+      data: {
+        code: "VALIDATION",
+        message:
+          "a reserved IP in europe-west4 can't be bound to a server in us-central1-a",
+      },
+    });
+  });
 });
 
 describe("servers reads", () => {

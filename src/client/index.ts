@@ -125,9 +125,10 @@ type ServerFields = {
   bootParams?: Record<string, Value>;
   /**
    * A reserved IP's row id (from `createReservedIp`): the create is pinned
-   * to its account and location, and the IP is bound to the server, at
-   * create or once it is ready, as the provider does it. A region create
-   * pinned to an IP never fails over.
+   * to its account and location (on GCP, any zone of the IP's region), and
+   * the IP is bound to the server, at create or once it is ready, as the
+   * provider does it. A region create pinned to an IP never fails over,
+   * except on GCP, where it fails over within the IP's region.
    */
   reservedIp?: string;
   /** Declared firewalls, by name, made in the account (or its region) on first need. */

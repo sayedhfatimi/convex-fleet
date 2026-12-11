@@ -300,3 +300,17 @@ describe("reservedIps", () => {
     expect(reservedIps.attach).toBeUndefined();
   });
 });
+
+describe("reservedIps.regionOf", () => {
+  test("a zone or a region is its region; anything else is null", () => {
+    const regionOf = reservedIps.regionOf as (l: string) => string | null;
+    expect(regionOf("us-central1-a")).toBe("us-central1");
+    expect(regionOf("us-central1")).toBe("us-central1");
+    expect(regionOf("europe-west4-b")).toBe("europe-west4");
+    // A suffixed (AI) zone's region is everything before its last hyphen.
+    expect(regionOf("us-central1-ai1a")).toBe("us-central1");
+    for (const junk of ["", "loc-a", "US-central1-a", "us-central1/a"]) {
+      expect(regionOf(junk), junk).toBeNull();
+    }
+  });
+});

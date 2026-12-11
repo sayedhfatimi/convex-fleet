@@ -87,11 +87,11 @@ describe("reserved IP pinning", () => {
     });
   });
 
-  // GCP (plan Contract 5): a made address's row keeps the zone it was asked
+  // A GCP-shaped provider *without* `reservedIps.regionOf` (0.2.0's pin, the
+  // no-hook regression): a made address's row keeps the zone it was asked
   // for, so it pins that zone exactly; an adopted one's row takes the
   // region the provider lists, which no zone candidate equals, so it pins
-  // every create out (documented in docs/adoption.md and
-  // docs/reserved-ips.md until a pin may match any zone of its region).
+  // every create out. The GCP adapter has the hook since 0.3.0 (below).
   test("a GCP-shaped IP pins its zone; an adopted one, listed by region, pins every zone out", async () => {
     const s = setup({
       provider: "gcp",
@@ -183,6 +183,82 @@ describe("reserved IP pinning", () => {
       zonal.create({ reservedIp: adopted, location: "us-central1-a" }),
     ).rejects.toMatchObject({ data: { code: "PINNED" } });
     expect(await zonal.rows("resources")).toEqual(before);
+  });
+
+  describe("where the provider binds an IP anywhere in its region (regionOf)", () => {
+    /** A GCP-shaped account whose adapter maps a location to its region. */
+    const regional = (regionOf: (l: string) => string | null) => {
+      const s = setup({
+        provider: "gcp",
+        capabilities: {
+          reservedIps: { attach: "atCreate", pinsLocation: true },
+        },
+      });
+      const ips = s.fake.reservedIps as NonNullable<
+        FleetAdapter["reservedIps"]
+      >;
+      registerAdapter("gcp", {
+        ...s.fake,
+        reservedIps: { ...ips, regionOf },
+      } as FleetAdapter);
+      return s;
+    };
+    // The fake's locations: `loc-a` and `loc-b` in `r1`, `loc-c` in `r2`.
+    const byZone = (l: string) =>
+      ({ "loc-a": "r1", "loc-b": "r1", "loc-c": "r2", r1: "r1" })[l] ?? null;
+    const ipAt = async (s: Setup, location: string) => {
+      const id = await s.t.run((ctx) =>
+        s.fleet.createReservedIp(ctx, { account: "main", location }),
+      );
+      await s.settle();
+      return id;
+    };
+    const fitAt = (s: Setup, reservedIp: string, location: string) =>
+      s.inComponent(async (ctx) =>
+        candidateFit(
+          await pinsFor(ctx as unknown as Pick<QueryCtx, "db">, {
+            reservedIp,
+          }),
+          { account: "main", location },
+        ),
+      );
+
+    test("an IP pins its region, not its location", async () => {
+      const s = regional(byZone);
+      const ip = await ipAt(s, "loc-a");
+      expect(await fitAt(s, ip, "loc-a")).toBe("ok");
+      expect(await fitAt(s, ip, "loc-b")).toBe("ok");
+      expect(await fitAt(s, ip, "loc-c")).toBe("pinned");
+    });
+
+    test("an IP whose row holds the region pins each of its zones", async () => {
+      const s = regional(byZone);
+      const ip = await ipAt(s, "loc-a");
+      await s.inComponent((ctx) => ctx.db.patch(ip, { location: "r1" }));
+      expect(await fitAt(s, ip, "loc-a")).toBe("ok");
+      expect(await fitAt(s, ip, "loc-b")).toBe("ok");
+      expect(await fitAt(s, ip, "loc-c")).toBe("pinned");
+    });
+
+    test("a location the adapter doesn't recognise pins exactly", async () => {
+      const s = regional(() => null);
+      const ip = await ipAt(s, "loc-a");
+      expect(await fitAt(s, ip, "loc-a")).toBe("ok");
+      expect(await fitAt(s, ip, "loc-b")).toBe("pinned");
+    });
+
+    test("a direct create outside the region is refused, naming the region", async () => {
+      const s = regional(byZone);
+      const ip = await ipAt(s, "loc-a");
+      await expect(
+        s.create({ reservedIp: ip, location: "loc-c" }),
+      ).rejects.toMatchObject({
+        data: {
+          code: "PINNED",
+          message: `the reserved IP ${ip} pins this create to account main in region r1; main/loc-c is not one`,
+        },
+      });
+    });
   });
 
   test("an IP that is not created yet is refused", async () => {

@@ -10,7 +10,8 @@ import type { Capabilities } from "../types.js";
 export const GCP_CAPABILITIES: Capabilities = deepFreeze({
   // A static external address is regional; it is bound in the insert
   // (`accessConfigs[0].natIP`), so there is no window with an ephemeral
-  // IP. The pin is the exact zone the address was asked for.
+  // IP. It binds in any zone of its region, so the pin is the region
+  // (`reservedIps.regionOf`, since 0.3.0).
   reservedIps: { attach: "atCreate", pinsLocation: true },
   // VPC firewall rules are global, so declared firewalls are made once per
   // account; key sets go inline and make no provider object.

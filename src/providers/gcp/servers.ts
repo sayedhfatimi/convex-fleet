@@ -27,6 +27,8 @@ import {
   lastSegment,
   listPage,
   orNull,
+  regionOf,
+  regionOfLocation,
   seg,
   timeOf,
   zoneOf,
@@ -221,6 +223,18 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
         );
       }
       const zone = zoneOf(i.location);
+      // The pin keeps a create in its address's region; this is the second
+      // line, before any request. `i.reservedIp` is what `reservedIps.get`
+      // read, so its location is the region.
+      if (i.reservedIp !== undefined) {
+        const at = regionOfLocation(i.reservedIp.location);
+        if (at !== regionOf(zone)) {
+          throw new FleetError(
+            "VALIDATION",
+            `a reserved IP in ${at} can't be bound to a server in ${zone}`,
+          );
+        }
+      }
       const machineType = seg(i.serverType, "server type");
       const name = gcpName(nameWithCarrier(i.name, i.fleetId, i.token));
       const script =

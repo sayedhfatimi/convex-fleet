@@ -180,4 +180,18 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
   async delete(ctx: AdapterContext, id: string) {
     await compute(ctx, "DELETE", addressPath(id));
   },
+
+  /**
+   * A static external address binds in any zone of its region, so a zone
+   * or a region is its region (a made address's row holds the zone it was
+   * asked for, an adopted one's the region it is listed in); `null` for
+   * anything that is neither.
+   */
+  regionOf(location: string) {
+    try {
+      return regionOfLocation(location);
+    } catch {
+      return null;
+    }
+  },
 };

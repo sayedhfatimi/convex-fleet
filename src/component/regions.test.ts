@@ -341,7 +341,10 @@ describe("failover", () => {
       attempt: { index: 0, of: 3 },
     });
     expect(rows[0]?.failure).toMatch(/^capacity: /);
-    expect(rows[0]?.failure).toMatch(/reserved IP/);
+    // A provider without `reservedIps.regionOf` keeps 0.2.0's note.
+    expect(rows[0]?.failure).toContain(
+      "a create pinned to a reserved IP never fails over to another candidate",
+    );
     // Neither the same location's other type nor another location is tried.
     expect(createdAt(s.fake)).toEqual(["loc-a/small"]);
     // The IP is still live and free for a later create.

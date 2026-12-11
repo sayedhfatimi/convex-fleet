@@ -317,19 +317,24 @@ export const LIVE = [
   "deleting",
 ] as const;
 
-/** The live server holding a reserved IP, if any. */
+/**
+ * The live server holding a reserved IP, if any, other than `except` (a
+ * failing attempt, still live while its next attempt is chosen).
+ */
 export async function holderOf(
   ctx: Pick<QueryCtx, "db">,
   ipRow: Id<"resources">,
+  except?: Id<"resources">,
 ): Promise<Row | null> {
   for (const status of LIVE) {
-    const holder = await ctx.db
+    const holders = await ctx.db
       .query("resources")
       .withIndex("by_reserved_ip", (q) =>
         q.eq("reservedIp", ipRow).eq("status", status),
       )
-      .first();
-    if (holder !== null) return holder;
+      .take(2);
+    const holder = holders.find((h) => h._id !== except);
+    if (holder !== undefined) return holder;
   }
   return null;
 }
@@ -490,13 +495,17 @@ async function insertServer(
   return rowId;
 }
 
-/** `VALIDATION` when a pinned reserved IP is held by a live server. */
+/**
+ * `VALIDATION` when a pinned reserved IP is held by a live server (other
+ * than `except`).
+ */
 async function assertIpFree(
   ctx: Pick<QueryCtx, "db">,
   pins: Pins,
+  except?: Id<"resources">,
 ): Promise<void> {
   if (pins.ipRow === undefined) return;
-  const holder = await holderOf(ctx, pins.ipRow._id);
+  const holder = await holderOf(ctx, pins.ipRow._id, except);
   if (holder !== null) {
     invalid(`reserved IP ${pins.ipRow._id} is held by server ${holder._id}`);
   }
@@ -517,13 +526,16 @@ async function assertIpFree(
  * skipped. Each attempt writes its own row; the next candidate is tried only
  * when an attempt is refused on `capacity` or `quota` (`failOver`). The id
  * returned is the first attempt's; `get`, `delete`, `power` and `snapshot`
- * follow it to the latest. A create pinned to a reserved IP never fails
- * over. Refused before any write (`VALIDATION`): a candidate left by the
- * pins with no image to use; a name too long for a candidate that could
- * take the create; a provider image id for candidates on several providers.
+ * follow it to the latest. A create pinned to a reserved IP fails over
+ * only where the IP's provider binds an address anywhere in its region
+ * (`reservedIps.regionOf`, GCP), and then only within that region; on
+ * every other provider it never fails over. Refused before any write
+ * (`VALIDATION`): a candidate left by the pins with no image to use; a name
+ * too long for a candidate that could take the create; a provider image id
+ * for candidates on several providers.
  *
  * A reserved IP (its row id) pins the create to the IP's account and
- * location; a registered image (its row id) to the image's account, and
+ * location (with `regionOf`, any location of its region); a registered image (its row id) to the image's account, and
  * where the provider makes images regional, to the locations it is held in
  * (`PINNED` otherwise). Declared firewalls and key sets are named here and
  * materialised by the create. `CAPABILITY` names what the provider lacks
@@ -682,7 +694,13 @@ async function nextAttempt(
   if (!row.desired.present) {
     return { note: "a delete was asked for, so no other candidate is tried" };
   }
-  if (row.reservedIp !== undefined) {
+  // A reserved IP fails over only where its provider binds an address
+  // anywhere in its region (GCP), and then only within that region (its
+  // pin).
+  if (
+    row.reservedIp !== undefined &&
+    adapterFor(row.provider).reservedIps?.regionOf === undefined
+  ) {
     return {
       note: "a create pinned to a reserved IP never fails over to another candidate",
     };
@@ -695,13 +713,16 @@ async function nextAttempt(
       declared("key set", config.keySets, row.keySetNames),
     );
     const image = request.requestedImage;
-    const pins = await pinsFor(ctx, typeof image === "string" ? { image } : {});
+    const pins = await pinsFor(ctx, {
+      ...(row.reservedIp === undefined ? {} : { reservedIp: row.reservedIp }),
+      ...(typeof image === "string" ? { image } : {}),
+    });
     const { usable, skipped } = await candidates(
       ctx,
       config,
       region,
       row.attempt.index + 1,
-      askOf(request, false),
+      askOf(request, row.reservedIp !== undefined),
       pins,
     );
     const passed =
@@ -712,6 +733,10 @@ async function nextAttempt(
     if (choice === undefined) {
       return { note: `no candidate is left in region ${region.name}${passed}` };
     }
+    // Here, not in `next`: `failOver` runs `next` after its transition, so
+    // a throw there would roll the whole mutation back. The failing row
+    // still holds the IP (it is `failed` only once this returns).
+    await assertIpFree(ctx, pins, row._id);
     const token = newRowToken();
     checkNames(
       adapterFor(choice.account.provider).capabilities,
