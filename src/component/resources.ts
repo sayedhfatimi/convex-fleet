@@ -535,9 +535,9 @@ async function assertIpFree(
  * for candidates on several providers.
  *
  * A reserved IP (its row id) pins the create to the IP's account and
- * location (with `regionOf`, any location of its region); a registered image (its row id) to the image's account, and
- * where the provider makes images regional, to the locations it is held in
- * (`PINNED` otherwise). Declared firewalls and key sets are named here and
+ * location (with `regionOf`, any location of its region); a registered
+ * image (its row id) to the image's account, and where the provider makes
+ * images regional, to the locations it is held in (`PINNED` otherwise). Declared firewalls and key sets are named here and
  * materialised by the create. `CAPABILITY` names what the provider lacks
  * (`firewalls.outbound` for a firewall with outbound rules, say, or with
  * `outbound: []` where the provider can't deny all outbound), before any
@@ -694,18 +694,18 @@ async function nextAttempt(
   if (!row.desired.present) {
     return { note: "a delete was asked for, so no other candidate is tried" };
   }
-  // A reserved IP fails over only where its provider binds an address
-  // anywhere in its region (GCP), and then only within that region (its
-  // pin).
-  if (
-    row.reservedIp !== undefined &&
-    adapterFor(row.provider).reservedIps?.regionOf === undefined
-  ) {
-    return {
-      note: "a create pinned to a reserved IP never fails over to another candidate",
-    };
-  }
   try {
+    // A reserved IP fails over only where its provider binds an address
+    // anywhere in its region (GCP), and then only within that region (its
+    // pin).
+    if (
+      row.reservedIp !== undefined &&
+      adapterFor(row.provider).reservedIps?.regionOf === undefined
+    ) {
+      return {
+        note: "a create pinned to a reserved IP never fails over to another candidate",
+      };
+    }
     const region = regionNamed(config, row.region);
     const request = requestOf(
       row,
