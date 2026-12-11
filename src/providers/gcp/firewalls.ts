@@ -52,7 +52,8 @@ const isAmbiguous = (e: Parameters<typeof classify>[0]) => {
  * deny-all at 65000, which overrides the `default` network's 65534
  * allows. Egress: rules and a deny-all likewise; `[]` the deny-all only;
  * omitted, an explicit allow-all at 1000, so two firewalls on one server
- * keep the union of what they allow.
+ * keep the union of what they allow. Every other rule is reported alone
+ * and never deleted: `delete` refuses an id that isn't a selector.
  */
 
 /** The selector tag's prefix; a group's rules are named after it. */
@@ -536,12 +537,17 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
 
   /**
    * Deletes every rule of the group carrying its carrier; a rule already
-   * gone is skipped, and a group with none left is `notFound`.
+   * gone is skipped, and a group with none left is `notFound`. Any id that
+   * isn't a group selector (a lone rule, always someone else's: the fleet
+   * only makes groups, and a rule's carrier can be forged in its
+   * description) is refused `FOREIGN` before any request.
    */
   async delete(ctx: AdapterContext, id: string) {
     if (!SELECTOR.test(id)) {
-      await deleteRule(ctx, id);
-      return;
+      throw new FleetError(
+        "FOREIGN",
+        "on GCP only a fleet rule group is deleted, never a lone firewall rule",
+      );
     }
     const members = ownMembersOf(await allRules(ctx), id);
     if (members.length === 0) {

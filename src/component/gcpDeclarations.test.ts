@@ -10,7 +10,7 @@
  * tests. The fake's locations `loc-a` and `loc-b` stand for two zones.
  */
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetScript } from "../../test/app/script.js";
+import { resetScript, script } from "../../test/app/script.js";
 import { HOUR, NOW, setup } from "../../test/harness.js";
 import { FAKE_ERRORS, type FakeCall } from "../providers/fake.js";
 import { GCP_CAPABILITIES } from "../providers/gcp/capabilities.js";
@@ -20,6 +20,7 @@ import type {
   CreateServerInput,
   FleetAdapter,
 } from "../providers/types.js";
+import { FleetError } from "../shared/types.js";
 
 vi.setConfig({ testTimeout: 30_000 });
 
@@ -338,5 +339,59 @@ describe("a GCP-shaped account binds a reserved IP anywhere in its region", () =
       "does not carry this fleet's id; not attached",
     );
     expect(callsOf(s.fake, "servers.create")).toEqual([]);
+  });
+});
+
+// Plan Contract 5: GCP's adapter refuses to delete a lone rule. A rule whose
+// description carries this fleet's carrier (forged: no fleet rule is ever
+// lone) passes `deleteOwned`'s read; the adapter's own FOREIGN then reaches
+// `refuseDelete`, once, never retried.
+describe("a GCP-shaped lone rule's delete", () => {
+  test("the adapter's FOREIGN is a refused delete, reported, never retried", async () => {
+    const s = gcp();
+    let deletes = 0;
+    registerAdapter("gcp", {
+      ...s.fake,
+      firewalls: {
+        ...(s.fake.firewalls as NonNullable<FleetAdapter["firewalls"]>),
+        delete: async () => {
+          deletes++;
+          throw new FleetError(
+            "FOREIGN",
+            "on GCP only a fleet rule group is deleted, never a lone firewall rule",
+          );
+        },
+      },
+    } as FleetAdapter);
+    const rule = s.fake.seed("firewall", {
+      carrier: { fleetId: "dev", token: "forged0000000001" },
+    });
+    const runId = await s.t.run((ctx) =>
+      s.fleet.adopt(ctx, {
+        account: "main",
+        kind: "firewall",
+        match: { ids: [rule.providerId] },
+      }),
+    );
+    await s.settle();
+    const report = await s.t.run((ctx) => s.fleet.adoptReport(ctx, runId));
+    const id = report?.findings[0]?.id;
+    if (id === undefined) throw new Error("not adopted");
+    await s.t.run((ctx) => s.fleet.unprotect(ctx, id));
+    const before = (await s.row(id))?.status;
+    await s.t.run((ctx) => s.fleet.delete(ctx, id));
+    await s.settle();
+    await s.advance(HOUR);
+    expect(await s.row(id)).toMatchObject({
+      status: before,
+      desired: { present: true },
+    });
+    expect(deletes).toBe(1);
+    expect(script.events).toContainEqual({
+      type: "deleteRefused",
+      id,
+      reason:
+        "FOREIGN: on GCP only a fleet rule group is deleted, never a lone firewall rule",
+    });
   });
 });

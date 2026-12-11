@@ -176,8 +176,16 @@ describe("gcp", () => {
       for (const [name, call] of idCalls(gcpAdapter, ctx, bad, ok)) {
         got[name] = await codeOf(call);
       }
+      // `firewalls.delete` refuses every id that isn't a group selector,
+      // path-bending or not, as FOREIGN (a lone rule is never deleted),
+      // still before any request.
       expect(got).toEqual(
-        Object.fromEntries(Object.keys(got).map((k) => [k, "VALIDATION"])),
+        Object.fromEntries(
+          Object.keys(got).map((k) => [
+            k,
+            k === "firewalls.delete" ? "FOREIGN" : "VALIDATION",
+          ]),
+        ),
       );
       expect(urls).toEqual([]);
     },

@@ -10,7 +10,9 @@
 import { describe, expect, test } from "vitest";
 import { doneOp, fx, googleError, stub } from "../../../test/gcp.js";
 import { FleetError } from "../../shared/types.js";
+import { deleteOwned } from "../guard.js";
 import { firewalls, rulesFor } from "./firewalls.js";
+import { gcpAdapter } from "./index.js";
 
 const FLEET = "fleeta";
 const T_FW = "fwtokenabcdefgh2";
@@ -685,5 +687,47 @@ describe("attach, detach and delete", () => {
     await expect(firewalls.delete(ctx, SEL)).rejects.toMatchObject({
       status: 404,
     });
+  });
+});
+
+describe("a lone rule is never deleted (plan Contract 5)", () => {
+  test("delete refuses an id that isn't a group selector, before any request", async () => {
+    const { ctx } = stub([]);
+    const e = await firewalls
+      .delete(ctx, "default-allow-ssh")
+      .catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(FleetError);
+    expect((e as FleetError).data).toEqual({
+      code: "FOREIGN",
+      message:
+        "on GCP only a fleet rule group is deleted, never a lone firewall rule",
+    });
+  });
+
+  test("through deleteOwned, a lone rule with a forged carrier is refused, and no DELETE is sent", async () => {
+    // Its description ends in this fleet's carrier, so the guard's read
+    // finds it "ours"; the adapter itself still refuses.
+    const { ctx, left } = stub([
+      {
+        method: "GET",
+        path: "global/firewalls/hand-made",
+        reply: {
+          kind: "compute#firewall",
+          name: "hand-made",
+          network: "global/networks/default",
+          direction: "INGRESS",
+          priority: 1000,
+          sourceRanges: ["0.0.0.0/0"],
+          allowed: [{ IPProtocol: "tcp", ports: ["80"] }],
+          description: DESC,
+        },
+      },
+    ]);
+    const e = await deleteOwned(gcpAdapter, "firewall", ctx, {
+      id: "hand-made",
+      fleetId: FLEET,
+    }).catch((x: unknown) => x);
+    expect((e as FleetError).data?.code).toBe("FOREIGN");
+    expect(left()).toBe(0);
   });
 });
