@@ -283,8 +283,11 @@ export async function allPages<T>(
     : completeItems(listed, opts.complete);
 }
 
-/** A zone: `<area>-<place><n>-<letter>` (`us-central1-a`). */
-const ZONE = /^[a-z]+-[a-z]+\d+-[a-z]$/;
+/**
+ * A zone: `<area>-<place><n>-<letter>` (`us-central1-a`), or an AI zone,
+ * `<area>-<place><n>-ai<n><letter>` (`us-central1-ai1a`).
+ */
+const ZONE = /^[a-z]+-[a-z]+\d+-(?:ai\d+)?[a-z]$/;
 /** A region: a zone without its letter (`us-central1`). */
 const REGION = /^[a-z]+-[a-z]+\d+$/;
 

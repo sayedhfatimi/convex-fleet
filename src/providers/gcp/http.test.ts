@@ -353,6 +353,20 @@ describe("zones and regions", () => {
     }
     expect(zoneOf("us-central1-a")).toBe("us-central1-a");
   });
+  test("an AI zone (`<region>-ai<n><letter>`, as Google documents them) is a zone", () => {
+    for (const [zone, region] of [
+      ["us-central1-ai1a", "us-central1"],
+      ["europe-west4-ai1a", "europe-west4"],
+      ["us-south1-ai1b", "us-south1"],
+      ["us-west4-ai2b", "us-west4"],
+    ]) {
+      expect(zoneOf(zone as string)).toBe(zone);
+      expect(regionOf(zone as string)).toBe(region);
+    }
+    for (const z of ["us-central1-ai", "us-central1-ai1", "us-central1-1a"]) {
+      expect(() => zoneOf(z), z).toThrow(/is not a GCP zone/);
+    }
+  });
   test("a resource URL's last segment", () => {
     expect(lastSegment(`${COMPUTE}/projects/p/zones/us-central1-a`)).toBe(
       "us-central1-a",
