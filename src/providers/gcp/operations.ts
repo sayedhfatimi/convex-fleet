@@ -33,6 +33,20 @@ export type Operation = {
  */
 export const WAIT_BUDGET_MS = 4 * 60_000;
 
+/** One adapter call's wait budget: an absolute deadline its operations share. */
+export type WaitBudget = { deadline: number };
+
+/**
+ * A fresh budget, made by each adapter method that waits. It is never
+ * keyed by the context: the component passes one context to every call
+ * of an action (the firewalls a server create makes, then the insert), so
+ * a per-context budget would leave the insert, whose refusal decides a
+ * region's failover, only what the firewalls left.
+ */
+export function waitBudget(): WaitBudget {
+  return { deadline: Date.now() + WAIT_BUDGET_MS };
+}
+
 /** One `wait` request may take up to two minutes, and its reply a little more. */
 const WAIT_TIMEOUT_MS = 130_000;
 
@@ -104,9 +118,6 @@ export function beforeInsert(
   });
 }
 
-/** Each adapter call's wait deadline, by its context (one per call). */
-const deadlines = new WeakMap<AdapterContext, number>();
-
 /** The path of an operation's `wait`, by its scope. */
 function waitPath(op: Operation): string {
   const name = seg(op.name, "operation name");
@@ -143,8 +154,8 @@ const sleep = (ms: number) =>
   new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
- * `op` once it is `DONE`, waited on within the adapter call's one budget
- * (`WAIT_BUDGET_MS`, from its first wait). An operation that failed throws
+ * `op` once it is `DONE`, waited on within `budget`: the adapter call's
+ * own (`waitBudget`), shared by its operations; a fresh one by default. An operation that failed throws
  * a `ProviderCallError` with its first error's code (a capacity refusal, a
  * quota) and its HTTP status (400 where it gives none). Once Google has
  * accepted the request, nothing else is a refusal: a wait that runs out,
@@ -156,12 +167,9 @@ export async function settle(
   ctx: AdapterContext,
   op: Operation,
   secrets: string[] = [],
+  budget: WaitBudget = waitBudget(),
 ): Promise<Operation> {
-  let deadline = deadlines.get(ctx);
-  if (deadline === undefined) {
-    deadline = Date.now() + WAIT_BUDGET_MS;
-    deadlines.set(ctx, deadline);
-  }
+  const { deadline } = budget;
   let current = op;
   while (current.status !== "DONE") {
     const left = deadline - Date.now();

@@ -28,7 +28,12 @@ import {
   timeOf,
 } from "./http.js";
 import { parseServerId } from "./ids.js";
-import { type Operation, settle } from "./operations.js";
+import {
+  type Operation,
+  settle,
+  type WaitBudget,
+  waitBudget,
+} from "./operations.js";
 
 const isAmbiguous = (e: Parameters<typeof classify>[0]) => {
   const cls = classify(e);
@@ -262,11 +267,15 @@ function selectorOf(id: string): string {
   return id;
 }
 
-async function insertRule(ctx: AdapterContext, rule: RawRule): Promise<void> {
+async function insertRule(
+  ctx: AdapterContext,
+  rule: RawRule,
+  budget: WaitBudget,
+): Promise<void> {
   const op = await compute<Operation>(ctx, "POST", "global/firewalls", {
     body: rule,
   });
-  await settle(ctx, op);
+  await settle(ctx, op, [], budget);
 }
 
 async function deleteRule(ctx: AdapterContext, name: string): Promise<void> {
@@ -278,6 +287,7 @@ async function insertAll(
   ctx: AdapterContext,
   rules: RawRule[],
   made: string[],
+  budget: WaitBudget,
 ): Promise<void> {
   const ops: Operation[] = [];
   let failure: unknown;
@@ -298,7 +308,7 @@ async function insertAll(
   // rollback never races a rule still being made.
   for (const op of ops) {
     try {
-      await settle(ctx, op);
+      await settle(ctx, op, [], budget);
     } catch (e) {
       failure ??= e;
     }
@@ -383,23 +393,28 @@ async function retag(
 
 export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   /**
-   * Inserts the group's rules one by one, each waited on. A failure
-   * deletes what was made and throws the failure; if that clean-up fails
-   * too, the create is left ambiguous (transient), so reconciliation
-   * finds the rules by token and the sweep removes them.
+   * Inserts the group's deny-alls, then its allows, all waited on within
+   * this call's one budget. A refusal deletes what was made (allows first)
+   * and throws it. An ambiguous failure, or a clean-up that fails too,
+   * leaves the create ambiguous (transient): reconciliation finds the
+   * partial group by its token and registers it as the row's firewall,
+   * the component marks its declaration stale, and the next `update`
+   * completes the group (deny-alls first, so it fails closed meanwhile).
    */
   async create(ctx: AdapterContext, i: CreateFirewallInput) {
     const selector = selectorFor(i.token);
     const description = nameWithCarrier(i.name, i.fleetId, i.token);
     const rules = rulesFor(selector, description, i);
     const made: string[] = [];
+    const budget = waitBudget();
     try {
       // The deny-alls, waited on, before any allow.
-      await insertAll(ctx, rules.filter(isDeny), made);
+      await insertAll(ctx, rules.filter(isDeny), made, budget);
       await insertAll(
         ctx,
         rules.filter((r) => !isDeny(r)),
         made,
+        budget,
       );
     } catch (e) {
       // An outcome that may yet happen (a wait that ran out) can't be
@@ -451,10 +466,11 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
     // short fails closed.
     const want = rulesFor(selector, description, rules);
     const byName = new Map(have.map((r) => [r.name, r]));
+    const budget = waitBudget();
     for (const rule of want) {
       const old = byName.get(rule.name);
       if (old === undefined) {
-        await insertRule(ctx, rule);
+        await insertRule(ctx, rule, budget);
       } else if (shape(old) !== shape(rule)) {
         const op = await compute<Operation>(
           ctx,
@@ -462,7 +478,7 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
           `global/firewalls/${rule.name}`,
           { body: mutable(rule) },
         );
-        await settle(ctx, op);
+        await settle(ctx, op, [], budget);
       }
     }
     const wanted = new Set(want.map((r) => r.name));

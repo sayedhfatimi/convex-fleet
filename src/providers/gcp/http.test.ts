@@ -27,7 +27,7 @@ import {
   regionOf,
   zoneOf,
 } from "./http.js";
-import { settle } from "./operations.js";
+import { settle, waitBudget } from "./operations.js";
 
 async function thrown(p: Promise<unknown>) {
   try {
@@ -460,35 +460,35 @@ describe("operations", () => {
     expect(e).toMatchObject({ status: 400, code: "QUOTA_EXCEEDED" });
   });
 
-  test("waits share one deadline per adapter call; past it, transient", async () => {
+  test("waits share one budget per adapter call, never per action; past it, transient", async () => {
     const running = { ...doneOp({}, "op4"), status: "RUNNING" };
     let clock = 1_000_000;
     const spy = vi.spyOn(Date, "now").mockImplementation(() => clock);
     try {
-      const { ctx } = stub([
-        {
-          method: "POST",
-          path: "global/operations/op4/wait",
-          reply: running,
-        },
-        {
-          method: "POST",
-          path: "global/operations/op4/wait",
-          reply: running,
-        },
-      ]);
+      const wait = {
+        method: "POST",
+        path: "global/operations/op4/wait",
+        reply: running,
+      };
+      const { ctx } = stub([wait, wait, wait, wait]);
       // Each wait takes two minutes, as Google's does at most.
       const fetch = ctx.fetch;
       ctx.fetch = (async (...a: Parameters<typeof fetch>) => {
         clock += 2 * 60_000;
         return await fetch(...a);
       }) as typeof fetch;
-      const e = await thrown(settle(ctx, running as never));
+      // One call's operations share its budget: two waits, then none left.
+      const budget = waitBudget();
+      const e = await thrown(settle(ctx, running as never, [], budget));
       expect(e).toMatchObject({ status: 0, code: "operation_pending" });
       if (isProviderCallError(e)) expect(classify(e)).toBe("transient");
-      // A second operation in the same call has no budget left.
-      const again = await thrown(settle(ctx, running as never));
-      expect(again).toMatchObject({ code: "operation_pending" });
+      expect(
+        await thrown(settle(ctx, running as never, [], budget)),
+      ).toMatchObject({ code: "operation_pending" });
+      // Another adapter call on the same context (the component passes one
+      // per action) gets a whole budget of its own: it waits again.
+      const fresh = await thrown(settle(ctx, running as never));
+      expect(fresh).toMatchObject({ code: "operation_pending" });
     } finally {
       spy.mockRestore();
     }
