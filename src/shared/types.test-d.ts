@@ -281,6 +281,9 @@ describe("validators mirror the types", () => {
     expectTypeOf<AdoptMatch>().toExtend<Infer<typeof vAdoptMatch>>();
     expectTypeOf<Infer<typeof vCost>>().toEqualTypeOf<Cost>();
     expectTypeOf<Infer<typeof vFleetConfig>>().toEqualTypeOf<FleetConfig>();
+    expectTypeOf<AccountDecl["gcp"]>().toEqualTypeOf<
+      { network: string; subnetworks?: Record<string, string> } | undefined
+    >();
     // GCP's options are optional, so a 0.2.x declaration still fits.
     expectTypeOf({
       id: "g",

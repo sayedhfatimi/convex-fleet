@@ -147,6 +147,13 @@ describe("Fleet options", () => {
       }),
     ).not.toThrow();
     expect(() => gcp({ gcp: { network: "default" } })).not.toThrow();
+    // Untyped callers: a missing network, or no options object at all.
+    expect(() => gcp({ gcp: {} as never })).toThrow(
+      'account "g": gcp.network undefined is not a GCP name',
+    );
+    expect(() => gcp({ gcp: null as never })).toThrow(
+      'account "g": gcp options are { network, subnetworks? }',
+    );
   });
 
   test("the booted URL base is an http(s) URL without a query", () => {
