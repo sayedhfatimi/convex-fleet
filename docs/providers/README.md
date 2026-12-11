@@ -20,32 +20,33 @@ Every adapter calls its provider's HTTP API with `fetch` in Convex's default run
 
 The values are the adapters' own declarations, and [`capabilities`](../reference/catalog.md#capabilities) returns them at runtime. A test keeps this table equal to them.
 
-| Capability                 | `hetzner`  | `aws`        | `vultr`       | `linode`             | `digitalocean`       |
-| -------------------------- | ---------- | ------------ | ------------- | -------------------- | -------------------- |
-| `reservedIps.attach`       | `atCreate` | `afterReady` | `afterReady`  | `atCreate`           | `afterReady`         |
-| `reservedIps.pinsLocation` | yes        | yes          | yes           | yes                  | yes                  |
-| `scope.firewall`           | `account`  | `location`   | `account`     | `account`            | `account`            |
-| `scope.sshKey`             | `account`  | `location`   | `account`     | `account`            | `account`            |
-| `firewalls.attach`         | `atCreate` | `atCreate`   | `atCreate`    | `atCreate`           | `selectorTag`        |
-| `firewalls.outbound`       | yes        | yes          | no            | yes                  | yes                  |
-| `sshKeys`                  | `object`   | `object`     | `object`      | `inline`             | `object`             |
-| `images.regional`          | no         | yes          | no            | no                   | yes                  |
-| `images.copy`              | no         | `newObject`  | no            | no                   | `sameObject`         |
-| `images.snapshotReboots`   | no         | yes          | no            | no                   | no                   |
-| `power`                    | yes        | yes          | yes           | yes                  | yes                  |
-| `stock`                    | yes        | no           | yes           | yes                  | yes                  |
-| `quotas`                   | no         | yes          | no            | no                   | yes                  |
-| `prices`                   | `complete` | `bestEffort` | `complete`    | `complete`           | `complete`           |
-| `bootScript.encoding`      | `plain`    | `base64`     | `base64`      | `base64`             | `plain`              |
-| `bootScript.maxBytes`      | 32768      | 16384        | 65536         | 49149                | 65536                |
-| `bootScript.gate`          | `none`     | `none`       | `none`        | `locationCapability` | `locationCapability` |
-| `carriers.server`          | `labels`   | `tags`       | `tags`        | `tags`               | `tags`               |
-| `carriers.reservedIp`      | `labels`   | `tags`       | `name`        | `none`               | `none`               |
-| `carriers.firewall`        | `labels`   | `tags`       | `description` | `tags`               | `name`               |
-| `carriers.sshKey`          | `labels`   | `tags`       | `name`        | `none`               | `name`               |
-| `carriers.image`           | `labels`   | `tags`       | `description` | `tags`               | `name`               |
-| `failover.capacity`        | yes        | yes          | yes           | yes                  | yes                  |
-| `failover.quota`           | yes        | yes          | no            | no                   | no                   |
+| Capability                  | `hetzner`  | `aws`        | `vultr`       | `linode`             | `digitalocean`       |
+| --------------------------- | ---------- | ------------ | ------------- | -------------------- | -------------------- |
+| `reservedIps.attach`        | `atCreate` | `afterReady` | `afterReady`  | `atCreate`           | `afterReady`         |
+| `reservedIps.pinsLocation`  | yes        | yes          | yes           | yes                  | yes                  |
+| `scope.firewall`            | `account`  | `location`   | `account`     | `account`            | `account`            |
+| `scope.sshKey`              | `account`  | `location`   | `account`     | `account`            | `account`            |
+| `firewalls.attach`          | `atCreate` | `atCreate`   | `atCreate`    | `atCreate`           | `selectorTag`        |
+| `firewalls.outbound`        | yes        | yes          | no            | yes                  | yes                  |
+| `firewalls.denyAllOutbound` | no         | yes          | no            | yes                  | yes                  |
+| `sshKeys`                   | `object`   | `object`     | `object`      | `inline`             | `object`             |
+| `images.regional`           | no         | yes          | no            | no                   | yes                  |
+| `images.copy`               | no         | `newObject`  | no            | no                   | `sameObject`         |
+| `images.snapshotReboots`    | no         | yes          | no            | no                   | no                   |
+| `power`                     | yes        | yes          | yes           | yes                  | yes                  |
+| `stock`                     | yes        | no           | yes           | yes                  | yes                  |
+| `quotas`                    | no         | yes          | no            | no                   | yes                  |
+| `prices`                    | `complete` | `bestEffort` | `complete`    | `complete`           | `complete`           |
+| `bootScript.encoding`       | `plain`    | `base64`     | `base64`      | `base64`             | `plain`              |
+| `bootScript.maxBytes`       | 32768      | 16384        | 65536         | 49149                | 65536                |
+| `bootScript.gate`           | `none`     | `none`       | `none`        | `locationCapability` | `locationCapability` |
+| `carriers.server`           | `labels`   | `tags`       | `tags`        | `tags`               | `tags`               |
+| `carriers.reservedIp`       | `labels`   | `tags`       | `name`        | `none`               | `none`               |
+| `carriers.firewall`         | `labels`   | `tags`       | `description` | `tags`               | `name`               |
+| `carriers.sshKey`           | `labels`   | `tags`       | `name`        | `none`               | `name`               |
+| `carriers.image`            | `labels`   | `tags`       | `description` | `tags`               | `name`               |
+| `failover.capacity`         | yes        | yes          | yes           | yes                  | yes                  |
+| `failover.quota`            | yes        | yes          | no            | no                   | no                   |
 
 What each row means:
 
@@ -81,6 +82,7 @@ Live test: hel1, `cpx02`.
 | `scope.sshKey`                                     | `account`  | proven live      |
 | `firewalls.attach`                                 | `atCreate` | proven live      |
 | `firewalls.outbound`                               | yes        | unit-tested only |
+| `firewalls.denyAllOutbound`                        | no         | unit-tested only |
 | `sshKeys`                                          | `object`   | proven live      |
 | `images.regional`                                  | no         | unit-tested only |
 | `images.copy`                                      | no         | unit-tested only |
@@ -129,6 +131,7 @@ Live test: eu-central-1, `t4g.nano`, with eu-west-1 for image copies.
 | `scope.sshKey`                                           | `location`   | proven live      |
 | `firewalls.attach`                                       | `atCreate`   | proven live      |
 | `firewalls.outbound`                                     | yes          | unit-tested only |
+| `firewalls.denyAllOutbound`                              | yes          | unit-tested only |
 | `sshKeys`                                                | `object`     | proven live      |
 | `images.regional`                                        | yes          | unit-tested only |
 | `images.copy`                                            | `newObject`  | proven live      |
@@ -173,6 +176,7 @@ Live test: ewr, `vc2-1c-1gb`.
 | `scope.sshKey`                                                  | `account`     | proven live      |
 | `firewalls.attach`                                              | `atCreate`    | proven live      |
 | `firewalls.outbound`                                            | no            | unit-tested only |
+| `firewalls.denyAllOutbound`                                     | no            | unit-tested only |
 | `sshKeys`                                                       | `object`      | proven live      |
 | `images.regional`                                               | no            | unit-tested only |
 | `images.copy`                                                   | no            | unit-tested only |
@@ -218,6 +222,7 @@ Live test: gb-lon, `g6-nanode-1`.
 | `scope.sshKey`                                   | `account`            | unit-tested only |
 | `firewalls.attach`                               | `atCreate`           | proven live      |
 | `firewalls.outbound`                             | yes                  | unit-tested only |
+| `firewalls.denyAllOutbound`                      | yes                  | unit-tested only |
 | `sshKeys`                                        | `inline`             | proven live      |
 | `images.regional`                                | no                   | unit-tested only |
 | `images.copy`                                    | no                   | unit-tested only |
@@ -264,6 +269,7 @@ Live test: fra1, `s-1vcpu-512mb-10gb`.
 | `scope.sshKey`                                        | `account`            | proven live      |
 | `firewalls.attach`                                    | `selectorTag`        | proven live      |
 | `firewalls.outbound`                                  | yes                  | unit-tested only |
+| `firewalls.denyAllOutbound`                           | yes                  | unit-tested only |
 | `sshKeys`                                             | `object`             | proven live      |
 | `images.regional`                                     | yes                  | unit-tested only |
 | `images.copy`                                         | `sameObject`         | unit-tested only |

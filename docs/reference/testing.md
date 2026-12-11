@@ -238,14 +238,19 @@ What [`createFakeAdapter`](#createfakeadapter) takes.
 
 ```ts
 export type FakeCapabilities = Partial<
-  Omit<Capabilities, "carriers" | "failover">
+  Omit<Capabilities, "carriers" | "failover" | "firewalls">
 > & {
+  firewalls?:
+    | false
+    | (Omit<Exclude<Capabilities["firewalls"], false>, "denyAllOutbound"> & {
+        denyAllOutbound?: boolean;
+      });
   carriers?: Partial<Capabilities["carriers"]>;
   failover?: Partial<Capabilities["failover"]>;
 };
 ```
 
-Declarations for a fake: any part of [`Capabilities`](types.md#capabilities), with `carriers` and `failover` partial too. A full `Capabilities` fits.
+Declarations for a fake: any part of [`Capabilities`](types.md#capabilities), with `carriers` and `failover` partial too, and `firewalls.denyAllOutbound` optional: absent, it is the `outbound` given, so `{ attach: "atCreate", outbound: false }` declares Vultr's shape. Hetzner's shape gives it: `{ attach: "atCreate", outbound: true, denyAllOutbound: false }`. A full `Capabilities` fits.
 
 ## `FakeCall`
 

@@ -24,7 +24,7 @@ export const VULTR_CAPABILITIES: Capabilities = deepFreeze({
   reservedIps: { attach: "afterReady", pinsLocation: true },
   scope: { firewall: "account", sshKey: "account" },
   // Group rules carry no outbound side (`firewalls.outbound` throws).
-  firewalls: { attach: "atCreate", outbound: false },
+  firewalls: { attach: "atCreate", outbound: false, denyAllOutbound: false },
   sshKeys: "object",
   images: { regional: false, copy: false, snapshotReboots: false },
   power: true,

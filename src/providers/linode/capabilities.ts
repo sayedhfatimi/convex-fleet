@@ -11,7 +11,7 @@ export const LINODE_CAPABILITIES: Capabilities = deepFreeze({
   reservedIps: { attach: "atCreate", pinsLocation: true },
   // `firewall_id` on the instance create.
   scope: { firewall: "account", sshKey: "account" },
-  firewalls: { attach: "atCreate", outbound: true },
+  firewalls: { attach: "atCreate", outbound: true, denyAllOutbound: true },
   // `authorized_keys` inline; no key object, no rows.
   sshKeys: "inline",
   // Private images are account-wide; there is no copy; capture does not reboot.

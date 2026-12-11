@@ -232,7 +232,7 @@ export type ListInput = {
   /** Needs `kind`. */
   account?: string;
   kind?: ResourceKind;
-  /** Needs `region`, or `account` and `kind`. */
+  /** Needs `region`, or `kind` with `account` or `tenant`. */
   status?: ResourceStatus;
   /**
    * A declared firewall's or key set's name, or the first image's id for an

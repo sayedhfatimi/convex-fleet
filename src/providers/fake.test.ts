@@ -21,6 +21,7 @@ import {
   FAKE_CAPABILITIES,
   FAKE_ERRORS,
   type FakeAdapter,
+  type FakeCapabilities,
 } from "./fake.js";
 import type { AdapterContext, CreateServerInput } from "./types.js";
 
@@ -549,8 +550,32 @@ describe("locations and pinning", () => {
   test("the fake declares account scope and outbound firewalls", () => {
     const { capabilities: c } = createFakeAdapter();
     expect(c.scope).toEqual({ firewall: "account", sshKey: "account" });
-    expect(c.firewalls).toEqual({ attach: "atCreate", outbound: true });
+    expect(c.firewalls).toEqual({
+      attach: "atCreate",
+      outbound: true,
+      denyAllOutbound: true,
+    });
     expect(c.images).toMatchObject({ copy: "newObject" });
+  });
+
+  test("firewalls' denyAllOutbound, when not given, is the outbound given", () => {
+    const caps = (firewalls: FakeCapabilities["firewalls"]) =>
+      createFakeAdapter({ capabilities: { firewalls } }).capabilities.firewalls;
+    expect(caps({ attach: "atCreate", outbound: false })).toEqual({
+      attach: "atCreate",
+      outbound: false,
+      denyAllOutbound: false,
+    });
+    expect(caps({ attach: "afterCreate", outbound: true })).toEqual({
+      attach: "afterCreate",
+      outbound: true,
+      denyAllOutbound: true,
+    });
+    // Given, it is kept: Hetzner's shape.
+    expect(
+      caps({ attach: "atCreate", outbound: true, denyAllOutbound: false }),
+    ).toEqual({ attach: "atCreate", outbound: true, denyAllOutbound: false });
+    expect(caps(false)).toBe(false);
   });
 
   test("copy sameObject adds a location to the same image, with no second row", async () => {

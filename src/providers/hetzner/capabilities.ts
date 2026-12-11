@@ -10,8 +10,9 @@ export const HETZNER_CAPABILITIES: Capabilities = deepFreeze({
   // later needs the server off); same location only.
   reservedIps: { attach: "atCreate", pinsLocation: true },
   scope: { firewall: "account", sshKey: "account" },
-  // `firewalls: [{ firewall }]` on POST /servers.
-  firewalls: { attach: "atCreate", outbound: true },
+  // `firewalls: [{ firewall }]` on POST /servers. With no outbound rules a
+  // firewall allows all outbound, so `outbound: []` (deny all) has no form.
+  firewalls: { attach: "atCreate", outbound: true, denyAllOutbound: false },
   sshKeys: "object",
   // Snapshots are global (no location) and are not copied; create_image
   // does not reboot the server (the reference recommends shutting it down

@@ -168,7 +168,11 @@ describe("capabilities", () => {
     expect(hz.capabilities).toEqual({
       reservedIps: { attach: "atCreate", pinsLocation: true },
       scope: { firewall: "account", sshKey: "account" },
-      firewalls: { attach: "atCreate", outbound: true },
+      firewalls: {
+        attach: "atCreate",
+        outbound: true,
+        denyAllOutbound: false,
+      },
       sshKeys: "object",
       images: { regional: false, copy: false, snapshotReboots: false },
       power: true,

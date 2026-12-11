@@ -191,7 +191,11 @@ describe("capabilities", () => {
     expect(adapter.capabilities).toEqual({
       reservedIps: { attach: "afterReady", pinsLocation: true },
       scope: { firewall: "account", sshKey: "account" },
-      firewalls: { attach: "selectorTag", outbound: true },
+      firewalls: {
+        attach: "selectorTag",
+        outbound: true,
+        denyAllOutbound: true,
+      },
       sshKeys: "object",
       images: { regional: true, copy: "sameObject", snapshotReboots: false },
       power: true,

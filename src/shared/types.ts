@@ -81,13 +81,17 @@ export type Capabilities = {
    * `selectorTag`: the firewall applies to servers carrying a tag.
    * `outbound`: the provider takes outbound rules (a declared `outbound`,
    * rules or `[]`, on a provider without it throws
-   * `CAPABILITY "firewalls.outbound"`).
+   * `CAPABILITY "firewalls.outbound"`). `denyAllOutbound`: the provider can
+   * express `outbound: []`, deny all outbound (Hetzner can't: with no
+   * outbound rules it allows all); `outbound: []` where it can't throws
+   * `CAPABILITY "firewalls.outbound"` too, and a region skips that candidate.
    */
   firewalls:
     | false
     | {
         attach: "atCreate" | "afterCreate" | "selectorTag";
         outbound: boolean;
+        denyAllOutbound: boolean;
       };
   /**
    * `object`: keys are provider objects, registered once and referenced by

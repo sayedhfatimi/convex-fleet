@@ -214,7 +214,7 @@ describe("capabilities", () => {
     expect(linodeAdapter.capabilities).toEqual({
       reservedIps: { attach: "atCreate", pinsLocation: true },
       scope: { firewall: "account", sshKey: "account" },
-      firewalls: { attach: "atCreate", outbound: true },
+      firewalls: { attach: "atCreate", outbound: true, denyAllOutbound: true },
       sshKeys: "inline",
       images: { regional: false, copy: false, snapshotReboots: false },
       power: true,
