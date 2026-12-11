@@ -67,6 +67,10 @@ const options = {
       },
     },
     { id: "gcp", provider: "gcp" },
+    // 0.3.0 plan Task 9 (c): the same project and key, on the custom-mode
+    // network `cflt-net` the driver makes (and deletes) with `gcloud`; its
+    // subnetwork in us-central1 is found on its own.
+    { id: "gcp-net", provider: "gcp", gcp: { network: "cflt-net" } },
   ],
   regions: [GCP_REGION],
   firewalls: [
@@ -130,6 +134,7 @@ export const credentials = internalQuery({
         secretAccessKey: "AWS_SECRET_ACCESS_KEY",
       },
       gcp: { serviceAccountKey: "GCP_SERVICE_ACCOUNT_KEY" },
+      "gcp-net": { serviceAccountKey: "GCP_SERVICE_ACCOUNT_KEY" },
     },
     { fleetId: "FLEET_ID" },
   ),

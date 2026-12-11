@@ -38,9 +38,26 @@
  * with `gcloud compute firewall-rules list`, SSH as `fleet` refused from
  * an address outside the rule, the independent `gcloud` counts, the price
  * sample against Google's pricing page, and the IAM close-out.
+ *
+ * GCP 0.3.0 (the follow-ups plan's Task 9), in the throwaway project
+ * `convex-fleet-livetest` only (checked first; every `gcloud` call names
+ * it), selected with `FLEET_LIVE_STEPS=traffic,quotas,pin,net,guard`:
+ * traffic: S1 behind `cflt-gcpfw` and S2 with no fleet firewall, each
+ * serving port 80, probed from this machine (S1: 22 dropped, 80 open; S2,
+ * the control: 22 open through `default-allow-ssh`, 80 dropped); quotas:
+ * a sync, then each candidate zone shows its region's quotas; pin: an IP
+ * made in us-central1-a bound by a create in us-central1-b, and an address
+ * made with `gcloud` and adopted, whose create must fail `FOREIGN` with no
+ * instance; net: `cflt-net`/`cflt-sub` made with `gcloud`, a server through
+ * the account `gcp-net` on them behind `cflt-gcpfw` (its NIC and rules
+ * read back, 80 open, 22 dropped), the `networks.get` reply saved beside
+ * the log; guard: `default-allow-icmp` adopted, unprotected, deleted: the
+ * delete must be refused and the rule still there. Everything made is
+ * deleted at the end, `gcloud`'s too.
  */
 import { execFileSync } from "node:child_process";
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { rulesFor } from "../../src/providers/gcp/firewalls.js";
 import { parseCarrier, stripCarrier } from "../../src/shared/tokens.js";
@@ -1038,6 +1055,471 @@ async function gcpOverQuota(): Promise<void> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// GCP 0.3.0 (the follow-ups plan's Task 9)
+// ---------------------------------------------------------------------------
+
+/** The only project these steps may touch. */
+const GCP_PROJECT = "convex-fleet-livetest";
+
+/** What `gcloud` made, newest last, with the command that deletes it. */
+const gcloudMade: { what: string; remove: string[] }[] = [];
+/** Adopted rows: never deleted by the cleanup (their delete is refused). */
+const adoptedRows = new Set<string>();
+
+/** One `gcloud` command, always in `GCP_PROJECT`; its JSON output. */
+function gcloud(args: string[]): unknown {
+  const all = [...args, `--project=${GCP_PROJECT}`, "--quiet", "--format=json"];
+  log("gcloud", all.join(" "));
+  const out = execFileSync("gcloud", all, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+  return out === "" ? null : JSON.parse(out);
+}
+
+/** Refuses to go on unless the deployment's key acts on `GCP_PROJECT`. */
+function assertGcpProject(): void {
+  const got = run<{ selfLink?: string; error?: unknown }>("inventory:raw", {
+    account: "gcp",
+    path: "/global/networks/default",
+  });
+  const ok = got.selfLink?.includes(`/projects/${GCP_PROJECT}/`) === true;
+  log("0", `the key acts on ${GCP_PROJECT}`, { ok });
+  if (!ok) throw new Error(`the deployment's GCP key is not ${GCP_PROJECT}'s`);
+}
+
+/** A TCP connect from this machine: `connected`, `timeout` or the error code. */
+function tcp(host: string, port: number, ms = 10_000): Promise<string> {
+  return new Promise((resolve) => {
+    const s = connect({ host, port });
+    const done = (r: string) => {
+      s.destroy();
+      resolve(r);
+    };
+    s.setTimeout(ms, () => done("timeout"));
+    s.once("connect", () => done("connected"));
+    s.once("error", (e: NodeJS.ErrnoException) =>
+      done(e.code === "ECONNREFUSED" ? "refused" : String(e.code)),
+    );
+  });
+}
+
+/** `curl -m 10` of the server's port 80: the status code, or how it failed. */
+function httpGet(ip: string): string {
+  try {
+    return execFileSync(
+      "curl",
+      [
+        "-m",
+        "10",
+        "-s",
+        "-o",
+        "/dev/null",
+        "-w",
+        "%{http_code}",
+        `http://${ip}/`,
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+    ).trim();
+  } catch (e) {
+    const status = (e as { status?: number }).status;
+    return status === 28
+      ? "timeout"
+      : status === 7
+        ? "refused"
+        : `curl ${status}`;
+  }
+}
+
+/** `curl` of port 80 until it answers 200, up to `tries` times. */
+async function httpUntil(ip: string, tries = 4): Promise<string> {
+  let got = "";
+  for (let n = 0; n < tries; n++) {
+    got = httpGet(ip);
+    if (got === "200") return got;
+    await pause(10_000);
+  }
+  return got;
+}
+
+/** `ssh fleet@<ip>` with a 10 s connect timeout: how it ended. */
+function sshTry(ip: string): string {
+  try {
+    execFileSync(
+      "ssh",
+      [
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=10",
+        "-o",
+        "StrictHostKeyChecking=no",
+        "-o",
+        "UserKnownHostsFile=/dev/null",
+        `fleet@${ip}`,
+        "true",
+      ],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 30_000 },
+    );
+    return "logged in";
+  } catch (e) {
+    const err = String((e as { stderr?: string }).stderr ?? e);
+    return err.includes("timed out")
+      ? "timeout"
+      : (err.trim().split("\n").at(-1) ?? err);
+  }
+}
+
+/** Waits until an adoption run has finished; its findings. */
+async function adopted(
+  runId: string,
+): Promise<{ id?: string; providerId: string; action: string }[]> {
+  const report = (await until(
+    `adoption ${runId}`,
+    () => {
+      const r = run<{ finishedAt?: number } | null>("fleet:adoptReport", {
+        runId,
+      });
+      return r?.finishedAt !== undefined ? (r as unknown as Row) : false;
+    },
+    5,
+  )) as unknown as {
+    findings: { id?: string; providerId: string; action: string }[];
+  };
+  return report.findings;
+}
+
+/**
+ * traffic: the tracker item "GCP firewall reachability not proven by
+ * traffic". S1 behind `cflt-gcpfw` (22 only from TEST-NET-3, 80 from
+ * anywhere), S2 with no fleet firewall, both serving port 80.
+ */
+async function gcpTraffic(): Promise<void> {
+  const t0 = Date.now();
+  const http = { shell: true, http: true };
+  const s1 = create("cflt-t1", { firewalls: ["cflt-gcpfw"], bootParams: http });
+  const s2 = create("cflt-t2", { bootParams: http });
+  const up1 = await boot("traffic", s1, t0);
+  const up2 = await boot("traffic", s2, t0);
+  checkRuleGroup("traffic", "cflt-gcpfw");
+  const ip1 = get(s1)?.ip;
+  const ip2 = get(s2)?.ip;
+  if (!up1 || !up2 || ip1 === undefined || ip2 === undefined) {
+    log("traffic", "NOT PROBED: a server didn't boot or has no address", {
+      up1,
+      up2,
+    });
+  } else {
+    const got = {
+      s1Port22: await tcp(ip1, 22),
+      s1Ssh: sshTry(ip1),
+      s1Http: await httpUntil(ip1),
+      s2Port22: await tcp(ip2, 22),
+      s2Http: httpGet(ip2),
+    };
+    const want = {
+      s1Port22: "timeout",
+      s1Ssh: "timeout",
+      s1Http: "200",
+      s2Port22: "connected",
+      s2Http: "timeout",
+    };
+    log("traffic", "probes from this machine", {
+      got,
+      want,
+      pass: JSON.stringify(got) === JSON.stringify(want),
+    });
+  }
+  await remove(s1);
+  await remove(s2);
+}
+
+/** quotas: a sync, then each candidate zone's region quotas beside the project's. */
+async function gcpRegionQuotas(): Promise<void> {
+  const started = Date.now();
+  type Q = {
+    name: string;
+    location?: string;
+    syncedAt: number;
+    headroom: number | null;
+  };
+  type A = { candidates: { location: string; quotas: Q[] }[] };
+  run("fleet:syncCatalog");
+  log("quotas", "sync queued");
+  const avail = (await until(
+    "region quotas synced",
+    () => {
+      const a = run<A>("fleet:availability", { region: GCP_REGION.name });
+      return a.candidates.every((c) =>
+        c.quotas.some(
+          (q) => q.location === c.location && q.syncedAt >= started,
+        ),
+      )
+        ? (a as unknown as Row)
+        : false;
+    },
+    20,
+  )) as unknown as A;
+  const names = ["CPUS", "INSTANCES", "IN_USE_ADDRESSES"];
+  const seen = avail.candidates.map((c) => ({
+    location: c.location,
+    atZone: c.quotas.filter((q) => q.location === c.location).length,
+    accountWide: c.quotas.filter((q) => q.location === undefined).length,
+    named: c.quotas
+      .filter((q) => q.location === c.location && names.includes(q.name))
+      .map((q) => [q.name, q.headroom]),
+  }));
+  log("quotas", "per candidate", {
+    seen,
+    ms: Date.now() - started,
+    pass: seen.every(
+      (s) => s.named.length === names.length && s.accountWide > 0,
+    ),
+  });
+}
+
+/**
+ * pin: an IP made in us-central1-a bound by a direct create in
+ * us-central1-b; then an address made with `gcloud` and adopted, whose
+ * create must fail `FOREIGN` with no instance made.
+ */
+async function gcpRegionPin(): Promise<void> {
+  const ip = run<string>("fleet:createReservedIp", {
+    input: { account, location: "us-central1-a", name: "cflt-pin" },
+  });
+  rows.push(ip);
+  const ipRow = await waitStatus(ip, ["created", "failed", "unknown"], 5);
+  log("pin", "IP made in us-central1-a", {
+    status: ipRow.status,
+    providerId: ipRow.providerId,
+  });
+  if (ipRow.status === "created") {
+    const t0 = Date.now();
+    const s3 = create("cflt-p1", { location: "us-central1-b", reservedIp: ip });
+    const r = await waitStatus(
+      s3,
+      ["created", "booted", "failed", "unknown"],
+      10,
+    );
+    log("pin", "a create in us-central1-b naming it", {
+      status: r.status,
+      location: r.location,
+      failure: r.failure,
+      bound: r.ip !== undefined && r.ip === ipRow.ip,
+      ms: Date.now() - t0,
+    });
+    await remove(s3);
+  }
+  await remove(ip);
+
+  gcloud([
+    "compute",
+    "addresses",
+    "create",
+    "cflt-adopt-ip",
+    "--region=us-central1",
+  ]);
+  gcloudMade.push({
+    what: "address cflt-adopt-ip",
+    remove: [
+      "compute",
+      "addresses",
+      "delete",
+      "cflt-adopt-ip",
+      "--region=us-central1",
+    ],
+  });
+  const runId = run<string>("fleet:adopt", {
+    input: {
+      account,
+      kind: "reservedIp",
+      match: { ids: ["us-central1/cflt-adopt-ip"] },
+    },
+  });
+  const found = await adopted(runId);
+  log("pin", "adopted", found);
+  const adoptedId = found[0]?.id;
+  if (adoptedId === undefined) return;
+  adoptedRows.add(adoptedId);
+  const before = gcpProject("pin before the adopted IP's create").counts;
+  const s = create("cflt-p2", {
+    location: "us-central1-a",
+    reservedIp: adoptedId,
+  });
+  const r = await waitStatus(s, ["created", "booted", "failed", "unknown"], 5);
+  const after = gcpProject("pin after the adopted IP's create").counts;
+  log("pin", "a create naming the adopted address", {
+    status: r.status,
+    failure: r.failure,
+    instancesBefore: before.instances,
+    instancesAfter: after.instances,
+    pass:
+      r.status === "failed" &&
+      (r.failure ?? "").includes(
+        "does not carry this fleet's id; not attached",
+      ) &&
+      before.instances === after.instances,
+  });
+}
+
+/**
+ * net: a custom-mode network and its subnetwork, made with `gcloud`; a
+ * server through `gcp-net` behind `cflt-gcpfw`, its NIC and its group's
+ * rules read back, port 80 reachable, 22 dropped; all deleted.
+ */
+async function gcpNetwork(): Promise<void> {
+  gcloud(["compute", "networks", "create", "cflt-net", "--subnet-mode=custom"]);
+  gcloudMade.push({
+    what: "network cflt-net",
+    remove: ["compute", "networks", "delete", "cflt-net"],
+  });
+  gcloud([
+    "compute",
+    "networks",
+    "subnets",
+    "create",
+    "cflt-sub",
+    "--network=cflt-net",
+    "--region=us-central1",
+    "--range=10.10.0.0/24",
+  ]);
+  gcloudMade.push({
+    what: "subnetwork cflt-sub",
+    remove: [
+      "compute",
+      "networks",
+      "subnets",
+      "delete",
+      "cflt-sub",
+      "--region=us-central1",
+    ],
+  });
+  const reply = run("inventory:raw", {
+    account: "gcp",
+    path: "/global/networks/cflt-net",
+  });
+  writeFileSync(
+    `${logFile}.networksGet.json`,
+    `${JSON.stringify(reply, null, 2)}\n`,
+  );
+  log("net", "networks.get saved beside the log");
+
+  const t0 = Date.now();
+  const s4 = create("cflt-n1", {
+    account: "gcp-net",
+    firewalls: ["cflt-gcpfw"],
+    bootParams: { shell: true, http: true },
+  });
+  const up = await boot("net", s4, t0);
+  const row = get(s4);
+  if (row?.providerId !== undefined) {
+    const inst = run<{
+      networkInterfaces?: { network?: string; subnetwork?: string }[];
+      tags?: { items?: string[] };
+    }>("inventory:raw", {
+      account: "gcp",
+      path: `/zones/${row.providerId.replace("/", "/instances/")}`,
+    });
+    const nic = inst.networkInterfaces?.[0];
+    const selectors = (inst.tags?.items ?? []).filter((t) =>
+      t.startsWith("convex-fleet-fw-"),
+    );
+    const rules = (
+      run<GcpProject>("inventory:gcpAccount").listings.find(
+        (l) => l.kind === "firewallRules",
+      )?.items ?? []
+    ).filter((r) =>
+      ((r.detail?.targetTags as string[] | undefined) ?? []).some((t) =>
+        selectors.includes(t),
+      ),
+    );
+    log("net", "the server's NIC and its group's rules", {
+      network: nic?.network?.split("/").at(-1),
+      subnetwork: nic?.subnetwork?.split("/").slice(-3).join("/"),
+      selectors,
+      rules: rules.length,
+      rulesOnCfltNet: rules.filter((r) => r.detail?.network === "cflt-net")
+        .length,
+    });
+  }
+  if (up && row?.ip !== undefined) {
+    const got = {
+      port22: await tcp(row.ip, 22),
+      http: await httpUntil(row.ip),
+    };
+    log("net", "probes from this machine", {
+      got,
+      pass: got.port22 === "timeout" && got.http === "200",
+    });
+  }
+  await remove(s4);
+  await removeFirewalls("gcp-net");
+}
+
+/** Every live firewall row of `which` account, deleted (adopted ones skipped). */
+async function removeFirewalls(which: string): Promise<void> {
+  const page = run<{ page: Row[] }>("fleet:list", {
+    input: {
+      account: which,
+      kind: "firewall",
+      paginationOpts: { numItems: 50, cursor: null },
+    },
+  });
+  for (const r of page.page) {
+    if (adoptedRows.has(r.id) || ["deleted", "failed"].includes(r.status))
+      continue;
+    await remove(r.id, 10);
+  }
+}
+
+/** guard: an adopted `default-allow-icmp` whose delete must be refused. */
+async function gcpDeleteGuard(): Promise<void> {
+  const runId = run<string>("fleet:adopt", {
+    input: {
+      account,
+      kind: "firewall",
+      match: { ids: ["default-allow-icmp"] },
+    },
+  });
+  const found = await adopted(runId);
+  log("guard", "adopted", found);
+  const id = found[0]?.id;
+  if (id === undefined) return;
+  adoptedRows.add(id);
+  run("fleet:unprotect", { id });
+  run("fleet:remove", { id });
+  const r = (await until(
+    "the refused delete",
+    () => {
+      const got = get(id);
+      return got !== null && got.status !== "deleting" ? got : false;
+    },
+    5,
+  )) as Row;
+  const events = run<{ event: { type: string; reason?: string } }[]>(
+    "fleet:events",
+    {
+      server: id,
+    },
+  );
+  const refused = events.find((e) => e.event.type === "deleteRefused")?.event;
+  const rule = gcloud([
+    "compute",
+    "firewall-rules",
+    "describe",
+    "default-allow-icmp",
+  ]) as {
+    name?: string;
+  } | null;
+  log("guard", "the adopted rule's delete", {
+    status: r.status,
+    refused,
+    stillListed: rule?.name === "default-allow-icmp",
+    pass: refused !== undefined && rule?.name === "default-allow-icmp",
+  });
+}
+
 async function cleanup(): Promise<void> {
   for (const id of [...rows].reverse()) {
     try {
@@ -1055,12 +1537,21 @@ async function cleanup(): Promise<void> {
       log("cleanup", `planted ${p.providerId}`, String(e));
     }
   }
-  // The materialised firewall and key set, made by step 1.
-  for (const kind of ["firewall", "sshKey"]) {
+  // The materialised firewall and key set, made by step 1 (and on GCP, the
+  // `gcp-net` account's firewall, made by `net`).
+  const accounts = account === "gcp" ? [account, "gcp-net"] : [account];
+  for (const [which, kind] of accounts.flatMap((a) =>
+    ["firewall", "sshKey"].map((k) => [a, k] as const),
+  )) {
     const page = run<{ page: (Row & { account: string })[] }>("fleet:list", {
-      input: { account, kind, paginationOpts: { numItems: 50, cursor: null } },
+      input: {
+        account: which,
+        kind,
+        paginationOpts: { numItems: 50, cursor: null },
+      },
     });
     for (const r of page.page) {
+      if (adoptedRows.has(r.id)) continue;
       if (!["deleted", "failed"].includes(r.status)) {
         try {
           await remove(r.id, 10);
@@ -1070,6 +1561,20 @@ async function cleanup(): Promise<void> {
       }
     }
   }
+  // What `gcloud` made, newest first (the subnetwork before its network).
+  for (const made of [...gcloudMade].reverse()) {
+    try {
+      gcloud(made.remove);
+      log("cleanup", `${made.what} deleted`);
+    } catch (e) {
+      log(
+        "cleanup",
+        `${made.what}`,
+        String((e as { stderr?: string }).stderr ?? e),
+      );
+    }
+  }
+  gcloudMade.length = 0;
 }
 
 async function main(): Promise<void> {
@@ -1080,6 +1585,7 @@ async function main(): Promise<void> {
     if (standing.status !== "active")
       throw new Error("DigitalOcean account is not active");
   }
+  if (account === "gcp") assertGcpProject();
   inventory("before");
   if (account === "gcp") {
     gcpProject("before");
@@ -1095,6 +1601,11 @@ async function main(): Promise<void> {
           ["4", step4],
           ["5", step5],
           ["6", gcpOverQuota],
+          ["traffic", gcpTraffic],
+          ["quotas", gcpRegionQuotas],
+          ["pin", gcpRegionPin],
+          ["net", gcpNetwork],
+          ["guard", gcpDeleteGuard],
         ]
       : [
           ["1+3", step1and3],

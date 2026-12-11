@@ -14,7 +14,9 @@ const shellWord = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * cloud-init, unless the create's `bootParams` say `shell: true`: GCP runs
  * metadata `startup-script` as a shell script (not cloud-init), at every
  * boot, so a reboot calls the booted URL again and is refused harmlessly
- * (the token is single-use).
+ * (the token is single-use). With `http: true` too (GCP's traffic check,
+ * 0.3.0 plan Task 9), it first serves a one-line page on port 80, started
+ * only if not already running, so a second boot changes nothing.
  */
 export const render = internalQuery({
   args: bootScriptArgs,
@@ -22,8 +24,16 @@ export const render = internalQuery({
   handler: async (_ctx, { bootedUrl, bootToken, params }): Promise<string> => {
     const body = JSON.stringify({ token: bootToken });
     if (params.shell === true) {
+      const http =
+        params.http === true
+          ? [
+              "mkdir -p /var/cflt-www && echo ok > /var/cflt-www/index.html",
+              "systemctl is-active --quiet cflt-http || systemd-run --unit=cflt-http --working-directory=/var/cflt-www python3 -m http.server 80",
+            ]
+          : [];
       return [
         "#!/bin/sh",
+        ...http,
         `curl -fsS -X POST --retry 10 --retry-all-errors -H 'content-type: application/json' -d ${shellWord(body)} ${shellWord(bootedUrl)}`,
         "",
       ].join("\n");
