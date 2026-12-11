@@ -338,7 +338,7 @@ Live test: 2026-12-11, us-central1-a, e2-micro ([results](../verified-live.md#gc
 | The capacity matcher                                 |               | unit-tested only |
 | The quota matcher                                    |               | proven live      |
 | A firewall's rule group matches its declaration      |               | proven live      |
-| The `default` network's allows overridden            |               | unit-tested only |
+| The `default` network's allows overridden            |               | proven live      |
 | A running server imaged                              |               | proven live      |
 | A server's delete frees its reserved IP              |               | proven live      |
 | The booted URL called by a real server               |               | proven live      |
@@ -347,9 +347,9 @@ Live test: 2026-12-11, us-central1-a, e2-micro ([results](../verified-live.md#gc
 | Adoption                                             |               | unit-tested only |
 | Protection                                           |               | unit-tested only |
 | Usage against real billing                           |               | unit-tested only |
-| A reserved IP binds in any zone of its region        |               | unit-tested only |
-| Region quotas shown per zone                         |               | unit-tested only |
-| A declared network and subnetwork                    |               | unit-tested only |
+| A reserved IP binds in any zone of its region        |               | proven live      |
+| Region quotas shown per zone                         |               | proven live      |
+| A declared network and subnetwork                    |               | proven live      |
 | A lone firewall rule's delete refused in the adapter |               | unit-tested only |
 
 GCP passed its live test on 2026-12-11. Each row's evidence is in [its results](../verified-live.md#gcp-results-us-central1-a-e2-micro).
