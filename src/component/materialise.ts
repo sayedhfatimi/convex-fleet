@@ -58,6 +58,13 @@ import { lacking } from "./pinning.js";
  */
 export const UPDATE_GUARD_MS = 5 * 60_000;
 export const UPDATE_BACKOFF_MAX_MS = 60 * 60_000;
+/**
+ * How long after a firewall's last refused rules update its count of
+ * refusals in a row is stale: twice the longest backoff, so a rollout
+ * still pushing the refused rules (sent again each time its backoff is
+ * over) keeps counting.
+ */
+export const UPDATE_FAILURES_STALE_MS = 2 * UPDATE_BACKOFF_MAX_MS;
 /** Refused declarations a firewall row remembers having reported (`reportedDeclHashes`). */
 export const REPORTED_MAX = 10;
 /** Rows read per declared object (newest first); history past this is not looked at. */
@@ -447,8 +454,8 @@ async function syncFirewalls(
 
 /**
  * Brings a firewall row (this fleet's, not adopted) to its declaration
- * (`hash`, its `firewallHash`). Already there: nothing to send, and a
- * refusal it carried is cleared. A declaration its provider can never take
+ * (`hash`, its `firewallHash`). Already there: nothing to send, and what
+ * a refused update left is shed (`shedRefusals`). A declaration its provider can never take
  * (`lacking`) is not sent (`refuseForGood`). The first time, the row is
  * marked refused (`refusedDeclHash`), the reason goes on `failure`, any
  * recheck is dropped and `updateRefused` is raised (once per declaration,
@@ -471,15 +478,14 @@ async function toDeclaration(
       await ctx.db.patch(row._id, {
         refusedDeclHash: undefined,
         failure: undefined,
+        updateFailure: undefined,
         updateFailures: undefined,
+        updateFailedAt: undefined,
         nextCheckAt: undefined,
         reportedDeclHashes: [],
       });
-    } else if (row.refusedDeclHash !== undefined) {
-      await ctx.db.patch(row._id, {
-        refusedDeclHash: undefined,
-        failure: undefined,
-      });
+    } else {
+      await shedRefusals(ctx, row);
     }
     return "current";
   }
@@ -504,6 +510,77 @@ async function toDeclaration(
   }
   await enqueueUpdate(ctx, row, config.hash, force);
   return "queued";
+}
+
+/**
+ * A firewall row whose rules are the ones declared: what a refused update
+ * of other rules left on it goes, but only what an update wrote
+ * (`updateFailure`), never a failure another path wrote since (a refused
+ * delete's `FOREIGN`, say). A refusal for good (`refusedDeclHash`) goes at
+ * once, as its rules are no longer pushed. A refusal that is backing off
+ * keeps its reason until it is due: another app version may still push
+ * those rules in a rollout. Its count of refusals in a row
+ * (`updateFailures`) stays while it may still grow, so that version's
+ * sends keep backing off up to the hour, and goes once no refusal has come
+ * for `UPDATE_FAILURES_STALE_MS`. `tick`'s recheck drops the row's
+ * `nextCheckAt` (`recheckFirewall`).
+ */
+async function shedRefusals(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+): Promise<void> {
+  const patch: Partial<Doc<"resources">> = {};
+  const updates =
+    row.failure !== undefined && row.failure === row.updateFailure;
+  if (row.refusedDeclHash !== undefined) {
+    patch.refusedDeclHash = undefined;
+    // Marked before 0.3.1, a refusal for good wrote its CAPABILITY reason
+    // with no `updateFailure`.
+    const legacy =
+      row.updateFailure === undefined &&
+      row.failure?.startsWith("CAPABILITY:") === true;
+    if (updates || legacy) {
+      patch.failure = undefined;
+      patch.updateFailure = undefined;
+    }
+  } else if (updates && !backingOff(row)) {
+    patch.failure = undefined;
+    patch.updateFailure = undefined;
+  }
+  if (staleFailures(row)) {
+    patch.updateFailures = undefined;
+    patch.updateFailedAt = undefined;
+  }
+  if (Object.keys(patch).length > 0) await ctx.db.patch(row._id, patch);
+}
+
+/** Whether a firewall row's refused update is backing off, not yet due. */
+function backingOff(row: Doc<"resources">): boolean {
+  return (
+    row.updateFailures !== undefined && (row.nextCheckAt ?? 0) > Date.now()
+  );
+}
+
+/**
+ * Whether a firewall row's count of refused updates in a row is stale: no
+ * refusal for `UPDATE_FAILURES_STALE_MS`, and none backing off. A count
+ * written before 0.3.1 (no `updateFailedAt`) is kept, as then.
+ */
+function staleFailures(row: Doc<"resources">): boolean {
+  return refusedLongAgo(row) && !backingOff(row);
+}
+
+/**
+ * Whether a firewall row's last refused update was more than
+ * `UPDATE_FAILURES_STALE_MS` ago (never, for a count written before 0.3.1,
+ * with no `updateFailedAt`): a refusal now is not one more in a row.
+ */
+function refusedLongAgo(row: Doc<"resources">): boolean {
+  return (
+    row.updateFailures !== undefined &&
+    row.updateFailedAt !== undefined &&
+    Date.now() - row.updateFailedAt >= UPDATE_FAILURES_STALE_MS
+  );
 }
 
 /**
@@ -561,11 +638,13 @@ async function refuseForGood(
     // Another declaration's refused update is backing off: the row keeps
     // that reason until it is due (and is not marked refused, so should
     // that update land, nothing stale is left on it).
-    const backingOff =
-      row.updateFailures !== undefined && (row.nextCheckAt ?? 0) > Date.now();
-    if (backingOff) return;
+    if (backingOff(row)) return;
     if (row.refusedDeclHash !== hash || row.failure !== reason) {
-      await ctx.db.patch(row._id, { refusedDeclHash: hash, failure: reason });
+      await ctx.db.patch(row._id, {
+        refusedDeclHash: hash,
+        failure: reason,
+        updateFailure: reason,
+      });
     }
     return;
   }
@@ -575,8 +654,10 @@ async function refuseForGood(
   await ctx.db.patch(row._id, {
     refusedDeclHash: hash,
     failure: reason,
+    updateFailure: reason,
     nextCheckAt: undefined,
     updateFailures: undefined,
+    updateFailedAt: undefined,
     reportedDeclHashes: [...reported, hash].slice(-REPORTED_MAX),
   });
   console.warn(
@@ -654,7 +735,14 @@ export const setDeclHash = internalMutation({
       declHash,
       nextCheckAt: undefined,
       updateFailures: undefined,
-      ...(refused ? {} : { failure: undefined, refusedDeclHash: undefined }),
+      updateFailedAt: undefined,
+      ...(refused
+        ? {}
+        : {
+            failure: undefined,
+            updateFailure: undefined,
+            refusedDeclHash: undefined,
+          }),
     });
     return null;
   },
@@ -662,9 +750,11 @@ export const setDeclHash = internalMutation({
 
 /**
  * A rules update the provider (or the credentials, or the ownership check)
- * refused: the reason on the row's `failure`, and `tick` tries again after
+ * refused: the reason on the row's `failure` (and `updateFailure`, which
+ * marks it as an update's), and `tick` tries again after
  * `UPDATE_GUARD_MS`, doubled with each refusal in a row, at most
- * `UPDATE_BACKOFF_MAX_MS`.
+ * `UPDATE_BACKOFF_MAX_MS`. A refusal more than `UPDATE_FAILURES_STALE_MS`
+ * after the last one starts the count again.
  */
 export const updateFailed = internalMutation({
   args: { ...vJob, reason: v.string() },
@@ -672,15 +762,20 @@ export const updateFailed = internalMutation({
   handler: async (ctx, { rowId, reason }) => {
     const row = await ctx.db.get(rowId);
     if (row?.status !== "created") return null;
-    const failures = (row.updateFailures ?? 0) + 1;
+    const now = Date.now();
+    // The update's own guard (`enqueueUpdate`) is set: only the time of
+    // the last refusal says whether this one is in a row.
+    const failures = (refusedLongAgo(row) ? 0 : (row.updateFailures ?? 0)) + 1;
     const wait = Math.min(
       UPDATE_BACKOFF_MAX_MS,
       UPDATE_GUARD_MS * 2 ** (failures - 1),
     );
     await ctx.db.patch(rowId, {
       failure: reason,
+      updateFailure: reason,
       updateFailures: failures,
-      nextCheckAt: Date.now() + wait,
+      updateFailedAt: now,
+      nextCheckAt: now + wait,
     });
     console.warn(
       `[convex-fleet] the rules update of firewall ${rowId} was refused (${failures} in a row): ${reason}`,

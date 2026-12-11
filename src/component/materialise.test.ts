@@ -12,7 +12,7 @@ import type {
   FleetOptions,
 } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
-import { UPDATE_GUARD_MS } from "./materialise.js";
+import { UPDATE_BACKOFF_MAX_MS, UPDATE_GUARD_MS } from "./materialise.js";
 
 // Each test drives whole pools through fake time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -1329,6 +1329,119 @@ describe("declared firewalls and key sets", () => {
       s.fake.resources("server")[0]?.providerId,
     ]);
   });
+});
+
+describe("a firewall declared back to the rules it has", () => {
+  /** `WEB` with other rules. */
+  const WEB_443: FirewallDecl = {
+    name: "web",
+    inbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+  };
+
+  /** A firewall made with `WEB`, whose update to `WEB_443` was refused once. */
+  async function refusedOnce(s: Setup) {
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const changed = s.makeFleet({ firewalls: [WEB_443] });
+    s.fake.fail("firewalls.update", 1, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => changed.tick(ctx));
+    await s.settle();
+    const refused = await s.row(fw?._id as string);
+    expect(refused?.failure).toMatch(/^credentials: /);
+    expect(refused?.updateFailures).toBe(1);
+    return { id: fw?._id as string, declHash: fw?.declHash, refused };
+  }
+
+  test("a refused update's failure clears once its backoff is over, and its count once no refusal follows", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const { id, declHash, refused } = await refusedOnce(s);
+    // The app declares the rules the row has. While the refused update
+    // backs off, its reason stays (a rollout may still push it).
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.failure).toEqual(refused?.failure);
+    // Once it is due, the reason goes.
+    await s.advance(UPDATE_GUARD_MS);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    const due = await s.row(id);
+    expect(due?.declHash).toEqual(declHash);
+    expect(due?.failure).toBeUndefined();
+    expect(due?.nextCheckAt).toBeUndefined();
+    // No refusal follows for longer than the longest backoff: the count of
+    // refusals in a row goes too.
+    await s.advance(3 * HOUR);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    const clean = await s.row(id);
+    expect(clean?.failure).toBeUndefined();
+    expect(clean?.updateFailures).toBeUndefined();
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
+  });
+
+  test("a refusal long after the last one backs off from the start", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const { id } = await refusedOnce(s);
+    // Hours later, with no call between, the app declares other rules,
+    // refused too: not the second refusal in a row.
+    await s.advance(3 * HOUR);
+    const later = s.makeFleet({
+      firewalls: [
+        {
+          name: "web",
+          inbound: [{ protocol: "tcp", ports: "80", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    s.fake.fail("firewalls.update", 1, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => later.tick(ctx));
+    await s.settle();
+    const row = await s.row(id);
+    expect(row?.updateFailures).toBe(1);
+    expect((row?.nextCheckAt as number) - (row?.updateFailedAt as number)).toBe(
+      UPDATE_GUARD_MS,
+    );
+  });
+
+  test("a failure another path wrote stays", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const { id } = await refusedOnce(s);
+    // A refused delete (another fleet's firewall, say) writes its own.
+    const foreign = "FOREIGN: this firewall does not carry this fleet's id";
+    await s.inComponent((ctx) => ctx.db.patch(id, { failure: foreign }));
+    await s.advance(3 * HOUR);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(foreign);
+  });
+
+  test("in a rollout, rules the provider refuses for now keep backing off while the other version declares the row's own", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const changed = s.makeFleet({ firewalls: [WEB_443] });
+    const sends: number[] = [];
+    s.fake.onCall = (call) => {
+      if (call.method === "firewalls.update") sends.push(Date.now());
+    };
+    s.fake.fail("firewalls.update", 1000, FAKE_ERRORS.credentials);
+    // Both versions tick, five minutes apart, for four hours.
+    for (let i = 0; i < 24; i++) {
+      for (const fleet of [changed, s.fleet]) {
+        await s.t.run((ctx) => fleet.tick(ctx));
+        await s.settle();
+        await s.advance(5 * MINUTE);
+      }
+    }
+    const gaps = sends.slice(1).map((at, i) => at - (sends[i] as number));
+    // 5, 10, 20, 40 minutes apart, then the hour: never sent again sooner
+    // than the backoff before it.
+    expect(sends.length).toBeLessThanOrEqual(8);
+    for (let i = 1; i < gaps.length; i++) {
+      expect(gaps[i]).toBeGreaterThanOrEqual(gaps[i - 1] as number);
+    }
+    expect(gaps.at(-1)).toBeGreaterThanOrEqual(UPDATE_BACKOFF_MAX_MS);
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
+  }, 120_000);
 });
 
 describe("tick on created rows", () => {
