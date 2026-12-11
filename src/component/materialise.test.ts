@@ -1096,6 +1096,37 @@ describe("declared firewalls and key sets", () => {
     expect(callsOf(s.fake, "firewalls.attach")).toEqual([]);
   });
 
+  test("a GCP-shaped account names its firewalls' selectors in the create, outbound [] included", async () => {
+    const s = setup({
+      provider: "gcp",
+      capabilities: {
+        firewalls: {
+          attach: "selectorTag",
+          outbound: true,
+          denyAllOutbound: true,
+        },
+      },
+      options: { firewalls: [WEB, { ...WEB, name: "closed", outbound: [] }] },
+    });
+    const id = await s.created({ firewalls: ["web", "closed"] });
+    expect(await s.row(id)).toMatchObject({ status: "created" });
+    const create = argOf<{ firewallIds: string[] }>(
+      callsOf(s.fake, "servers.create")[0],
+    );
+    expect(create.firewallIds).toEqual(
+      s.fake.resources("firewall").map((f) => f.providerId),
+    );
+    expect(create.firewallIds).toHaveLength(2);
+    expect(
+      argOf<{ outbound?: unknown[] }>(
+        callsOf(s.fake, "firewalls.create").find(
+          (c) => (c.args[0] as { name: string }).name === "closed",
+        ),
+      ).outbound,
+    ).toEqual([]);
+    expect(callsOf(s.fake, "firewalls.attach")).toEqual([]);
+  });
+
   test("an afterCreate firewall attaches after the create", async () => {
     const s = setup({
       capabilities: { firewalls: { attach: "afterCreate", outbound: true } },

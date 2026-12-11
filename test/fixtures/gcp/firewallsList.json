@@ -1,0 +1,166 @@
+{
+  "kind": "compute#firewallList",
+  "id": "projects/proj-1/global/firewalls",
+  "items": [
+    {
+      "kind": "compute#firewall",
+      "id": "812345678900",
+      "creationTimestamp": "2026-12-11T04:05:00.000-08:00",
+      "name": "default-allow-ssh",
+      "description": "Allow SSH from anywhere",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "priority": 65534,
+      "direction": "INGRESS",
+      "logConfig": {
+        "enable": false
+      },
+      "disabled": false,
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/default-allow-ssh",
+      "sourceRanges": [
+        "0.0.0.0/0"
+      ],
+      "allowed": [
+        {
+          "IPProtocol": "tcp",
+          "ports": [
+            "22"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "compute#firewall",
+      "id": "812345678901",
+      "creationTimestamp": "2026-12-11T04:05:01.000-08:00",
+      "name": "convex-fleet-fw-fwtokenabcdefgh2-in0v4",
+      "description": "web-cf-fleeta-fwtokenabcdefgh2",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "priority": 1000,
+      "direction": "INGRESS",
+      "logConfig": {
+        "enable": false
+      },
+      "disabled": false,
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/convex-fleet-fw-fwtokenabcdefgh2-in0v4",
+      "targetTags": [
+        "convex-fleet-fw-fwtokenabcdefgh2"
+      ],
+      "sourceRanges": [
+        "0.0.0.0/0"
+      ],
+      "allowed": [
+        {
+          "IPProtocol": "tcp",
+          "ports": [
+            "22"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "compute#firewall",
+      "id": "812345678902",
+      "creationTimestamp": "2026-12-11T04:05:02.000-08:00",
+      "name": "convex-fleet-fw-fwtokenabcdefgh2-indenyv4",
+      "description": "web-cf-fleeta-fwtokenabcdefgh2",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "priority": 65000,
+      "direction": "INGRESS",
+      "logConfig": {
+        "enable": false
+      },
+      "disabled": false,
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/convex-fleet-fw-fwtokenabcdefgh2-indenyv4",
+      "targetTags": [
+        "convex-fleet-fw-fwtokenabcdefgh2"
+      ],
+      "sourceRanges": [
+        "0.0.0.0/0"
+      ],
+      "denied": [
+        {
+          "IPProtocol": "all"
+        }
+      ]
+    },
+    {
+      "kind": "compute#firewall",
+      "id": "812345678903",
+      "creationTimestamp": "2026-12-11T04:05:03.000-08:00",
+      "name": "convex-fleet-fw-fwtokenabcdefgh2-indenyv6",
+      "description": "web-cf-fleeta-fwtokenabcdefgh2",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "priority": 65000,
+      "direction": "INGRESS",
+      "logConfig": {
+        "enable": false
+      },
+      "disabled": false,
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/convex-fleet-fw-fwtokenabcdefgh2-indenyv6",
+      "targetTags": [
+        "convex-fleet-fw-fwtokenabcdefgh2"
+      ],
+      "sourceRanges": [
+        "::/0"
+      ],
+      "denied": [
+        {
+          "IPProtocol": "all"
+        }
+      ]
+    },
+    {
+      "kind": "compute#firewall",
+      "id": "812345678904",
+      "creationTimestamp": "2026-12-11T04:05:04.000-08:00",
+      "name": "convex-fleet-fw-fwtokenabcdefgh2-outallv4",
+      "description": "web-cf-fleeta-fwtokenabcdefgh2",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "priority": 1000,
+      "direction": "EGRESS",
+      "logConfig": {
+        "enable": false
+      },
+      "disabled": false,
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/convex-fleet-fw-fwtokenabcdefgh2-outallv4",
+      "targetTags": [
+        "convex-fleet-fw-fwtokenabcdefgh2"
+      ],
+      "destinationRanges": [
+        "0.0.0.0/0"
+      ],
+      "allowed": [
+        {
+          "IPProtocol": "all"
+        }
+      ]
+    },
+    {
+      "kind": "compute#firewall",
+      "id": "812345678905",
+      "creationTimestamp": "2026-12-11T04:05:05.000-08:00",
+      "name": "convex-fleet-fw-fwtokenabcdefgh2-outallv6",
+      "description": "web-cf-fleeta-fwtokenabcdefgh2",
+      "network": "https://www.googleapis.com/compute/v1/projects/proj-1/global/networks/default",
+      "priority": 1000,
+      "direction": "EGRESS",
+      "logConfig": {
+        "enable": false
+      },
+      "disabled": false,
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls/convex-fleet-fw-fwtokenabcdefgh2-outallv6",
+      "targetTags": [
+        "convex-fleet-fw-fwtokenabcdefgh2"
+      ],
+      "destinationRanges": [
+        "::/0"
+      ],
+      "allowed": [
+        {
+          "IPProtocol": "all"
+        }
+      ]
+    }
+  ],
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/firewalls"
+}
