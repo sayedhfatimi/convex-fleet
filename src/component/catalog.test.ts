@@ -9,6 +9,7 @@ import {
   FAKE_LOCATIONS,
   type FakeCall,
 } from "../providers/fake.js";
+import { GCP_CAPABILITIES } from "../providers/gcp/capabilities.js";
 import { HETZNER_CAPABILITIES } from "../providers/hetzner/capabilities.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import type { CatalogType } from "../providers/types.js";
@@ -194,6 +195,56 @@ describe("catalog sync", () => {
     expect(callsOf(s.fake, "catalog.types").at(-1)?.args[0]).toEqual({
       types: ["arm-*"],
     });
+  });
+
+  test("a GCP-shaped account syncs every type, and reads its quotas once, account-wide", async () => {
+    // GCP's own declarations (minus what the fake takes no part of): firewalls
+    // and keys at account scope, so it doesn't list per location.
+    const { failover: _, ...caps } = GCP_CAPABILITIES;
+    const s = setup({
+      provider: "gcp",
+      capabilities: caps,
+      options: {
+        accounts: [{ id: "main", provider: "gcp" }],
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+              { account: "main", location: "loc-b", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    s.fake.setQuota("servers", 8);
+    await sync(s);
+    // No `scopeOf` narrowing to the candidates' types: every type.
+    expect(callsOf(s.fake, "catalog.types").map((c) => c.args[0])).toEqual([
+      {},
+    ]);
+    expect((await view(s)).types.map((t) => t.type).sort()).toEqual([
+      "arm-small",
+      "large",
+      "small",
+    ]);
+    // One quota read, with no location, though the candidates name two.
+    expect(callsOf(s.fake, "catalog.quotas").map((c) => c.args)).toEqual([
+      [undefined],
+    ]);
+    const quotas = (await s.rows("catalogQuotas")) as Row[];
+    expect(quotas).toMatchObject([
+      { account: "main", name: "servers", limit: 8, used: 0 },
+    ]);
+    expect(quotas[0]?.location).toBeUndefined();
+    // Each candidate sees the account-wide rows.
+    const got = await s.t.run((ctx) =>
+      s.fleet.availability(ctx, { region: "eu" }),
+    );
+    expect(got.candidates.map((c) => c.quotas)).toMatchObject([
+      [{ name: "servers", limit: 8, used: 0, headroom: 8 }],
+      [{ name: "servers", limit: 8, used: 0, headroom: 8 }],
+    ]);
   });
 
   test("a region-scoped account named by no region syncs no types", async () => {

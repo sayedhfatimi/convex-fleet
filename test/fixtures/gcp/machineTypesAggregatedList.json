@@ -1,0 +1,254 @@
+{
+  "kind": "compute#machineTypeAggregatedList",
+  "id": "projects/proj-1/aggregated/machineTypes",
+  "items": {
+    "zones/us-central1-a": {
+      "machineTypes": [
+        {
+          "kind": "compute#machineType",
+          "id": "334001",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "e2-micro",
+          "description": "Efficient Instance, 2 vCPU (1/8 shared physical core) and 1 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 1024,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/e2-micro",
+          "isSharedCpu": true,
+          "architecture": "X86_64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "334002",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "e2-standard-2",
+          "description": "Efficient Instance, 2 vCPUs, 8 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 8192,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/e2-standard-2",
+          "isSharedCpu": false,
+          "architecture": "X86_64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "3001",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "n1-standard-1",
+          "description": "1 vCPU, 3.75 GB RAM",
+          "guestCpus": 1,
+          "memoryMb": 3840,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/n1-standard-1",
+          "isSharedCpu": false,
+          "deprecated": {
+            "state": "DEPRECATED",
+            "replacement": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/n2-standard-2",
+            "deprecated": "2026-09-01T00:00:00.000-07:00",
+            "obsolete": "2027-03-01T00:00:00.000-08:00"
+          }
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "901002",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "n2-standard-2",
+          "description": "2 vCPUs 8 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 8192,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/n2-standard-2",
+          "isSharedCpu": false,
+          "architecture": "X86_64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "1000001",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "t2a-standard-1",
+          "description": "1 vCPU, 4 GB RAM",
+          "guestCpus": 1,
+          "memoryMb": 4096,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/t2a-standard-1",
+          "isSharedCpu": false,
+          "architecture": "ARM64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "1100001",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "a2-highgpu-1g",
+          "description": "Accelerator Optimized: 1 NVIDIA Tesla A100 GPU, 12 vCPUs, 85GB RAM",
+          "guestCpus": 12,
+          "memoryMb": 87040,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/machineTypes/a2-highgpu-1g",
+          "isSharedCpu": false,
+          "architecture": "X86_64",
+          "accelerators": [
+            {
+              "guestAcceleratorType": "nvidia-tesla-a100",
+              "guestAcceleratorCount": 1
+            }
+          ]
+        }
+      ]
+    },
+    "zones/us-central1-b": {
+      "machineTypes": [
+        {
+          "kind": "compute#machineType",
+          "id": "334001",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "e2-micro",
+          "description": "Efficient Instance, 2 vCPU (1/8 shared physical core) and 1 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 1024,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-b",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-b/machineTypes/e2-micro",
+          "isSharedCpu": true,
+          "architecture": "X86_64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "334002",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "e2-standard-2",
+          "description": "Efficient Instance, 2 vCPUs, 8 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 8192,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-b",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-b/machineTypes/e2-standard-2",
+          "isSharedCpu": false,
+          "architecture": "X86_64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "901002",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "n2-standard-2",
+          "description": "2 vCPUs 8 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 8192,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-b",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-b/machineTypes/n2-standard-2",
+          "isSharedCpu": false,
+          "architecture": "X86_64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "1200001",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "c4a-standard-1",
+          "description": "1 vCPU, 4 GB RAM",
+          "guestCpus": 1,
+          "memoryMb": 4096,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "us-central1-b",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-b/machineTypes/c4a-standard-1",
+          "isSharedCpu": false
+        }
+      ]
+    },
+    "zones/europe-west4-a": {
+      "machineTypes": [
+        {
+          "kind": "compute#machineType",
+          "id": "334002",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "e2-standard-2",
+          "description": "Efficient Instance, 2 vCPUs, 8 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 8192,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "europe-west4-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/europe-west4-a/machineTypes/e2-standard-2",
+          "isSharedCpu": false,
+          "architecture": "X86_64"
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "3001",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "n1-standard-1",
+          "description": "1 vCPU, 3.75 GB RAM",
+          "guestCpus": 1,
+          "memoryMb": 3840,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "europe-west4-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/europe-west4-a/machineTypes/n1-standard-1",
+          "isSharedCpu": false,
+          "deprecated": {
+            "state": "DEPRECATED",
+            "replacement": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/europe-west4-a/machineTypes/n2-standard-2",
+            "deprecated": "2026-10-01T00:00:00.000-07:00",
+            "obsolete": "2027-06-01T00:00:00.000-07:00"
+          }
+        },
+        {
+          "kind": "compute#machineType",
+          "id": "901002",
+          "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+          "name": "n2-standard-2",
+          "description": "2 vCPUs 8 GB RAM",
+          "guestCpus": 2,
+          "memoryMb": 8192,
+          "imageSpaceGb": 0,
+          "maximumPersistentDisks": 128,
+          "maximumPersistentDisksSizeGb": "263168",
+          "zone": "europe-west4-a",
+          "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/europe-west4-a/machineTypes/n2-standard-2",
+          "isSharedCpu": false,
+          "architecture": "X86_64"
+        }
+      ]
+    },
+    "zones/asia-east1-a": {
+      "warning": {
+        "code": "NO_RESULTS_ON_PAGE",
+        "message": "There are no results for scope 'zones/asia-east1-a' on this page.",
+        "data": [
+          {
+            "key": "scope",
+            "value": "zones/asia-east1-a"
+          }
+        ]
+      }
+    }
+  },
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/aggregated/machineTypes"
+}

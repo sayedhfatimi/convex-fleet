@@ -1,0 +1,55 @@
+{
+  "kind": "compute#zoneList",
+  "id": "projects/proj-1/zones",
+  "items": [
+    {
+      "kind": "compute#zone",
+      "id": "2000",
+      "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+      "name": "us-central1-a",
+      "description": "us-central1-a",
+      "status": "UP",
+      "region": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/us-central1",
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a",
+      "availableCpuPlatforms": ["Intel Cascade Lake", "AMD Milan", "Ampere Altra"],
+      "supportsPzs": false
+    },
+    {
+      "kind": "compute#zone",
+      "id": "2001",
+      "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+      "name": "us-central1-b",
+      "description": "us-central1-b",
+      "status": "UP",
+      "region": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/us-central1",
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-b",
+      "availableCpuPlatforms": ["Intel Cascade Lake", "Google Axion"],
+      "supportsPzs": false
+    },
+    {
+      "kind": "compute#zone",
+      "id": "2210",
+      "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+      "name": "europe-west4-a",
+      "description": "europe-west4-a",
+      "status": "UP",
+      "region": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/europe-west4",
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/europe-west4-a",
+      "availableCpuPlatforms": ["Intel Cascade Lake"],
+      "supportsPzs": false
+    },
+    {
+      "kind": "compute#zone",
+      "id": "2211",
+      "creationTimestamp": "1969-12-31T16:00:00.000-08:00",
+      "name": "europe-west4-b",
+      "description": "europe-west4-b",
+      "status": "DOWN",
+      "region": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/europe-west4",
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/europe-west4-b",
+      "availableCpuPlatforms": ["Intel Cascade Lake"],
+      "supportsPzs": false
+    }
+  ],
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/zones"
+}

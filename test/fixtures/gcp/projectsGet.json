@@ -1,0 +1,72 @@
+{
+  "kind": "compute#project",
+  "id": "1234567890123456789",
+  "creationTimestamp": "2026-12-01T09:00:00.000-08:00",
+  "name": "proj-1",
+  "commonInstanceMetadata": {
+    "kind": "compute#metadata",
+    "fingerprint": "ZtHiDPTdAeY="
+  },
+  "quotas": [
+    {
+      "metric": "SNAPSHOTS",
+      "limit": 5000,
+      "usage": 0
+    },
+    {
+      "metric": "NETWORKS",
+      "limit": 5,
+      "usage": 1
+    },
+    {
+      "metric": "FIREWALLS",
+      "limit": 200,
+      "usage": 4
+    },
+    {
+      "metric": "IMAGES",
+      "limit": 2000,
+      "usage": 0
+    },
+    {
+      "metric": "STATIC_ADDRESSES",
+      "limit": 8,
+      "usage": 0
+    },
+    {
+      "metric": "ROUTES",
+      "limit": 250,
+      "usage": 0
+    },
+    {
+      "metric": "FORWARDING_RULES",
+      "limit": 15,
+      "usage": 0
+    },
+    {
+      "metric": "TARGET_POOLS",
+      "limit": 50,
+      "usage": 0
+    },
+    {
+      "metric": "HEALTH_CHECKS",
+      "limit": 75,
+      "usage": 0
+    },
+    {
+      "metric": "IN_USE_ADDRESSES",
+      "limit": 8,
+      "usage": 0
+    },
+    {
+      "metric": "CPUS_ALL_REGIONS",
+      "limit": 32,
+      "usage": 2
+    }
+  ],
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1",
+  "defaultServiceAccount": "123456789012-compute@developer.gserviceaccount.com",
+  "xpnProjectStatus": "UNSPECIFIED_XPN_PROJECT_STATUS",
+  "defaultNetworkTier": "PREMIUM",
+  "vmDnsSetting": "ZONAL_ONLY"
+}

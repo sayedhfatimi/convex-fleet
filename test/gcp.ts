@@ -31,6 +31,12 @@ export type Expected = {
    * or a full path starting with `/` (another project's, the billing API).
    */
   path: string;
+  /**
+   * The Google host the request goes to (`cloudbilling.googleapis.com`);
+   * absent: Compute Engine's. Ignored with an `endpoint`, which replaces
+   * every Google host.
+   */
+  host?: string;
   query?: Record<string, string>;
   body?: unknown;
   status?: number;
@@ -60,10 +66,8 @@ export function stub(
   const queue = [...script];
   const warnings: string[] = [];
   const failures: unknown[] = [];
-  const base = (over.endpoint ?? "https://compute.googleapis.com").replace(
-    /\/+$/,
-    "",
-  );
+  const baseOf = (host = "compute.googleapis.com") =>
+    (over.endpoint ?? `https://${host}`).replace(/\/+$/, "");
   const serve = async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
     const url = new URL(req.url);
@@ -74,6 +78,7 @@ export function stub(
     const want = next.path.startsWith("/")
       ? next.path
       : `/compute/v1/projects/${PROJECT}/${next.path}`;
+    const base = baseOf(next.host);
     expect(`${url.origin}${url.pathname}`.startsWith(base)).toBe(true);
     const path = `${url.origin}${url.pathname}`.slice(base.length);
     expect(req.headers.get("authorization")).toBe(`Bearer ${ACCESS_TOKEN}`);
