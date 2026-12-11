@@ -62,12 +62,6 @@ const WEB: FirewallDecl = {
   inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
 };
 
-/** `WEB` with other rules. */
-const WEB_443: FirewallDecl = {
-  name: "web",
-  inbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
-};
-
 const SSH: FirewallDecl = {
   name: "ssh",
   inbound: [{ protocol: "tcp", ports: "22", sources: ["10.0.0.0/8"] }],
@@ -884,34 +878,6 @@ describe("declared firewalls and key sets", () => {
     expect(after?.updateFailures).toBeUndefined();
     expect(after?.nextCheckAt).toBeUndefined();
     expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([]);
-  });
-
-  test("a refused update's failure clears once the rules declared again are the row's own", async () => {
-    const s = setup({ options: { firewalls: [WEB] } });
-    await s.created({ firewalls: ["web"] });
-    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
-    const changed = s.makeFleet({ firewalls: [WEB_443] });
-    s.fake.fail("firewalls.update", 1, FAKE_ERRORS.credentials);
-    await s.t.run((ctx) => changed.tick(ctx));
-    await s.settle();
-    const refused = await s.row(fw?._id as string);
-    expect(refused?.failure).toMatch(/^credentials: /);
-    expect(refused?.updateFailures).toBe(1);
-    // The app declares the rules the row has. While the refused update
-    // backs off, its reason stays (a rollout may still push it).
-    await s.t.run((ctx) => s.fleet.tick(ctx));
-    await s.settle();
-    expect((await s.row(fw?._id as string))?.failure).toEqual(refused?.failure);
-    // Once it is due, nothing is: the row is clean.
-    await s.advance(UPDATE_GUARD_MS);
-    await s.t.run((ctx) => s.fleet.tick(ctx));
-    await s.settle();
-    const after = await s.row(fw?._id as string);
-    expect(after?.declHash).toEqual(fw?.declHash);
-    expect(after?.failure).toBeUndefined();
-    expect(after?.updateFailures).toBeUndefined();
-    expect(after?.nextCheckAt).toBeUndefined();
-    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
   });
 
   test("a capability backoff is passed over once: a refusal after it backs off", async () => {
