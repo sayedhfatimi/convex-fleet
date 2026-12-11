@@ -1415,6 +1415,85 @@ describe("a firewall declared back to the rules it has", () => {
     expect((await s.row(id))?.failure).toBe(foreign);
   });
 
+  test("a failure backing off keeps its reason under a refusal mark another version left", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    // Reported once, then declared away for a while.
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    s.fake.fail("firewalls.update", 1000, FAKE_ERRORS.credentials);
+    // A second version queues its rules; before the update runs, the first
+    // pushes outbound [] again (marked, not reported).
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    const refused = await s.row(id);
+    expect(refused?.failure).toMatch(/^credentials: /);
+    expect(refused?.updateFailures).toBe(1);
+    // A third declares the row's own rules while the update backs off.
+    await s.advance(MINUTE);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.failure).toEqual(refused?.failure);
+  });
+
+  test("an update's own ownership refusal stays", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    // As `updateFailed` writes it when the firewall isn't this fleet's.
+    const foreign =
+      "FOREIGN: this firewall does not carry this fleet's id; not updated";
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        failure: foreign,
+        updateFailure: foreign,
+        updateFailures: 1,
+        updateFailedAt: Date.now(),
+      }),
+    );
+    await s.advance(3 * HOUR);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(foreign);
+  });
+
+  test("a count of refusals 0.3.0 left goes once no refusal follows", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    // As 0.3.0's `updateFailed` left it: no time of the refusal.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        failure: "credentials: the token is invalid",
+        updateFailures: 3,
+      }),
+    );
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.updateFailures).toBe(3);
+    await s.advance(3 * HOUR);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.updateFailures).toBeUndefined();
+  });
+
   test("in a rollout, rules the provider refuses for now keep backing off while the other version declares the row's own", async () => {
     const s = setup({ options: { firewalls: [WEB] } });
     await s.created({ firewalls: ["web"] });

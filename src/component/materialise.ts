@@ -516,40 +516,51 @@ async function toDeclaration(
  * A firewall row whose rules are the ones declared: what a refused update
  * of other rules left on it goes, but only what an update wrote
  * (`updateFailure`), never a failure another path wrote since (a refused
- * delete's `FOREIGN`, say). A refusal for good (`refusedDeclHash`) goes at
- * once, as its rules are no longer pushed. A refusal that is backing off
- * keeps its reason until it is due: another app version may still push
- * those rules in a rollout. Its count of refusals in a row
- * (`updateFailures`) stays while it may still grow, so that version's
- * sends keep backing off up to the hour, and goes once no refusal has come
- * for `UPDATE_FAILURES_STALE_MS`. `tick`'s recheck drops the row's
- * `nextCheckAt` (`recheckFirewall`).
+ * delete's `FOREIGN`, say), nor an update's own `FOREIGN` (the firewall
+ * isn't this fleet's, whatever is declared). A refusal for good
+ * (`refusedDeclHash`) is unmarked, as its rules are no longer pushed. A
+ * reason backing off stays until it is due, under a mark or not: another
+ * app version may still push those rules in a rollout. Its count of
+ * refusals in a row (`updateFailures`) stays while it may still grow, so
+ * that version's sends keep backing off up to the hour, and goes once no
+ * refusal has come for `UPDATE_FAILURES_STALE_MS`. A `failure` 0.3.0
+ * wrote can't be told from another path's, so it stays until an update
+ * lands or is refused; its count gets a time here, so it goes later.
+ * `tick`'s recheck drops the row's `nextCheckAt` (`recheckFirewall`).
  */
 async function shedRefusals(
   ctx: MutationCtx,
   row: Doc<"resources">,
 ): Promise<void> {
   const patch: Partial<Doc<"resources">> = {};
-  const updates =
-    row.failure !== undefined && row.failure === row.updateFailure;
-  if (row.refusedDeclHash !== undefined) {
-    patch.refusedDeclHash = undefined;
-    // Marked before 0.3.1, a refusal for good wrote its CAPABILITY reason
-    // with no `updateFailure`.
-    const legacy =
-      row.updateFailure === undefined &&
-      row.failure?.startsWith("CAPABILITY:") === true;
-    if (updates || legacy) {
-      patch.failure = undefined;
-      patch.updateFailure = undefined;
-    }
-  } else if (updates && !backingOff(row)) {
+  // An update's own ownership refusal says the firewall isn't this
+  // fleet's, whatever rules are declared: it stays.
+  const shed =
+    row.failure !== undefined &&
+    row.failure === row.updateFailure &&
+    !row.failure.startsWith("FOREIGN:") &&
+    !backingOff(row);
+  // Marked before 0.3.1, a refusal for good wrote its CAPABILITY reason
+  // with no `updateFailure`.
+  const legacy =
+    row.refusedDeclHash !== undefined &&
+    row.updateFailure === undefined &&
+    row.failure?.startsWith("CAPABILITY:") === true;
+  if (row.refusedDeclHash !== undefined) patch.refusedDeclHash = undefined;
+  if (shed || legacy) {
     patch.failure = undefined;
     patch.updateFailure = undefined;
   }
   if (staleFailures(row)) {
     patch.updateFailures = undefined;
     patch.updateFailedAt = undefined;
+  } else if (
+    row.updateFailures !== undefined &&
+    row.updateFailedAt === undefined &&
+    !backingOff(row)
+  ) {
+    // A count 0.3.0 left, with no time: its stale clock starts now.
+    patch.updateFailedAt = Date.now();
   }
   if (Object.keys(patch).length > 0) await ctx.db.patch(row._id, patch);
 }
