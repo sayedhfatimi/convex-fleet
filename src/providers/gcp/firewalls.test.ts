@@ -534,6 +534,36 @@ describe("a declared network (ctx.account.gcp)", () => {
     ).toEqual(new Set(["global/networks/net1"]));
   });
 
+  test("a declared account without gcp makes the group on default", async () => {
+    const decl = {
+      inbound: [
+        { protocol: "tcp" as const, ports: "22", sources: ["0.0.0.0/0"] },
+      ],
+    };
+    const want = rulesFor(SEL, DESC, decl);
+    expect(new Set(want.map((r) => r.network))).toEqual(
+      new Set(["global/networks/default"]),
+    );
+    const { ctx, left } = stub(
+      [...want.filter((r) => r.denied), ...want.filter((r) => !r.denied)].map(
+        (r) => ({
+          method: "POST",
+          path: "global/firewalls",
+          body: r,
+          reply: doneOp({}),
+        }),
+      ),
+      { account: { id: "g", provider: "gcp" } },
+    );
+    await firewalls.create(ctx, {
+      ...decl,
+      name: "web",
+      fleetId: FLEET,
+      token: T_FW,
+    });
+    expect(left()).toBe(0);
+  });
+
   test("create makes the group on the account's network", async () => {
     const decl = {
       inbound: [

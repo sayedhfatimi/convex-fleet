@@ -428,6 +428,36 @@ describe("servers.create", () => {
       return e as FleetError;
     };
 
+    test("a declared account without gcp is 0.2.0's insert, byte for byte", async () => {
+      // Every declared account reaches the adapter with `ctx.account` set.
+      const { ctx, left } = stub(
+        [
+          NETWORK,
+          {
+            method: "POST",
+            path: `zones/${ZONE}/instances`,
+            body: insertBody(),
+            reply: doneOp({ zone: ZONE }),
+          },
+          read,
+        ],
+        { account: { id: "g", provider: "gcp" } },
+      );
+      await servers.create(ctx, input());
+      expect(left()).toBe(0);
+    });
+
+    test("a declared subnetwork that isn't a GCP name is VALIDATION, no insert", async () => {
+      const e = await refused(
+        account({
+          network: "net1",
+          subnetworks: { "us-central1": "Bad_Name" },
+        }),
+        "networksGet.custom",
+      );
+      expect(e.data?.code).toBe("VALIDATION");
+    });
+
     test("an auto-mode network's one subnetwork in the zone's region", async () => {
       const { ctx, left } = stub(
         [
