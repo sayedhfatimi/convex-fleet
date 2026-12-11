@@ -30,7 +30,7 @@ A [Convex](https://convex.dev) component that creates, tracks and deletes cloud 
 
 Status: supported, with the capabilities proven live listed per provider. The Hetzner, AWS, Vultr, Linode and DigitalOcean adapters passed their live tests against real accounts on 2026-12-10. [Providers](https://convex-fleet.dev/providers/#capabilities-by-provider) marks each capability an adapter declares as proven live, unit-tested only or not enabled, and [Verified live, and what is not yet](https://convex-fleet.dev/verified-live/) gives the evidence and what is still unproven.
 
-The GCP adapter (Google Compute Engine) is experimental until its live test passes.
+The GCP adapter (Google Compute Engine) is experimental: its live test ran on 2026-12-11, and GCP stays experimental until the manual checks left from it are done.
 
 The component runs in Convex's default runtime: every adapter calls its provider's HTTP API with `fetch`, with no SDK and no Node actions, and AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 

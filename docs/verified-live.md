@@ -4,7 +4,7 @@ This page says what has been checked against real providers, what each adapter's
 
 **Five adapters ran their live tests on 2026-12-10**, against throwaway accounts on Hetzner, AWS, Vultr, Linode and DigitalOcean: [Results](#results) says what passed, what didn't, and what was fixed. All five passed, so all five are **supported, with the capabilities proven live listed per provider**: each provider's results below mark every capability its adapter declares as proven live, unit-tested only or not enabled.
 
-The sixth adapter, GCP, has not been live-tested yet: it is experimental until its live test passes, and [its results](#gcp-results-not-yet-run) mark every row unit-tested only.
+The sixth adapter, GCP, ran its live test on 2026-12-11 in a production-shared project; [its results](#gcp-results-us-central1-a-e2-micro) mark what it proved. It stays experimental until the manual checks left from that run are done.
 
 ## What is checked today
 
@@ -24,7 +24,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
 
 - **Every provider:**
   - the failover itself (`failover.capacity`, `failover.quota`): no create moved to a region's next candidate live. Capacity matchers were proven live on Vultr, Linode and DigitalOcean only;
-  - quota: no quota refusal was recorded anywhere (the quota matcher). Hetzner's and AWS's quota failover rests on their documentation; `VcpuLimitExceeded` was not reproduced (an 8-vCPU type launched under a synced 5-vCPU quota); DigitalOcean's droplet limit (10) was not provoked;
+  - quota: only GCP's quota refusal was recorded live (the quota matcher). Hetzner's and AWS's quota failover rests on their documentation; `VcpuLimitExceeded` was not reproduced (an 8-vCPU type launched under a synced 5-vCPU quota); DigitalOcean's droplet limit (10) was not provoked;
   - a create elsewhere than its reserved IP's location (`reservedIps.pinsLocation`);
   - the boot script limit (`bootScript.maxBytes`);
   - a reserved IP attach whose reply was lost, recognised on the retry (unit-tested; live retest pending).
@@ -83,7 +83,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - re-creating a tag that already exists (adoption), and `?tag_name=` for an unknown tag;
   - hourly price rounding beyond the five decimals the pricing page shows;
   - the text of the `422` a locked droplet answers with.
-- **GCP:** everything: its live test hasn't run, so every row of [its results](#gcp-results-not-yet-run) is unit-tested only.
+- **GCP:** the rows of [its results](#gcp-results-us-central1-a-e2-micro) marked unit-tested only, and the manual checks listed there.
 - **The component:**
   - adoption, protection and usage against real billing, never run live;
   - the booted token's absence from a cloud deployment's request logs (the self-hosted backend probe checks the logs it can read);
@@ -130,7 +130,7 @@ Each provider's table has a row for every capability its adapter declares (the r
 - **unit-tested only**: the adapter's or the component's suite covers it, against recorded or documented replies, but this run didn't prove it;
 - **not enabled**: proven live, but switched off in 0.1.0.
 
-The failover rows show the adapter's flags: `yes` fails over on that class, `no` doesn't. Each is marked apart from its matcher. The hop to a region's next candidate never ran live on any provider, so every failover row is unit-tested only. The matcher rows say whether a refusal of that class was recorded live and classed (capacity on Vultr, Linode and DigitalOcean) or rests on the provider's documentation (Hetzner, AWS, GCP); no quota refusal was recorded anywhere ([Failover matchers](#failover-matchers)).
+The failover rows show the adapter's flags: `yes` fails over on that class, `no` doesn't. Each is marked apart from its matcher. The hop to a region's next candidate never ran live on any provider, so every failover row is unit-tested only. The matcher rows say whether a refusal of that class was recorded live and classed (capacity on Vultr, Linode and DigitalOcean) or rests on the provider's documentation (Hetzner, AWS, GCP's capacity); the one quota refusal recorded live is GCP's ([Failover matchers](#failover-matchers)).
 
 #### Hetzner results (hel1, cpx02)
 
@@ -398,45 +398,58 @@ Observed once, cause unclear:
 - **A reserved IP held for about 35 minutes.** After its droplet was destroyed, every unassign errored, and every DELETE was refused 422 or answered 204 without effect, until DigitalOcean released it 34m39s after the destroy. In the same window DigitalOcean's API misbehaved elsewhere too, so this is likely a transient on DigitalOcean's side. With the fix (unit-tested; live retest pending through the component), such a delete stays `deleting` (busy, then `deleteStuck` and a retry every 15 minutes) until the IP is gone, and the row never says `deleted` over a live IP.
 - **A key still listed about 70 s after its delete.** GET by fingerprint already answered 404, while GET by id and the key listing still showed it. A repeat delete was gone everywhere within 5 s.
 
-#### GCP results (not yet run)
+#### GCP results (us-central1-a, e2-micro)
 
-| Capability                              | Declared      | Status           | Evidence    |
-| --------------------------------------- | ------------- | ---------------- | ----------- |
-| `reservedIps.attach`                    | `atCreate`    | unit-tested only | not yet run |
-| `reservedIps.pinsLocation`              | yes           | unit-tested only | not yet run |
-| `scope.firewall`                        | `account`     | unit-tested only | not yet run |
-| `scope.sshKey`                          | `account`     | unit-tested only | not yet run |
-| `firewalls.attach`                      | `selectorTag` | unit-tested only | not yet run |
-| `firewalls.outbound`                    | yes           | unit-tested only | not yet run |
-| `firewalls.denyAllOutbound`             | yes           | unit-tested only | not yet run |
-| `sshKeys`                               | `inline`      | unit-tested only | not yet run |
-| `images.regional`                       | no            | unit-tested only | not yet run |
-| `images.copy`                           | no            | unit-tested only | not yet run |
-| `images.snapshotReboots`                | no            | unit-tested only | not yet run |
-| `power`                                 | yes           | unit-tested only | not yet run |
-| `stock`                                 | no            | unit-tested only | not yet run |
-| `quotas`                                | yes           | unit-tested only | not yet run |
-| `prices`                                | `bestEffort`  | unit-tested only | not yet run |
-| `bootScript.encoding`                   | `plain`       | unit-tested only | not yet run |
-| `bootScript.maxBytes`                   | 262144        | unit-tested only | not yet run |
-| `bootScript.gate`                       | `none`        | unit-tested only | not yet run |
-| `carriers.server`                       | `labels`      | unit-tested only | not yet run |
-| `carriers.reservedIp`                   | `name`        | unit-tested only | not yet run |
-| `carriers.firewall`                     | `description` | unit-tested only | not yet run |
-| `carriers.sshKey`                       | `none`        | unit-tested only | not yet run |
-| `carriers.image`                        | `labels`      | unit-tested only | not yet run |
-| `failover.capacity`                     | yes           | unit-tested only | not yet run |
-| `failover.quota`                        | yes           | unit-tested only | not yet run |
-| The capacity matcher                    |               | unit-tested only | not yet run |
-| The quota matcher                       |               | unit-tested only | not yet run |
-| The booted URL called by a real server  |               | unit-tested only | not yet run |
-| A lost create reply reconciled by token |               | unit-tested only | not yet run |
-| The sweep keeps to its own fleet        |               | unit-tested only | not yet run |
-| Adoption                                |               | unit-tested only | not yet run |
-| Protection                              |               | unit-tested only | not yet run |
-| Usage against real billing              |               | unit-tested only | not yet run |
+| Capability                                      | Declared      | Status           | Evidence                                                                                                                                                  |
+| ----------------------------------------------- | ------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `reservedIps.attach`                            | `atCreate`    | proven live      | bound in the instance insert to two servers in turn (re-run 18:50–18:56 UTC after the delete fix below)                                                   |
+| `reservedIps.pinsLocation`                      | yes           | unit-tested only | the live creates named the IP's own zone; a create elsewhere was not tried                                                                                |
+| `scope.firewall`                                | `account`     | proven live      | each declared firewall made once in the project, on first need                                                                                            |
+| `scope.sshKey`                                  | `account`     | unit-tested only | keys go inline, so a key set makes no object to scope                                                                                                     |
+| `firewalls.attach`                              | `selectorTag` | proven live      | servers carried each group's selector network tag, and the groups applied to them                                                                         |
+| `firewalls.outbound`                            | yes           | proven live      | `cflt-gcpfw`'s allow-all egress rules read back and matched the declaration                                                                               |
+| `firewalls.denyAllOutbound`                     | yes           | proven live      | a server behind `outbound: []` never called its booted URL in 5 minutes; its deny-all egress rules matched the declaration                                |
+| `sshKeys`                                       | `inline`      | proven live      | keys sent inline (metadata `ssh-keys`) in the create                                                                                                      |
+| `images.regional`                               | no            | unit-tested only | images are global: nothing to pin, which a live test can't show                                                                                           |
+| `images.copy`                                   | no            | unit-tested only | GCP's images need no copy                                                                                                                                 |
+| `images.snapshotReboots`                        | no            | unit-tested only | a running server was imaged (`forceCreate`), but whether it rebooted was not read                                                                         |
+| `power`                                         | yes           | proven live      | reboot, off (observed off within 1 s) and on (observed running)                                                                                           |
+| `stock`                                         | no            | unit-tested only | GCP has no stock signal; the catalog says `null`                                                                                                          |
+| `quotas`                                        | yes           | proven live      | the project's quota rows synced and shown to the region's candidates (`CPUS_ALL_REGIONS` 32, `FIREWALLS` 100, …)                                          |
+| `prices`                                        | `bestEffort`  | unit-tested only | synced live: 373 of 620 types priced (`n2-standard-2` 0.097118/h in us-central1, 0.106916/h in europe-west4); not yet compared with Google's pricing page |
+| `bootScript.encoding`                           | `plain`       | proven live      | a shell `startup-script` ran and called the booted URL                                                                                                    |
+| `bootScript.maxBytes`                           | 262144        | unit-tested only | the 256 KB limit was not tried                                                                                                                            |
+| `bootScript.gate`                               | `none`        | proven live      | boot scripts ran in us-central1-a, with no gate                                                                                                           |
+| `carriers.server`                               | `labels`      | proven live      | the labels carried the fleet id and token, which reconciliation and the sweep read                                                                        |
+| `carriers.reservedIp`                           | `name`        | proven live      | the address's name ended in the carrier, which its delete checked                                                                                         |
+| `carriers.firewall`                             | `description` | proven live      | every rule's description ended in the carrier; the sweep told this fleet's group from another's                                                           |
+| `carriers.sshKey`                               | `none`        | proven live      | keys go inline, so there is no key object to carry it                                                                                                     |
+| `carriers.image`                                | `labels`      | proven live      | the image's labels carried the fleet id and token, which its delete checked (the recording run showed labels stick at insert)                             |
+| `failover.capacity`                             | yes           | unit-tested only | the hop to a region's next candidate never ran live; the matcher rests on Google's documentation                                                          |
+| `failover.quota`                                | yes           | unit-tested only | the hop never ran live; the matcher was proven live (below)                                                                                               |
+| The capacity matcher                            |               | unit-tested only | no capacity refusal was seen; the codes are Google's documented ones                                                                                      |
+| The quota matcher                               |               | proven live      | 403 `QUOTA_EXCEEDED` "Quota 'CPUS_ALL_REGIONS' exceeded.  Limit: 32.0 globally." for an `n2-standard-32` past the headroom, classed quota                 |
+| A firewall's rule group matches its declaration |               | proven live      | both groups read back rule by rule against `rulesFor`: 7 rules and 5, no differences                                                                      |
+| The `default` network's allows overridden       |               | unit-tested only | the deny-all ingress at 65000 was read back; SSH refused from outside the rule is a manual check                                                          |
+| A running server imaged                         |               | proven live      | an image of the running server, `READY` in 2.5 minutes, and a server made from it booted                                                                  |
+| A server's delete frees its reserved IP         |               | proven live      | after the fix (the delete waits on its operation), the IP bound to the next server at once                                                                |
+| The booted URL called by a real server          |               | proven live      | the shell boot script ran and the row moved to `booted`                                                                                                   |
+| A lost create reply reconciled by token         |               | proven live      | an `unknown` row found its planted server by token on the next `tick`, then was deleted                                                                   |
+| The sweep keeps to its own fleet                |               | proven live      | the planted orphan server and rule group deleted; another fleet's server and group, and the `default-allow-*` rules, only reported                        |
+| Adoption                                        |               | unit-tested only | never run live                                                                                                                                            |
+| Protection                                      |               | unit-tested only | never run live                                                                                                                                            |
+| Usage against real billing                      |               | unit-tested only | never run live                                                                                                                                            |
 
-GCP's live test hasn't run: every row rests on the adapter's and the component's suites.
+Also not proven live:
+
+- SSH as `fleet` refused from an address outside a rule, and port 80 reachable through one (manual checks);
+- the price sample against Google's pricing page (manual check);
+- a capacity refusal, and the hop to a region's next zone;
+- Hyperdisk-only series, OS Login, and a project without the `default` network.
+
+Found and fixed: **a reserved IP bound again right after its server's delete was refused** (400 `invalidResourceUsage`, "External IP address … is already in-use"): the delete returned once Google accepted it, while the instance still held the address. The delete now waits on its operation (about 25 s in a reproduction, about 140 s through the component), and the step re-ran clean.
+
+Timings: a create to `created` in about 38 s and to `booted` in about 58 s; an image of a running server `READY` in about 2.5 minutes; the catalog sync about 40 s (76 pages of the aggregated machine-type listing and 7 SKU pages, 620 types in 130 zones).
 
 ### Price samples
 

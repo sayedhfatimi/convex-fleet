@@ -375,6 +375,9 @@ const capabilityPath = (row: string[]) =>
 /** The providers whose live test recorded a capacity refusal. */
 const CAPACITY_RECORDED: ProviderName[] = ["vultr", "linode", "digitalocean"];
 
+/** The providers whose live test recorded a quota refusal. */
+const QUOTA_RECORDED: ProviderName[] = ["gcp"];
+
 /** The per-provider tables: on each page, the heading before each provider's table, and the columns. */
 const TABLE_PAGES = [
   {
@@ -436,7 +439,11 @@ describe("the per-provider capability tables", () => {
             ? "proven live"
             : "unit-tested only",
         );
-        expect(mark("The quota matcher")).toBe("unit-tested only");
+        expect(mark("The quota matcher")).toBe(
+          QUOTA_RECORDED.includes(provider)
+            ? "proven live"
+            : "unit-tested only",
+        );
       });
     }
   }

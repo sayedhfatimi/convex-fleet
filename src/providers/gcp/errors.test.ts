@@ -46,6 +46,18 @@ describe("GCP classify", () => {
     expect(classify({ status, code, message: "m" })).toBe(cls);
   });
 
+  test("the quota refusal recorded live (Task 13, step 6) is quota", () => {
+    // What the live test's adapter call threw for an n2-standard-32 past
+    // the project's CPUS_ALL_REGIONS headroom (2026-12-11).
+    expect(
+      classify({
+        status: 403,
+        code: "QUOTA_EXCEEDED",
+        message: "Quota 'CPUS_ALL_REGIONS' exceeded.  Limit: 32.0 globally.",
+      }),
+    ).toBe("quota");
+  });
+
   test("POOL_CAPACITY_INSUFFICIENT is not capacity", () => {
     expect(
       classify({

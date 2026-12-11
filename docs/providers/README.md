@@ -15,7 +15,7 @@ This page lists the six providers the component ships adapters for, each one's s
 
 Hetzner, AWS, Vultr, Linode and DigitalOcean are **supported, with the capabilities proven live listed per provider**. An adapter is supported once it has passed its live test against a real, throwaway account, and those five passed theirs on 2026-12-10 ([Verified live](../verified-live.md)). Passing doesn't mean every capability was proven live: [Capabilities by provider](#capabilities-by-provider) marks each one, and names what each live test left unproven.
 
-GCP is experimental: its live test hasn't run yet, so every one of its capabilities is unit-tested only.
+GCP is experimental: its live test ran on 2026-12-11, and GCP stays so until the manual checks left from it are done.
 
 Every adapter calls its provider's HTTP API with `fetch` in Convex's default runtime: no provider SDK and no Node actions. AWS requests are signed with SigV4 by [aws4fetch](https://github.com/mhart/aws4fetch).
 
@@ -308,45 +308,49 @@ Also not proven live: quota refusals, power, snapshots and image transfers (the 
 
 ### GCP
 
-Live test: not yet run.
+Live test: 2026-12-11, us-central1-a, e2-micro ([results](../verified-live.md#gcp-results-us-central1-a-e2-micro)).
 
-| Capability                              | Declared      | Status           |
-| --------------------------------------- | ------------- | ---------------- |
-| `reservedIps.attach`                    | `atCreate`    | unit-tested only |
-| `reservedIps.pinsLocation`              | yes           | unit-tested only |
-| `scope.firewall`                        | `account`     | unit-tested only |
-| `scope.sshKey`                          | `account`     | unit-tested only |
-| `firewalls.attach`                      | `selectorTag` | unit-tested only |
-| `firewalls.outbound`                    | yes           | unit-tested only |
-| `firewalls.denyAllOutbound`             | yes           | unit-tested only |
-| `sshKeys`                               | `inline`      | unit-tested only |
-| `images.regional`                       | no            | unit-tested only |
-| `images.copy`                           | no            | unit-tested only |
-| `images.snapshotReboots`                | no            | unit-tested only |
-| `power`                                 | yes           | unit-tested only |
-| `stock`                                 | no            | unit-tested only |
-| `quotas`                                | yes           | unit-tested only |
-| `prices`                                | `bestEffort`  | unit-tested only |
-| `bootScript.encoding`                   | `plain`       | unit-tested only |
-| `bootScript.maxBytes`                   | 262144        | unit-tested only |
-| `bootScript.gate`                       | `none`        | unit-tested only |
-| `carriers.server`                       | `labels`      | unit-tested only |
-| `carriers.reservedIp`                   | `name`        | unit-tested only |
-| `carriers.firewall`                     | `description` | unit-tested only |
-| `carriers.sshKey`                       | `none`        | unit-tested only |
-| `carriers.image`                        | `labels`      | unit-tested only |
-| `failover.capacity`                     | yes           | unit-tested only |
-| `failover.quota`                        | yes           | unit-tested only |
-| The capacity matcher                    |               | unit-tested only |
-| The quota matcher                       |               | unit-tested only |
-| The booted URL called by a real server  |               | unit-tested only |
-| A lost create reply reconciled by token |               | unit-tested only |
-| The sweep keeps to its own fleet        |               | unit-tested only |
-| Adoption                                |               | unit-tested only |
-| Protection                              |               | unit-tested only |
-| Usage against real billing              |               | unit-tested only |
+| Capability                                      | Declared      | Status           |
+| ----------------------------------------------- | ------------- | ---------------- |
+| `reservedIps.attach`                            | `atCreate`    | proven live      |
+| `reservedIps.pinsLocation`                      | yes           | unit-tested only |
+| `scope.firewall`                                | `account`     | proven live      |
+| `scope.sshKey`                                  | `account`     | unit-tested only |
+| `firewalls.attach`                              | `selectorTag` | proven live      |
+| `firewalls.outbound`                            | yes           | proven live      |
+| `firewalls.denyAllOutbound`                     | yes           | proven live      |
+| `sshKeys`                                       | `inline`      | proven live      |
+| `images.regional`                               | no            | unit-tested only |
+| `images.copy`                                   | no            | unit-tested only |
+| `images.snapshotReboots`                        | no            | unit-tested only |
+| `power`                                         | yes           | proven live      |
+| `stock`                                         | no            | unit-tested only |
+| `quotas`                                        | yes           | proven live      |
+| `prices`                                        | `bestEffort`  | unit-tested only |
+| `bootScript.encoding`                           | `plain`       | proven live      |
+| `bootScript.maxBytes`                           | 262144        | unit-tested only |
+| `bootScript.gate`                               | `none`        | proven live      |
+| `carriers.server`                               | `labels`      | proven live      |
+| `carriers.reservedIp`                           | `name`        | proven live      |
+| `carriers.firewall`                             | `description` | proven live      |
+| `carriers.sshKey`                               | `none`        | proven live      |
+| `carriers.image`                                | `labels`      | proven live      |
+| `failover.capacity`                             | yes           | unit-tested only |
+| `failover.quota`                                | yes           | unit-tested only |
+| The capacity matcher                            |               | unit-tested only |
+| The quota matcher                               |               | proven live      |
+| A firewall's rule group matches its declaration |               | proven live      |
+| The `default` network's allows overridden       |               | unit-tested only |
+| A running server imaged                         |               | proven live      |
+| A server's delete frees its reserved IP         |               | proven live      |
+| The booted URL called by a real server          |               | proven live      |
+| A lost create reply reconciled by token         |               | proven live      |
+| The sweep keeps to its own fleet                |               | proven live      |
+| Adoption                                        |               | unit-tested only |
+| Protection                                      |               | unit-tested only |
+| Usage against real billing                      |               | unit-tested only |
 
-GCP's live test hasn't run, so no row is proven live: every one rests on the adapter's and the component's suites.
+GCP ran its live test on 2026-12-11; GCP stays experimental until the manual checks left from it are done. Each row's evidence is in [its results](../verified-live.md#gcp-results-us-central1-a-e2-micro).
 
 ## Notes by provider
 
