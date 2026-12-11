@@ -612,6 +612,36 @@ describe("declared firewalls and key sets", () => {
     ).toHaveLength(2);
   });
 
+  test("a firewall redeclared with outbound rules where the provider takes none is refused once", async () => {
+    const s = setup({
+      provider: "vultr",
+      capabilities: { firewalls: { attach: "atCreate", outbound: false } },
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    for (let i = 0; i < 3; i++) {
+      await s.t.run((ctx) => egress.tick(ctx));
+      await s.settle();
+      await s.advance(HOUR);
+    }
+    expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
+    const reason =
+      'CAPABILITY: this provider lacks firewalls.outbound, so firewall "web" keeps its rules until its declaration changes';
+    expect(await s.row(fw?._id as string)).toMatchObject({ failure: reason });
+    expect(script.events.filter((e) => e.type === "updateRefused")).toEqual([
+      { type: "updateRefused", id: fw?._id, reason },
+    ]);
+  });
+
   test("a refused firewall declared back to its rules is no longer failing", async () => {
     const s = setup({
       capabilities: HETZNER_FIREWALLS,

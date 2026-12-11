@@ -490,7 +490,10 @@ function impossible(row: Doc<"resources">, decl: FirewallDecl): string | null {
     firewalls: [decl],
   });
   if (lack === null) return null;
-  return `CAPABILITY: this provider ${lack.reason} (${lack.capability}), so firewall "${decl.name}" keeps its rules until its declaration changes`;
+  const named = lack.reason.endsWith(lack.capability)
+    ? ""
+    : ` (${lack.capability})`;
+  return `CAPABILITY: this provider ${lack.reason}${named}, so firewall "${decl.name}" keeps its rules until its declaration changes`;
 }
 
 /**
