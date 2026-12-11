@@ -12,8 +12,15 @@
  *
  * Commands:
  *   bun test/live/run.ts inventory <account> [prefix]  every resource the account holds
- *   bun test/live/run.ts inventory-all                 the five accounts' totals
+ *   bun test/live/run.ts inventory-all                 the six accounts' totals
  *   bun test/live/run.ts do-account                    DigitalOcean's account status
+ *   bun test/live/run.ts gcp-account                   the GCP project's own count (instances,
+ *                                                      disks, addresses, rules, images, snapshots,
+ *                                                      project metadata keys)
+ *   bun test/live/run.ts gcp-quotas [region]           GCP project and region quotas (us-central1)
+ *   bun test/live/run.ts gcp-catalog                   the GCP catalog read and measured, with
+ *                                                      Task 13's price sample
+ *   bun test/live/run.ts availability <region>         a declared region's candidates and quotas
  *   bun test/live/run.ts sync                          queue a catalog sync of every account
  *   bun test/live/run.ts catalog <account> [type…]     cheapest types, and the named ones
  *   bun test/live/run.ts aws-catalog                   AWS offerings, prices and quotas
@@ -31,6 +38,7 @@
  *   bun test/live/run.ts plant <json>                  a resource with no row (plant.ts)
  *   bun test/live/run.ts unplant <json>                delete a planted test resource
  *   bun test/live/run.ts raw <account> <path>          one read-only GET of the provider's API
+ *                                                      (GCP: under the project, `/zones/…`)
  *   bun test/live/run.ts get <id>                      a row
  *   bun test/live/run.ts events [id]                   events, newest first
  *   bun test/live/run.ts wait <id> <status>[,<status>…] [minutes]
@@ -39,10 +47,11 @@
 import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
+import { GCP_PRICE_REGIONS, GCP_PRICE_SAMPLE } from "./convex/declared.js";
 import { liveDeployment } from "./deployment.js";
 
 const ROOT = join(import.meta.dirname, "..", "..");
-const ACCOUNTS = ["hetzner", "vultr", "linode", "digitalocean", "aws"];
+const ACCOUNTS = ["hetzner", "vultr", "linode", "digitalocean", "aws", "gcp"];
 /** Every resource the tests make is named with this. */
 const PREFIX = "cflt-";
 /** A server lives 25 minutes at most, as a backstop (the cost rules allow 30). */
@@ -111,10 +120,44 @@ async function main(argv: string[]): Promise<void> {
           namedWithPrefix: got.namedWithPrefix,
           refused: got.refused,
         });
+        if (account === "gcp") {
+          // The project's own count: what is no fleet's (the `default`
+          // network's rules) is listed, to be seen unchanged.
+          const own = run("inventory:gcpAccount") as {
+            counts: Record<string, number>;
+            carryingFleetId: number;
+            refused: number;
+            foreign: unknown[];
+          };
+          print({
+            account: "gcp (project)",
+            counts: own.counts,
+            carryingFleetId: own.carryingFleetId,
+            refused: own.refused,
+            foreign: own.foreign,
+          });
+        }
       }
       return;
     case "do-account":
       print(run("inventory:digitaloceanAccount"));
+      return;
+    case "gcp-account":
+      print(run("inventory:gcpAccount"));
+      return;
+    case "gcp-quotas":
+      print(run("inventory:gcpQuotas", { region: rest[0] ?? "us-central1" }));
+      return;
+    case "gcp-catalog":
+      print(
+        run("inventory:gcpCatalog", {
+          types: GCP_PRICE_SAMPLE,
+          regions: GCP_PRICE_REGIONS,
+        }),
+      );
+      return;
+    case "availability":
+      print(run("fleet:availability", { region: rest[0] }));
       return;
     case "sync":
       run("fleet:syncCatalog");

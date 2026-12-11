@@ -26,6 +26,14 @@ import { ACCOUNTS, contextFor, credentialsOf } from "./inventory.js";
  *
  * Each failure comes back with the provider's raw reply (status and body,
  * scrubbed of the credentials), for Step 6's recorded fixtures.
+ *
+ * GCP: a planted server is an `instances.insert` through the adapter's
+ * request layer (labels `convex-fleet-fleet`/`convex-fleet-token`, the
+ * carrier also at the end of the name, `e2-micro`, the base image
+ * `debian-cloud/debian-12`, no boot script), its id `<zone>/<name>`, so
+ * `remove` and `powerOps` need no location. A plant there over the
+ * region's CPU quota records the refusal (`QUOTA_EXCEEDED`, from the
+ * operation's error) with no instance made.
  */
 
 const TEST_FLEETS = new Set(["livetest", "livetestother"]);
@@ -320,7 +328,12 @@ export const remove = internalAction({
   },
 });
 
-/** Accounts no other app uses: the only ones `ipOp` may act in. */
+/**
+ * Accounts no other app uses: the only ones `ipOp` may act in freely. GCP
+ * is not one: its live test runs in Plutarc's production project (plan,
+ * "Settled by Sayed"), so there, as on Vultr, only an IP carrying a test
+ * fleet's id is acted on.
+ */
 const OWN_ACCOUNTS = new Set(["hetzner", "aws", "digitalocean"]);
 
 /**
@@ -421,7 +434,8 @@ export const powerOps = internalAction({
  * Deletes leftover `convex-fleet-` tags, each only once the provider says
  * no object carries it (deleting a tag strips it from every object that
  * does). Any other tag is refused. DigitalOcean: `GET /v2/tags/{name}`'s
- * resource count; Linode: `GET /tags/{label}` lists no objects.
+ * resource count; Linode: `GET /tags/{label}` lists no objects. (GCP's
+ * network tags are not objects: nothing outlives its instance.)
  */
 export const removeEmptyTags = internalAction({
   args: {

@@ -2,6 +2,17 @@ import { v } from "convex/values";
 import { hourlyPrices } from "../../../src/providers/aws/pricing.js";
 import { ec2 } from "../../../src/providers/aws/query.js";
 import { api } from "../../../src/providers/digitalocean/http.js";
+import { accessFor } from "../../../src/providers/gcp/auth.js";
+import {
+  aggregatedPage,
+  allPages,
+  COMPUTE_BASE,
+  compute,
+  google,
+  lastSegment,
+  listPage,
+  regionOf,
+} from "../../../src/providers/gcp/http.js";
 import { call as hetznerCall } from "../../../src/providers/hetzner/http.js";
 import { call as linodeCall } from "../../../src/providers/linode/http.js";
 import { adapterFor } from "../../../src/providers/registry.js";
@@ -14,6 +25,11 @@ import type {
 import { call as vultrCall } from "../../../src/providers/vultr/http.js";
 import { credentialSecrets } from "../../../src/shared/http.js";
 import { scrub } from "../../../src/shared/scrub.js";
+import {
+  carrierFromLabels,
+  GCP_LABEL_KEYS,
+  parseCarrier,
+} from "../../../src/shared/tokens.js";
 import { xmlChildText, xmlItems } from "../../../src/shared/xml.js";
 import { internalAction } from "./_generated/server";
 
@@ -22,8 +38,9 @@ import { internalAction } from "./_generated/server";
  * through the adapters' listings (read-only): every server, reserved IP,
  * firewall, SSH key and private image, page by page, and on AWS the EBS
  * snapshots and volumes a deregistered AMI or a deleted instance could
- * leave behind. It proves an account empty before a provider's run and
- * clean after it. Nothing secret leaves: no tokens, carrier tokens or IP
+ * leave behind, and on GCP the disks, every firewall rule (the `default`
+ * network's own among them), snapshots and project metadata keys. It
+ * proves an account empty before a provider's run and clean after it. Nothing secret leaves: no tokens, carrier tokens or IP
  * addresses, only ids, names, locations, states and the carrier's fleet id.
  */
 
@@ -49,6 +66,10 @@ export const ACCOUNTS: Record<
   vultr: { provider: "vultr" },
   linode: { provider: "linode" },
   digitalocean: { provider: "digitalocean" },
+  // Production-shared (plan: Plutarc's project): every listing is
+  // aggregated, so no locations; the `default` network's
+  // `default-allow-{icmp,internal,rdp,ssh}` rules are reported, never touched.
+  gcp: { provider: "gcp" },
   // eu-west-1 takes image copies only: the test user may list images and
   // snapshots there, nothing else.
   aws: {
@@ -97,6 +118,8 @@ type Item = {
   fleetId?: string;
   /** `true` where the carrier names this deployment's fleet. */
   ours: boolean;
+  /** Non-secret particulars (GCP firewall rules: direction, priority, …). */
+  detail?: Record<string, unknown>;
 };
 
 type Listing = {
@@ -214,6 +237,200 @@ async function linodeProfileKeys(actx: AdapterContext): Promise<Listing> {
 }
 
 /**
+ * What a GCP project holds, read through the adapter's own request layer
+ * (`compute`, `listPage`, `aggregatedPage`, `allPages`): instances, disks
+ * (a boot disk must not outlive its server), addresses (regional and
+ * global, every type), firewall rules (each one, the `default` network's
+ * `default-allow-*` among them), images (own project only), snapshots, and
+ * the project's common instance metadata keys (no project-wide `ssh-keys`
+ * may appear). Each item carries its carrier's fleet id where it has one:
+ * labels `convex-fleet-fleet`/`convex-fleet-token` (instances, disks,
+ * images, snapshots), else the carrier at the end of the name (addresses,
+ * and a boot disk named after its instance) or of the description (rules).
+ * No IP address leaves, and no metadata value.
+ */
+export const GCP_KINDS = [
+  "instances",
+  "disks",
+  "addresses",
+  "firewallRules",
+  "images",
+  "snapshots",
+  "projectMetadata",
+] as const;
+type GcpKind = (typeof GCP_KINDS)[number];
+
+/** The kinds the adapter's own listings don't show (`account` adds them). */
+const GCP_EXTRA_KINDS: readonly GcpKind[] = [
+  "disks",
+  "snapshots",
+  "projectMetadata",
+];
+
+type Raw = Record<string, unknown>;
+
+const str = (v: unknown): string | undefined =>
+  typeof v === "string" && v !== "" ? v : undefined;
+
+function labelsOf(r: Raw): Record<string, string> {
+  const l = r.labels;
+  if (typeof l !== "object" || l === null) return {};
+  return Object.fromEntries(
+    Object.entries(l).filter(
+      (e): e is [string, string] => typeof e[1] === "string",
+    ),
+  );
+}
+
+/** The names of the resources a `users[]` list links to (instances). */
+const usersOf = (r: Raw): (string | undefined)[] =>
+  (Array.isArray(r.users) ? r.users : []).map(lastSegment);
+
+function gcpItem(
+  r: Raw,
+  fleetId: string,
+  o: {
+    providerId?: string;
+    location?: string;
+    carrierText?: string;
+    detail?: Record<string, unknown>;
+  } = {},
+): Item {
+  const name = str(r.name) ?? "";
+  const state = str(r.status);
+  const item = itemOf(
+    {
+      providerId: o.providerId ?? name,
+      name,
+      ...(o.location === undefined ? {} : { location: o.location }),
+      ...(state === undefined ? {} : { state }),
+      carrier:
+        carrierFromLabels(labelsOf(r), GCP_LABEL_KEYS) ??
+        parseCarrier(o.carrierText ?? name),
+    },
+    fleetId,
+  );
+  return o.detail === undefined ? item : { ...item, detail: o.detail };
+}
+
+async function gcpKind(
+  actx: AdapterContext,
+  kind: GcpKind,
+  fleetId: string,
+): Promise<Item[]> {
+  const every = (path: string) =>
+    allPages<Raw>(actx, MAX_PAGES, (c) => listPage<Raw>(actx, path, c), {
+      complete: `GET ${path}`,
+    });
+  const aggregated = (path: string, key: string) =>
+    allPages<Raw>(
+      actx,
+      MAX_PAGES,
+      (c) => aggregatedPage<Raw>(actx, path, key, c),
+      { complete: `GET ${path}` },
+    );
+  switch (kind) {
+    case "instances":
+      return (await aggregated("aggregated/instances", "instances")).map(
+        (r) => {
+          const zone = lastSegment(r.zone) ?? "";
+          return gcpItem(r, fleetId, {
+            providerId: `${zone}/${str(r.name) ?? ""}`,
+            location: zone,
+            detail: { machineType: lastSegment(r.machineType) },
+          });
+        },
+      );
+    case "disks":
+      return (await aggregated("aggregated/disks", "disks")).map((r) => {
+        const where = lastSegment(r.zone) ?? lastSegment(r.region) ?? "";
+        return gcpItem(r, fleetId, {
+          providerId: `${where}/${str(r.name) ?? ""}`,
+          location: where,
+          detail: { users: usersOf(r) },
+        });
+      });
+    case "addresses": {
+      const regional = await aggregated("aggregated/addresses", "addresses");
+      const global = await every("global/addresses");
+      return [...regional, ...global].map((r) => {
+        const where = lastSegment(r.region) ?? "global";
+        return gcpItem(r, fleetId, {
+          providerId: `${where}/${str(r.name) ?? ""}`,
+          location: where,
+          detail: {
+            addressType: r.addressType ?? "EXTERNAL",
+            users: usersOf(r),
+          },
+        });
+      });
+    }
+    case "firewallRules":
+      return (await every("global/firewalls")).map((r) =>
+        gcpItem(r, fleetId, {
+          carrierText: str(r.description) ?? "",
+          detail: {
+            network: lastSegment(r.network),
+            direction: r.direction,
+            priority: r.priority,
+            targetTags: r.targetTags ?? [],
+            sourceRanges: r.sourceRanges ?? [],
+            destinationRanges: r.destinationRanges ?? [],
+            allowed: r.allowed ?? [],
+            denied: r.denied ?? [],
+            disabled: r.disabled === true,
+            description: r.description ?? "",
+          },
+        }),
+      );
+    case "images":
+      return (await every("global/images")).map((r) => gcpItem(r, fleetId));
+    case "snapshots":
+      return (await every("global/snapshots")).map((r) => gcpItem(r, fleetId));
+    case "projectMetadata": {
+      // `compute(ctx, "GET", "")` would ask for `projects/<p>/`: the
+      // project's own URL is built here, as the adapter's `quotas` does.
+      const { projectId } = await accessFor(actx);
+      const project = await google<Raw>(
+        actx,
+        `${COMPUTE_BASE}/projects/${encodeURIComponent(projectId)}`,
+      );
+      const meta = project?.commonInstanceMetadata as
+        | { items?: { key?: unknown }[] }
+        | undefined;
+      return (meta?.items ?? []).map((m) => ({
+        providerId: str(m.key) ?? "",
+        ours: false,
+      }));
+    }
+  }
+}
+
+/** One listing per GCP kind; a refused one carries its (scrubbed) error. */
+async function gcpListings(
+  actx: AdapterContext,
+  credentials: ProviderCredentials,
+  kinds: readonly GcpKind[],
+  fleetId: string,
+): Promise<Listing[]> {
+  const out: Listing[] = [];
+  for (const kind of kinds) {
+    try {
+      const items = await gcpKind(actx, kind, fleetId);
+      out.push({ kind, count: items.length, items });
+    } catch (e) {
+      out.push({
+        kind,
+        count: 0,
+        items: [],
+        error: described(e, credentials),
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * `fetch`, with a `Request`'s body read into memory first. Convex's runtime
  * sends a `Request` object's body chunked, with no `Content-Length`, and
  * EC2's Query API reads such a body as empty ("No action was supplied with
@@ -319,6 +536,11 @@ export const account = internalAction({
         });
       }
     }
+    if (decl.provider === "gcp") {
+      listings.push(
+        ...(await gcpListings(actx, credentials, GCP_EXTRA_KINDS, fleetId)),
+      );
+    }
     const all = listings.flatMap((l) => l.items);
     const p = prefix ?? "cflt-";
     return {
@@ -368,6 +590,145 @@ export const digitaloceanAccount = internalAction({
     } catch (e) {
       return { error: described(e, credentials) };
     }
+  },
+});
+
+/**
+ * The GCP project's own count, read-only, independent of the adapter's
+ * listings: every kind of `GCP_KINDS`, each item with its carrier's fleet
+ * id where it has one, so a before/after check sees what is this fleet's
+ * (`ours`), what is another test fleet's, and what is no fleet's (the
+ * `default` network's rules, anything of the project's own: reported,
+ * never touched). `foreign` lists the items carrying no test fleet's id.
+ */
+export const gcpAccount = internalAction({
+  args: {},
+  handler: async () => {
+    const fleetId = process.env.FLEET_ID ?? "";
+    const credentials = credentialsOf("gcp");
+    const actx = contextFor(credentials);
+    const listings = await gcpListings(actx, credentials, GCP_KINDS, fleetId);
+    const all = listings.flatMap((l) =>
+      l.items.map((i) => ({ ...i, kind: l.kind })),
+    );
+    return {
+      at: new Date().toISOString(),
+      fleetId,
+      counts: Object.fromEntries(listings.map((l) => [l.kind, l.count])),
+      total: all.length,
+      carryingFleetId: all.filter((i) => i.ours).length,
+      refused: listings.filter((l) => l.error !== undefined).length,
+      foreign: all
+        .filter((i) => i.fleetId === undefined)
+        .map((i) => ({ kind: i.kind, providerId: i.providerId })),
+      listings,
+    };
+  },
+});
+
+/**
+ * GCP quotas, read-only: the project-wide ones through the adapter's
+ * `catalog.quotas` (what the catalog sync stores), and a region's from
+ * `regions.get` (not read by the adapter in 0.2.0, plan Contract 12), for
+ * the quota refusal step to pick a type past the region's CPU headroom.
+ */
+export const gcpQuotas = internalAction({
+  args: { region: v.string() },
+  handler: async (_ctx, { region }) => {
+    const credentials = credentialsOf("gcp");
+    const actx = contextFor(credentials);
+    const out: Record<string, unknown> = { region };
+    try {
+      const quotas = adapterFor("gcp").catalog.quotas;
+      out.project = quotas === undefined ? [] : await quotas(actx);
+    } catch (e) {
+      out.projectError = described(e, credentials);
+    }
+    try {
+      // `regionOf` checks the shape: a region is a zone without its letter.
+      regionOf(`${region}-a`);
+      const got = await compute<{
+        quotas?: { metric?: string; limit?: number; usage?: number }[];
+      }>(actx, "GET", `regions/${region}`);
+      out.region = (got?.quotas ?? []).map((q) => ({
+        name: q.metric,
+        limit: q.limit,
+        used: q.usage,
+      }));
+    } catch (e) {
+      out.regionError = described(e, credentials);
+    }
+    return out;
+  },
+});
+
+/**
+ * The GCP catalog read straight through the adapter, measured (plan
+ * Contract 13): each phase's time and how many requests it made by API
+ * (zones, the machine-type aggregated pages, the Billing Catalog's SKU
+ * pages, the token exchange), the counts, the price warnings, and the
+ * sample `types` in the zones of `regions`. Read-only.
+ */
+export const gcpCatalog = internalAction({
+  args: { types: v.array(v.string()), regions: v.array(v.string()) },
+  handler: async (_ctx, { types, regions }) => {
+    const credentials = credentialsOf("gcp");
+    const base = contextFor(credentials);
+    const requests: Record<string, number> = {};
+    const warnings: string[] = [];
+    const secrets = credentialSecrets(credentials);
+    const actx: AdapterContext = {
+      ...base,
+      warn: (m) => warnings.push(scrub(m, secrets).slice(0, 300)),
+      fetch: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(
+          input instanceof Request ? input.url : String(input),
+        );
+        const key = url.host.startsWith("cloudbilling")
+          ? "billing skus"
+          : url.host.startsWith("oauth2")
+            ? "token"
+            : (url.pathname.split("/").slice(-2).join("/") ?? "other");
+        requests[key] = (requests[key] ?? 0) + 1;
+        return await base.fetch(input, init);
+      }) as typeof fetch,
+    };
+    const adapter = adapterFor("gcp");
+    const out: Record<string, unknown> = {};
+    let started = Date.now();
+    try {
+      out.locations = (await adapter.catalog.locations(actx)).length;
+    } catch (e) {
+      out.locationsError = described(e, credentials);
+    }
+    out.locationsMs = Date.now() - started;
+    started = Date.now();
+    try {
+      const all = await adapter.catalog.types(actx, {});
+      out.types = all.length;
+      out.priced = all.filter((t) =>
+        t.locations.some((l) => l.hourly !== undefined),
+      ).length;
+      out.sample = all
+        .filter((t) => types.includes(t.type))
+        .map((t) => ({
+          type: t.type,
+          cpus: t.cpus,
+          memoryMb: t.memoryMb,
+          arch: t.arch,
+          currency: t.currency,
+          pricesComplete: t.pricesComplete,
+          locations: t.locations
+            .filter((l) => regions.some((r) => l.code.startsWith(`${r}-`)))
+            .map((l) => ({ code: l.code, hourly: l.hourly })),
+        }));
+    } catch (e) {
+      out.typesError = described(e, credentials);
+    }
+    out.typesMs = Date.now() - started;
+    out.requests = requests;
+    out.warnings = warnings;
+    return out;
   },
 });
 
@@ -445,9 +806,10 @@ export const awsCatalog = internalAction({
 });
 
 /**
- * One read-only `GET` of a token provider's API, for checks the adapters
- * don't expose (a server's actions, an image's status, an error reply).
- * The reply is returned as the provider sent it, scrubbed of the token.
+ * One read-only `GET` of a token provider's API, or of GCP's Compute API
+ * under the project, for checks the adapters don't expose (a server's
+ * actions, an image's status, an error reply). The reply is returned as
+ * the provider sent it, scrubbed of the token.
  */
 export const raw = internalAction({
   args: { account: v.string(), path: v.string() },
@@ -469,6 +831,9 @@ export const raw = internalAction({
           return await api(actx, "GET", path);
         case "aws":
           throw new Error("AWS takes no path");
+        case "gcp":
+          // Under `projects/<the key's project>/` (`/zones/us-central1-a/instances/…`).
+          return await compute(actx, "GET", path.slice(1));
       }
     } catch (e) {
       return { error: described(e, credentials) };

@@ -19,6 +19,7 @@ import {
 } from "../../../src/client/index.js";
 import { components, internal } from "./_generated/api";
 import { internalMutation, internalQuery } from "./_generated/server";
+import { GCP_FIREWALLS, GCP_REGION } from "./declared.js";
 
 /**
  * Task 19's live fleet: the throwaway accounts still under test, one each. Nothing is
@@ -32,7 +33,16 @@ import { internalMutation, internalQuery } from "./_generated/server";
  * checked against the catalog, only by AWS: the test user may copy images
  * there but may not list instance types there. The other providers' catalogs
  * hold every type and location, so the cheapest available type is read from
- * the sync, not assumed.
+ * the sync, not assumed. GCP's catalog is every type in every zone (plan
+ * Contract 13, scope (i)), its size measured in the live test.
+ *
+ * GCP (plan: Plutarc's project `plutarc-1774948263273`, production-shared,
+ * runbook §5): a location is a zone. Its region `cflt-gcp` (two zones of
+ * `us-central1`) is the region case; its firewalls `cflt-gcpfw` (inbound 22
+ * and 80, `outbound` omitted) and `cflt-gcpdeny` (`outbound: []`) are
+ * Task 13's, declared in `declared.ts` so the driver can check the rule
+ * groups against them. Only resources carrying this fleet's id (or another
+ * test fleet's) are ever touched there.
  */
 const options = {
   fleetId: process.env.FLEET_ID ?? "",
@@ -56,7 +66,9 @@ const options = {
         locations: ["eu-central-1"],
       },
     },
+    { id: "gcp", provider: "gcp" },
   ],
+  regions: [GCP_REGION],
   firewalls: [
     {
       name: "cflt-fw",
@@ -67,6 +79,8 @@ const options = {
         { protocol: "udp", sources: ["203.0.113.0/24"] },
       ],
     },
+    // GCP (Task 13): `declared.ts`.
+    ...GCP_FIREWALLS,
   ],
   keySets: [
     {
@@ -115,6 +129,7 @@ export const credentials = internalQuery({
         accessKeyId: "AWS_ACCESS_KEY_ID",
         secretAccessKey: "AWS_SECRET_ACCESS_KEY",
       },
+      gcp: { serviceAccountKey: "GCP_SERVICE_ACCOUNT_KEY" },
     },
     { fleetId: "FLEET_ID" },
   ),
@@ -289,6 +304,12 @@ export const catalogSummary = internalQuery({
       named: pairs.filter((p) => names?.includes(p.type) ?? false),
     };
   },
+});
+
+/** A declared region's candidates with the synced stock and quota rows. */
+export const availability = internalQuery({
+  args: { region: v.string() },
+  handler: async (ctx, { region }) => await fleet.availability(ctx, { region }),
 });
 
 /** Adoption (the leftover cleanup path, and its live proof). */
