@@ -51,7 +51,7 @@ import {
   GCP_REGION,
 } from "./convex/declared.js";
 import { liveDeployment } from "./deployment.js";
-import { sweepSettled } from "./sweepWait.js";
+import { readSweep } from "./sweepWait.js";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 
@@ -589,24 +589,25 @@ async function sweepRun(live: boolean) {
     // Final once its removes have landed too (`deleted` counts them then).
     const rep = (await until(
       `sweep ${runId}`,
-      () => {
-        const got = run<{ runId: string; finishedAt?: number } | null>(
-          "fleet:sweepReport",
-          { runId },
-        );
-        if (got?.finishedAt === undefined) return false;
-        const runs = cli([
-          "data",
-          "--component",
-          "fleet",
-          "sweepRuns",
-          "--limit",
-          "50",
-          "--format",
-          "jsonLines",
-        ]);
-        return sweepSettled(got, runs) as Row | false;
-      },
+      () =>
+        readSweep(
+          () =>
+            run<{ runId: string; finishedAt?: number } | null>(
+              "fleet:sweepReport",
+              { runId },
+            ),
+          () =>
+            cli([
+              "data",
+              "--component",
+              "fleet",
+              "sweepRuns",
+              "--limit",
+              "50",
+              "--format",
+              "jsonLines",
+            ]),
+        ) as Row | false,
       8,
     )) as unknown;
     reports.push(rep);

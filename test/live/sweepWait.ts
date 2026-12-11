@@ -20,3 +20,17 @@ export function sweepSettled<R extends { runId: string; finishedAt?: number }>(
   }
   return false;
 }
+
+/**
+ * One poll of a sweep run: the component's `sweepRuns` listing
+ * (`readRuns`), then its report (`readReport`), then `sweepSettled`. In
+ * that order: a remove's `deleted` is counted before its `pending` drops,
+ * so a report read after `pending` was seen at 0 counts every remove.
+ */
+export function readSweep<R extends { runId: string; finishedAt?: number }>(
+  readReport: () => R | null,
+  readRuns: () => string,
+): R | false {
+  const runs = readRuns();
+  return sweepSettled(readReport(), runs);
+}
