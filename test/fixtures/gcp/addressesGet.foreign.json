@@ -7,8 +7,11 @@
   "address": "198.51.100.99",
   "status": "RESERVED",
   "region": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/europe-west4",
-  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/us-central1/addresses/ip-1-cf-fleeta-iptokenabcdefgh",
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/regions/europe-west4/addresses/reserved-ops",
   "networkTier": "PREMIUM",
   "labelFingerprint": "42WmSpB8rSM=",
-  "addressType": "EXTERNAL"
+  "addressType": "EXTERNAL",
+  "labels": {
+    "team": "ops"
+  }
 }

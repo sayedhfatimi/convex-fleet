@@ -275,7 +275,7 @@ describe("listings", () => {
     ).toEqual({ items: [{ name: "a" }, { name: "b" }], cursor: "n" });
   });
 
-  test("an aggregated page with unreachable scopes warns, or throws where it must be whole", async () => {
+  test("an aggregated page with unreachable scopes is transient, never part of a list", async () => {
     const reply = {
       items: { "zones/us-central1-a": { instances: [] } },
       unreachables: ["zones/us-east1-b"],
@@ -294,15 +294,13 @@ describe("listings", () => {
         reply,
       },
     ]);
-    await aggregatedPage(s.ctx, "aggregated/instances", "instances");
-    expect(s.warnings.join()).toMatch(/us-east1-b.*may be incomplete/);
-    expect(
-      await thrown(
-        aggregatedPage(s.ctx, "aggregated/instances", "instances", undefined, {
-          whole: true,
-        }),
-      ),
-    ).toMatchObject({ status: 0, code: "incomplete_listing" });
+    for (let n = 0; n < 2; n++) {
+      const e = await thrown(
+        aggregatedPage(s.ctx, "aggregated/instances", "instances"),
+      );
+      expect(e).toMatchObject({ status: 0, code: "incomplete_listing" });
+      expect((e as Error).message).toMatch(/us-east1-b/);
+    }
   });
 });
 

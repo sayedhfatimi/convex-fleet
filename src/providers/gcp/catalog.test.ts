@@ -331,14 +331,16 @@ describe("types", () => {
     );
   });
 
-  test("an unreachable zone is warned about as a listing that may be incomplete", async () => {
+  test("an unreachable zone fails the listing (transient), never part of it", async () => {
     const reply = {
       ...(fx("machineTypesAggregatedList") as object),
       unreachables: ["zones/asia-east1-a"],
     };
-    const s = stub([machineTypes({ reply }), skus()]);
-    expect(await catalog.types(s.ctx, {})).toHaveLength(7);
-    expect(s.warnings.join("\n")).toContain("the list may be incomplete");
+    const s = stub([machineTypes({ reply })]);
+    await expect(catalog.types(s.ctx, {})).rejects.toMatchObject({
+      status: 0,
+      code: "incomplete_listing",
+    });
   });
 });
 

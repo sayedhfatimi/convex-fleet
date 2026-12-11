@@ -3,7 +3,6 @@ import { pathSegment, providerFetch } from "../../shared/http.js";
 import {
   boundedPages,
   completeItems,
-  MAY_BE_INCOMPLETE,
   malformedReply,
 } from "../../shared/paging.js";
 import { FleetError } from "../../shared/types.js";
@@ -216,15 +215,16 @@ export async function listPage<T>(
  * One page of an `aggregatedList` (`aggregated/<kind>`), its scopes'
  * `key` arrays flattened, `warning` scopes (no results) skipped. With
  * `returnPartialSuccess`, a scope Google couldn't reach is named in
- * `unreachables`: a warning, or, with `whole` (a token lookup, which must
- * not answer "not found" from part of a list), a transient error.
+ * `unreachables`: that is a transient error, never part of a list, since
+ * a `Page` can't say it is partial (the sweep would take what is missing
+ * from it as gone, and a token lookup would answer "not found").
  */
 export async function aggregatedPage<T>(
   ctx: AdapterContext,
   path: string,
   key: string,
   cursor?: string,
-  opts: { whole?: boolean; query?: Record<string, string> } = {},
+  opts: { query?: Record<string, string> } = {},
 ): Promise<Page<T>> {
   const body = await compute<unknown>(ctx, "GET", path, {
     query: pageQuery(cursor, {
@@ -250,8 +250,7 @@ export async function aggregatedPage<T>(
     : [];
   if (unreachable.length > 0) {
     const what = `GET ${path}: ${unreachable.slice(0, 5).join(", ")} unreachable`;
-    if (opts.whole) completeItems({ items, complete: false }, what);
-    ctx.warn(`${what}; ${MAY_BE_INCOMPLETE}`);
+    completeItems({ items, complete: false }, what);
   }
   const next = body.nextPageToken;
   return typeof next === "string" && next !== ""

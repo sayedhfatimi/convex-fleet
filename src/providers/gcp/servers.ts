@@ -317,7 +317,7 @@ export function makeServers(caps: Capabilities): FleetAdapter["servers"] {
               "aggregated/instances",
               "instances",
               cursor,
-              { whole: true, query },
+              { query },
             ),
           { complete: "GET aggregated/instances by token" },
         );

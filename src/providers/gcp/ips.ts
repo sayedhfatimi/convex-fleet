@@ -30,10 +30,25 @@ export type RawAddress = {
   name: string;
   address?: string;
   region?: string;
+  addressType?: string;
   status?: string;
   users?: string[] | null;
+  labels?: Record<string, string> | null;
   creationTimestamp?: string;
 };
+
+/**
+ * Whether an address can be a server's reserved IP: a regional external
+ * one. Internal addresses (subnet, load-balancer and peering
+ * reservations) and global ones are never listed as reserved IPs.
+ * (`addressType` absent means `EXTERNAL`.)
+ */
+function isReservedIp(r: RawAddress): boolean {
+  return (
+    (r.addressType === undefined || r.addressType === "EXTERNAL") &&
+    lastSegment(r.region) !== undefined
+  );
+}
 
 /** The instance a `users[]` link names, as a server id (`<zone>/<name>`). */
 function serverOf(users: string[] | null | undefined): string | undefined {
@@ -47,7 +62,9 @@ function serverOf(users: string[] | null | undefined): string | undefined {
 /**
  * An address as the provider lists it: its region is its location (an
  * adopted address's row keeps that region; a made one's the zone it was
- * asked for).
+ * asked for). Its `status` (`RESERVING`, `RESERVED`, `IN_USE`) is not
+ * read: `serverId` says whether an instance holds it, and an address in
+ * use by something else (a forwarding rule) reads as unattached.
  */
 export function toIp(r: RawAddress): ProviderReservedIp {
   const region = lastSegment(r.region) ?? "";
@@ -56,6 +73,7 @@ export function toIp(r: RawAddress): ProviderReservedIp {
     ip: r.address ?? "",
     location: region,
     carrier: parseCarrier(r.name),
+    labels: { ...(r.labels ?? {}) },
   };
   const server = serverOf(r.users);
   if (server !== undefined) ip.serverId = server;
@@ -119,10 +137,13 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
             `regions/${regionOfLocation(f.location)}/addresses`,
             f.cursor,
           );
-    return { ...page, items: page.items.map(toIp) };
+    return { ...page, items: page.items.filter(isReservedIp).map(toIp) };
   },
 
-  /** The aggregated list, matched on the name's carrier exactly. */
+  /**
+   * The region's list where a location (a zone or a region) is given, else
+   * the aggregated one, matched on the name's carrier exactly.
+   */
   async findByToken(ctx: AdapterContext, token: string, location?: string) {
     const region =
       location === undefined ? undefined : regionOfLocation(location);
@@ -130,16 +151,18 @@ export const reservedIps: NonNullable<FleetAdapter["reservedIps"]> = {
       ctx,
       FIND_CAP,
       (cursor) =>
-        aggregatedPage<RawAddress>(
-          ctx,
-          "aggregated/addresses",
-          "addresses",
-          cursor,
-          { whole: true },
-        ),
-      { complete: "GET aggregated/addresses by token" },
+        region === undefined
+          ? aggregatedPage<RawAddress>(
+              ctx,
+              "aggregated/addresses",
+              "addresses",
+              cursor,
+            )
+          : listPage<RawAddress>(ctx, `regions/${region}/addresses`, cursor),
+      { complete: "GET addresses by token" },
     );
     const hit = all
+      .filter(isReservedIp)
       .map(toIp)
       .find(
         (ip) =>

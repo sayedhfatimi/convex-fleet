@@ -61,8 +61,47 @@ describe("reservedIps", () => {
       // The made address keeps the zone it was asked for.
       location: "us-central1-a",
       carrier: { fleetId: FLEET, token: T_IP },
+      labels: {},
       createdAt: Date.parse("2026-12-11T04:10:00.000-08:00"),
     });
+  });
+
+  test("an address operation that fails throws its code; a bad location or name is refused first", async () => {
+    const { ctx } = stub([
+      {
+        method: "POST",
+        path: "regions/us-central1/addresses",
+        body: { name: NAME, addressType: "EXTERNAL" },
+        reply: doneOp({ region: "us-central1" }, "op-q", {
+          httpErrorStatusCode: 403,
+          error: {
+            errors: [
+              {
+                code: "QUOTA_EXCEEDED",
+                message: "Quota 'STATIC_ADDRESSES' exceeded.",
+              },
+            ],
+          },
+        }),
+      },
+    ]);
+    const input = {
+      name: "ip-1",
+      location: "us-central1-a",
+      fleetId: FLEET,
+      token: T_IP,
+    };
+    await expect(reservedIps.create(ctx, input)).rejects.toMatchObject({
+      code: "QUOTA_EXCEEDED",
+    });
+    for (const bad of [
+      { ...input, location: "us-central1" },
+      { ...input, name: "1ip" },
+    ]) {
+      await expect(reservedIps.create(ctx, bad)).rejects.toBeInstanceOf(
+        FleetError,
+      );
+    }
   });
 
   test("get by <region>/<name>, from the IP's own region; users[] gives the server", async () => {
@@ -91,6 +130,7 @@ describe("reservedIps", () => {
       location: "us-central1",
       serverId: "us-central1-a/web-1-cf-fleeta-srvtokenabcdefgh",
       carrier: { fleetId: FLEET, token: T_IP },
+      labels: {},
       createdAt: Date.parse("2026-12-11T04:10:00.000-08:00"),
     });
     expect(await reservedIps.get(ctx, `us-central1/${FIXTURE_NAME}`)).toBe(
@@ -112,7 +152,20 @@ describe("reservedIps", () => {
     }
   });
 
-  test("list: aggregated without a location, regional with a zone or a region", async () => {
+  test("labels reach the listed address (adoption matches on them)", async () => {
+    const { ctx } = stub([
+      {
+        method: "GET",
+        path: "regions/europe-west4/addresses/reserved-ops",
+        reply: "addressesGet.foreign",
+      },
+    ]);
+    expect(
+      await reservedIps.get(ctx, "europe-west4/reserved-ops", "europe-west4"),
+    ).toMatchObject({ labels: { team: "ops" }, carrier: null });
+  });
+
+  test("list: aggregated without a location (internal addresses skipped), regional with a zone or a region", async () => {
     const { ctx } = stub([
       {
         method: "GET",
@@ -148,8 +201,14 @@ describe("reservedIps", () => {
     await reservedIps.list(ctx, { location: "us-central1" });
   });
 
-  test("findByToken matches the name's carrier in the aggregated list", async () => {
+  test("findByToken: aggregated without a location, the region's list with a zone or a region", async () => {
     const q = { maxResults: "500", returnPartialSuccess: "true" };
+    const regional = {
+      method: "GET",
+      path: "regions/us-central1/addresses",
+      query: { maxResults: "500" },
+      reply: { kind: "compute#addressList", items: [fx("addressesGet")] },
+    };
     const { ctx } = stub([
       {
         method: "GET",
@@ -163,11 +222,28 @@ describe("reservedIps", () => {
         query: q,
         reply: "addressesAggregatedList",
       },
+      regional,
+      regional,
+      {
+        method: "GET",
+        path: "regions/europe-west4/addresses",
+        query: { maxResults: "500" },
+        reply: { kind: "compute#addressList" },
+      },
     ]);
-    expect((await reservedIps.findByToken(ctx, T_IP))?.providerId).toBe(
-      `us-central1/${FIXTURE_NAME}`,
-    );
+    const id = `us-central1/${FIXTURE_NAME}`;
+    expect((await reservedIps.findByToken(ctx, T_IP))?.providerId).toBe(id);
     expect(await reservedIps.findByToken(ctx, "nosuchtokenabcde")).toBe(null);
+    // A made IP's row holds a zone, an adopted one's a region.
+    expect(
+      (await reservedIps.findByToken(ctx, T_IP, "us-central1-a"))?.providerId,
+    ).toBe(id);
+    expect(
+      (await reservedIps.findByToken(ctx, T_IP, "us-central1"))?.providerId,
+    ).toBe(id);
+    expect(await reservedIps.findByToken(ctx, T_IP, "europe-west4-b")).toBe(
+      null,
+    );
   });
 
   test("delete returns once accepted; an address still in use is busy", async () => {

@@ -126,26 +126,52 @@ describe("reserved IP pinning", () => {
       location: "loc-a",
     });
 
-    // Adopted: its location is the region the listing reports.
-    const listed = s.fake.seed("reservedIp", { location: "us-central1" });
-    const runId = await s.t.run((ctx) =>
-      s.fleet.adopt(ctx, {
+    // Adopted: its location is the region the listing reports, and that
+    // region's own zones are pinned out too.
+    const zonal = setup({
+      provider: "gcp",
+      capabilities: { reservedIps: { attach: "atCreate", pinsLocation: true } },
+      options: {
+        regions: [
+          {
+            name: "us",
+            candidates: [
+              {
+                account: "main",
+                location: "us-central1-a",
+                serverType: "small",
+              },
+              {
+                account: "main",
+                location: "us-central1-b",
+                serverType: "small",
+              },
+            ],
+          },
+        ],
+      },
+    });
+    const listed = zonal.fake.seed("reservedIp", { location: "us-central1" });
+    const runId = await zonal.t.run((ctx) =>
+      zonal.fleet.adopt(ctx, {
         account: "main",
         kind: "reservedIp",
         match: { ids: [listed.providerId] },
       }),
     );
-    await s.settle();
-    const report = await s.t.run((ctx) => s.fleet.adoptReport(ctx, runId));
+    await zonal.settle();
+    const report = await zonal.t.run((ctx) =>
+      zonal.fleet.adoptReport(ctx, runId),
+    );
     const adopted = report?.findings.find(
       (f) => f.providerId === listed.providerId,
     )?.id;
     if (adopted === undefined) throw new Error("not adopted");
-    expect(await s.row(adopted)).toMatchObject({ location: "us-central1" });
-    const before = await s.rows("resources");
+    expect(await zonal.row(adopted)).toMatchObject({ location: "us-central1" });
+    const before = await zonal.rows("resources");
     await expect(
-      s.t.run((ctx) =>
-        s.fleet.createServer(ctx, {
+      zonal.t.run((ctx) =>
+        zonal.fleet.createServer(ctx, {
           region: "us",
           image: { base: "debian" },
           name: "web-2",
@@ -154,9 +180,9 @@ describe("reserved IP pinning", () => {
       ),
     ).rejects.toMatchObject({ data: { code: "PINNED" } });
     await expect(
-      s.create({ reservedIp: adopted, location: "loc-a" }),
+      zonal.create({ reservedIp: adopted, location: "us-central1-a" }),
     ).rejects.toMatchObject({ data: { code: "PINNED" } });
-    expect(await s.rows("resources")).toEqual(before);
+    expect(await zonal.rows("resources")).toEqual(before);
   });
 
   test("an IP that is not created yet is refused", async () => {
