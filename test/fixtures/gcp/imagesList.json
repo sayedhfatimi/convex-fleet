@@ -1,0 +1,52 @@
+{
+  "kind": "compute#imageList",
+  "id": "projects/proj-1/global/images",
+  "items": [
+    {
+      "kind": "compute#image",
+      "id": "5512345678901234567",
+      "creationTimestamp": "2026-12-11T05:00:00.000-08:00",
+      "name": "golden-cf-fleeta-imgtokenabcdefg1",
+      "description": "",
+      "sourceType": "RAW",
+      "status": "READY",
+      "archiveSizeBytes": "1234567890",
+      "diskSizeGb": "10",
+      "sourceDisk": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/disks/web-1-cf-fleeta-srvtokenabcdefgh",
+      "sourceDiskId": "7334587219830451111",
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/images/golden-cf-fleeta-imgtokenabcdefg1",
+      "labels": {
+        "convex-fleet-fleet": "fleeta",
+        "convex-fleet-token": "imgtokenabcdefg1"
+      },
+      "labelFingerprint": "vezUS-42LLM=",
+      "storageLocations": [
+        "us"
+      ],
+      "architecture": "X86_64"
+    },
+    {
+      "kind": "compute#image",
+      "id": "5512345678900000000",
+      "creationTimestamp": "2026-12-11T05:00:00.000-08:00",
+      "name": "ops-base",
+      "description": "",
+      "sourceType": "RAW",
+      "status": "READY",
+      "archiveSizeBytes": "1234567890",
+      "diskSizeGb": "10",
+      "sourceDisk": "https://www.googleapis.com/compute/v1/projects/proj-1/zones/us-central1-a/disks/web-1-cf-fleeta-srvtokenabcdefgh",
+      "sourceDiskId": "7334587219830451111",
+      "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/images/ops-base",
+      "labels": {
+        "team": "ops"
+      },
+      "labelFingerprint": "vezUS-42LLM=",
+      "storageLocations": [
+        "us"
+      ],
+      "architecture": "X86_64"
+    }
+  ],
+  "selfLink": "https://www.googleapis.com/compute/v1/projects/proj-1/global/images"
+}
