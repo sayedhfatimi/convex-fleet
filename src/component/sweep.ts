@@ -1166,7 +1166,9 @@ export const removeRefused = internalMutation({
  * pending, and retries that ran out are reported. A requeue counted its
  * new job pending when it queued it (`requeueRemove`); a job that returned
  * `"requeued"` was queued by an earlier version, which left its new job
- * this one's count instead.
+ * this one's count instead. Only that success path is covered: a remove
+ * that requeued under 0.3.0 and then threw, retried under 0.3.1, is still
+ * counted off twice, once, at the deploy.
  */
 export const removeDone = internalMutation({
   args: vOnCompleteArgs(vRemove),
