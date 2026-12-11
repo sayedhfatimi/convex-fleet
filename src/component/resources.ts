@@ -68,9 +68,9 @@ import { enqueueUpdate, record } from "./materialise.js";
 import {
   assertAllowed,
   imageAt,
+  lacking,
   type Pins,
   pinsFor,
-  unsupported,
 } from "./pinning.js";
 import {
   type Ask,
@@ -629,7 +629,7 @@ export const createServer = mutation({
     }
     const account = accountOf(config, a.account);
     const adapter = adapterFor(account.provider);
-    const missing = unsupported(adapter.capabilities, {
+    const missing = lacking(adapter.capabilities, {
       firewalls: request.firewalls,
       keySets: request.keySets,
       reservedIp: a.reservedIp !== undefined,
@@ -638,8 +638,8 @@ export const createServer = mutation({
     if (missing !== null) {
       throw new FleetError(
         "CAPABILITY",
-        `this provider can't serve this create: it lacks ${missing}`,
-        missing,
+        `this provider can't serve this create: it ${missing.reason}`,
+        missing.capability,
       );
     }
     assertAllowed(pins, { account: account.id, location: a.location });

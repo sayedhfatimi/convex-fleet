@@ -571,7 +571,12 @@ describe("declared firewalls and key sets", () => {
       options: { firewalls: [{ ...WEB, outbound: [] }] },
     });
     await expect(s.create({ firewalls: ["web"] })).rejects.toMatchObject({
-      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+      data: {
+        code: "CAPABILITY",
+        capability: "firewalls.outbound",
+        message:
+          "this provider can't serve this create: it lacks firewalls.outbound",
+      },
     });
     expect(await s.rows("resources")).toEqual([]);
     expect(s.fake.calls).toEqual([]);
@@ -590,7 +595,13 @@ describe("declared firewalls and key sets", () => {
       options: { firewalls: [{ ...WEB, outbound: [] }] },
     });
     await expect(s.create({ firewalls: ["web"] })).rejects.toMatchObject({
-      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+      data: {
+        code: "CAPABILITY",
+        capability: "firewalls.outbound",
+        // It has outbound rules: what it lacks is deny-all.
+        message:
+          "this provider can't serve this create: it can't deny all outbound",
+      },
     });
     expect(await s.rows("resources")).toEqual([]);
     expect(s.fake.calls).toEqual([]);

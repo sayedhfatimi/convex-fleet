@@ -15,6 +15,7 @@ import type { QueryCtx } from "./_generated/server.js";
 import {
   candidateFit,
   candidateSupports,
+  lacking,
   pinsFor,
   unsupported,
 } from "./pinning.js";
@@ -575,6 +576,43 @@ describe("candidateSupports", () => {
         { firewalls: [denyAll] },
       ),
     ).toBeNull();
+  });
+
+  test("says which part is missing, under the same capability name", () => {
+    const noDenyAll = {
+      ...FAKE_CAPABILITIES,
+      firewalls: {
+        attach: "atCreate" as const,
+        outbound: true,
+        denyAllOutbound: false,
+      },
+    };
+    const noOutbound = {
+      ...noDenyAll,
+      firewalls: { ...noDenyAll.firewalls, outbound: false },
+    };
+    const denyAll = { ...web, outbound: [] };
+    // Hetzner has outbound rules; what it lacks is deny-all.
+    expect(lacking(noDenyAll, { firewalls: [denyAll] })).toEqual({
+      capability: "firewalls.outbound",
+      reason: "can't deny all outbound",
+    });
+    // Vultr has no outbound rules at all.
+    expect(lacking(noOutbound, { firewalls: [denyAll] })).toEqual({
+      capability: "firewalls.outbound",
+      reason: "lacks firewalls.outbound",
+    });
+    expect(lacking(noOutbound, { firewalls: [egress] })).toEqual({
+      capability: "firewalls.outbound",
+      reason: "lacks firewalls.outbound",
+    });
+    expect(
+      lacking(
+        { ...FAKE_CAPABILITIES, reservedIps: false as const },
+        { reservedIp: true },
+      ),
+    ).toEqual({ capability: "reservedIps", reason: "lacks reservedIps" });
+    expect(lacking(noDenyAll, { firewalls: [egress] })).toBeNull();
   });
 });
 

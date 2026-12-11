@@ -15,7 +15,7 @@ import {
 import type { QueryCtx } from "./_generated/server.js";
 import { accountOf } from "./config.js";
 import { keyName } from "./materialise.js";
-import { candidateFit, type Pins, unsupported } from "./pinning.js";
+import { candidateFit, lacking, type Pins } from "./pinning.js";
 
 /**
  * Regions: the app's ordered candidates (an account, a location, a server
@@ -216,7 +216,7 @@ export async function candidates(
       continue;
     }
     const caps = adapterFor(account.provider).capabilities;
-    const missing = unsupported(caps, {
+    const missing = lacking(caps, {
       firewalls: ask.firewalls,
       keySets: ask.keySets,
       reservedIp: ask.reservedIp,
@@ -226,8 +226,8 @@ export async function candidates(
       skipped.push({
         index,
         code: "CAPABILITY",
-        reason: `${at}: its provider lacks ${missing}`,
-        capability: missing,
+        reason: `${at}: its provider ${missing.reason}`,
+        capability: missing.capability,
       });
       continue;
     }

@@ -709,9 +709,16 @@ describe("skipped candidates", () => {
       },
     });
     const before = await s.rows("resources");
-    await expect(inRegion(s, { firewalls: ["web"] })).rejects.toMatchObject({
+    const refused = inRegion(s, { firewalls: ["web"] });
+    await expect(refused).rejects.toMatchObject({
       data: { code: "CAPABILITY", capability: "firewalls.outbound" },
     });
+    // It has outbound rules: what it lacks is deny-all.
+    const message = await refused.catch((e) => String(e.data?.message));
+    expect(message).toContain(
+      "(main/loc-a/small): its provider can't deny all outbound",
+    );
+    expect(message).not.toContain("lacks");
     expect(await s.rows("resources")).toEqual(before);
     expect(s.fake.calls).toEqual([]);
   });

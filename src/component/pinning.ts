@@ -23,35 +23,55 @@ export type Needs = {
 };
 
 /**
- * The capability a provider lacks for a create, by name, or `null` when it
- * has them all: `firewalls`, `firewalls.outbound` (a declared firewall with
- * an `outbound`, rules or `[]`, where the provider takes no outbound rules,
- * or with `outbound: []`, deny all, where it can't express that:
- * `denyAllOutbound`), `sshKeys`, `reservedIps`, `images`.
+ * What a provider lacks for a create: the capability, by name, and a
+ * reason to follow "its provider" or "it" in a message.
  */
-export function unsupported(caps: Capabilities, need: Needs): string | null {
+export type Lack = { capability: string; reason: string };
+
+const lacks = (capability: string): Lack => ({
+  capability,
+  reason: `lacks ${capability}`,
+});
+
+/**
+ * What a provider lacks for a create, or `null` when it has it all:
+ * `firewalls`, `firewalls.outbound` (a declared firewall with an
+ * `outbound`, rules or `[]`, where the provider takes no outbound rules,
+ * or with `outbound: []`, deny all, where it can't express that:
+ * `denyAllOutbound`, whose reason says it "can't deny all outbound"),
+ * `sshKeys`, `reservedIps`, `images`.
+ */
+export function lacking(caps: Capabilities, need: Needs): Lack | null {
   const firewalls = need.firewalls ?? [];
   if (firewalls.length > 0) {
-    if (!caps.firewalls) return "firewalls";
+    if (!caps.firewalls) return lacks("firewalls");
     // `outbound: []` denies all outbound: a rule set too.
     if (
       !caps.firewalls.outbound &&
       firewalls.some((f) => f.outbound !== undefined)
     ) {
-      return "firewalls.outbound";
+      return lacks("firewalls.outbound");
     }
     // Hetzner takes outbound rules, but with none it allows all.
     if (
       !caps.firewalls.denyAllOutbound &&
       firewalls.some((f) => f.outbound?.length === 0)
     ) {
-      return "firewalls.outbound";
+      return {
+        capability: "firewalls.outbound",
+        reason: "can't deny all outbound",
+      };
     }
   }
-  if ((need.keySets?.length ?? 0) > 0 && !caps.sshKeys) return "sshKeys";
-  if (need.reservedIp && !caps.reservedIps) return "reservedIps";
-  if (need.baseImage && !caps.images) return "images";
+  if ((need.keySets?.length ?? 0) > 0 && !caps.sshKeys) return lacks("sshKeys");
+  if (need.reservedIp && !caps.reservedIps) return lacks("reservedIps");
+  if (need.baseImage && !caps.images) return lacks("images");
   return null;
+}
+
+/** The capability a provider lacks for a create, by name (`lacking`), or `null`. */
+export function unsupported(caps: Capabilities, need: Needs): string | null {
+  return lacking(caps, need)?.capability ?? null;
 }
 
 /**
