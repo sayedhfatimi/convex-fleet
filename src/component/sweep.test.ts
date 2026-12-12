@@ -551,6 +551,112 @@ describe("the sweep, beyond its branches", () => {
   });
 });
 
+describe("an account with no credentials", () => {
+  const stopLines = (warn: { mock: { calls: unknown[][] } }) =>
+    warn.mock.calls
+      .map((c) => String(c[0]))
+      .filter((m) => m.includes("the sweep of"));
+
+  test("with nothing in the register, its runs end quietly", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    // An orphan at the provider: the sweep can't see it without keys.
+    s.fake.seed("server", { createdAt: OLD });
+    script.respond = () => null;
+    const ids = await sweep(s);
+    expect(ids.length).toBeGreaterThan(0);
+    for (const id of ids) {
+      const report = await s.t.run((ctx) => s.fleet.sweepReport(ctx, id));
+      expect(report).toMatchObject({ notConfigured: true, reported: 0 });
+      expect(report?.finishedAt).toBeGreaterThanOrEqual(NOW);
+      expect(report?.failure).toBeUndefined();
+      expect(report?.findings).toEqual([]);
+    }
+    expect(s.fake.calls).toEqual([]);
+    expect(stopLines(warn)).toEqual([]);
+    expect(sweepEvents()).toEqual([]);
+  });
+
+  test("a run whose kind the register still holds ends with a failure naming the account and the count", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    await s.created();
+    await s.created({ name: "web-2" });
+    script.respond = () => null;
+    const ids = await sweep(s);
+    const servers = await reportOf(s, ids, "server");
+    expect(servers).toMatchObject({
+      notConfigured: true,
+      failure:
+        "NOT_CONFIGURED: account main has no credentials on this deployment, but the register holds 2 server rows there that may still exist",
+    });
+    // Its other kinds hold nothing: quiet.
+    const ips = await reportOf(s, ids, "reservedIp");
+    expect(ips).toMatchObject({ notConfigured: true });
+    expect(ips.failure).toBeUndefined();
+    expect(stopLines(warn)).toEqual([
+      expect.stringContaining(
+        "the sweep of main server stopped: NOT_CONFIGURED: ",
+      ),
+    ]);
+  });
+
+  test("an ended row whose resource was still listed counts; one that wasn't does not", async () => {
+    const s = setup();
+    await s.inComponent(async (ctx) => {
+      await ctx.db.insert(
+        "resources",
+        rowDoc({ status: "failed", providerId: "srv-late", presentAt: NOW }),
+      );
+      await ctx.db.insert(
+        "resources",
+        rowDoc({ status: "deleted", token: "adopted000000002" }),
+      );
+    });
+    script.respond = () => null;
+    const ids = await sweep(s);
+    expect((await reportOf(s, ids, "server")).failure).toBe(
+      "NOT_CONFIGURED: account main has no credentials on this deployment, but the register holds 1 server row there that may still exist",
+    );
+  });
+
+  test("the count stops at the batch size", async () => {
+    const s = setup();
+    await s.inComponent(async (ctx) => {
+      for (let i = 0; i < 501; i++) {
+        await ctx.db.insert(
+          "resources",
+          rowDoc({ token: `adopted${String(i).padStart(9, "0")}` }),
+        );
+      }
+    });
+    script.respond = () => null;
+    const ids = await sweep(s);
+    expect((await reportOf(s, ids, "server")).failure).toBe(
+      "NOT_CONFIGURED: account main has no credentials on this deployment, but the register holds 500 or more server rows there that may still exist",
+    );
+  });
+
+  test("an orphan whose delete meets no credentials is still reported refused", async () => {
+    const s = setup();
+    const orphan = s.fake.seed("server", {
+      createdAt: OLD,
+      carrier: { fleetId: "dev", token: TOKEN },
+    });
+    script.respond = (call) =>
+      call.purpose === "delete" ? null : { token: "a-token" };
+    const ids = await sweep(s);
+    expect(s.fake.resources("server")).toHaveLength(1);
+    expect((await reportOf(s, ids, "server")).findings).toEqual([
+      expect.objectContaining({
+        providerId: orphan.providerId,
+        action: "reported",
+        reason: expect.stringMatching(/^refused: NOT_CONFIGURED: /),
+      }),
+    ]);
+  });
+});
+
 /** A row as adoption (Task 14) or an import writes it, straight into the register. */
 const rowDoc = (over: Record<string, unknown>) => ({
   kind: "server",

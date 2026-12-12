@@ -14,6 +14,7 @@ import { defined } from "../shared/defined.js";
 import { assertFleetId, type Carrier } from "../shared/tokens.js";
 import {
   type FleetConfig,
+  MAX_BATCH,
   MAX_REPORT_FINDINGS,
   type ProviderName,
   type ResourceKind,
@@ -364,7 +365,8 @@ export const loadRun = internalQuery({
  * holding one of the account's slots; the page is decided in batches, then
  * the run moves on (`advance`). A job for a page the run has moved past
  * does nothing; a refusal, or a run that can't go on (its config gone, a
- * kind with no listing), stops the run (`failure`).
+ * kind with no listing), stops the run (`failure`). An account with no
+ * credentials ends the run through `notConfigured`.
  */
 export const page = internalAction({
   args: vPageJob,
@@ -395,6 +397,8 @@ export const page = internalAction({
         requeue: (runAfter) =>
           enqueuePage(ctx, run.provider, { ...job, key }, runAfter),
         onFailure: stopRun,
+        onNotConfigured: () =>
+          ctx.runMutation(internal.sweep.notConfigured, { ...job, key }),
       },
       async (actx) => {
         const got = await list(actx, defined({ location, cursor: run.cursor }));
@@ -448,6 +452,64 @@ export const fail = internalMutation({
     const run = await ctx.db.get(runId);
     if (run === null || run.finishedAt !== undefined) return null;
     await stop(ctx, run, reason);
+    return null;
+  },
+});
+
+/**
+ * The run's account has no credentials (its handle answered `null`), so
+ * nothing can be listed. With no row of the run's kind there that may
+ * still exist (a live row, or an ended one whose resource a sweep still
+ * listed, `presentAt`), the run ends quietly; with some, it stops with a
+ * failure naming the account and how many (up to `MAX_BATCH`). Either way
+ * the run is marked `notConfigured`. A job for a page the run has moved
+ * past does nothing.
+ */
+export const notConfigured = internalMutation({
+  args: vPageJob,
+  returns: v.null(),
+  handler: async (ctx, { runId, key }) => {
+    const run = await ctx.db.get(runId);
+    if (run === null || run.finishedAt !== undefined) return null;
+    if (pageKey(run) !== key) return null;
+    let held = 0;
+    for (const status of LIVE) {
+      if (held >= MAX_BATCH) break;
+      const rows = await ctx.db
+        .query("resources")
+        .withIndex("by_account_kind_status", (q) =>
+          q
+            .eq("account", run.account)
+            .eq("kind", run.kind)
+            .eq("status", status),
+        )
+        .take(MAX_BATCH - held);
+      held += rows.length;
+    }
+    if (held < MAX_BATCH) {
+      const listed = await ctx.db
+        .query("resources")
+        .withIndex("by_present", (q) =>
+          q.eq("account", run.account).eq("kind", run.kind).gte("presentAt", 0),
+        )
+        .take(MAX_BATCH - held);
+      held += listed.filter((r) => !isLive(r)).length;
+    }
+    if (held === 0) {
+      await ctx.db.patch(run._id, {
+        finishedAt: Date.now(),
+        cursor: undefined,
+        notConfigured: true,
+      });
+      return null;
+    }
+    const count = held >= MAX_BATCH ? `${MAX_BATCH} or more` : `${held}`;
+    await stop(
+      ctx,
+      run,
+      `NOT_CONFIGURED: account ${run.account} has no credentials on this deployment, but the register holds ${count} ${run.kind} row${held === 1 ? "" : "s"} there that may still exist`,
+    );
+    await ctx.db.patch(run._id, { notConfigured: true });
     return null;
   },
 });
