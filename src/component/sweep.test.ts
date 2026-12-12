@@ -568,6 +568,7 @@ describe("an account with no credentials", () => {
     for (const id of ids) {
       const report = await s.t.run((ctx) => s.fleet.sweepReport(ctx, id));
       expect(report).toMatchObject({ notConfigured: true, reported: 0 });
+      expect(report?.incomplete).toBeUndefined();
       expect(report?.finishedAt).toBeGreaterThanOrEqual(NOW);
       expect(report?.failure).toBeUndefined();
       expect(report?.findings).toEqual([]);
@@ -706,7 +707,7 @@ describe("an account with no credentials", () => {
     );
   });
 
-  test("keys lost partway through a listing end the run quietly, with what it found", async () => {
+  test("keys lost partway through a listing end the run quietly, incomplete, with what it found", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const s = setup({ pageSize: 2 });
     const orphans = [0, 1, 2].map((i) =>
@@ -723,7 +724,12 @@ describe("an account with no credentials", () => {
         : { token: "a-token" };
     const ids = await sweep(s);
     const report = await reportOf(s, ids, "server");
-    expect(report).toMatchObject({ notConfigured: true, deleted: 2 });
+    expect(report).toMatchObject({
+      notConfigured: true,
+      deleted: 2,
+      // Missing rows weren't looked for.
+      incomplete: "the account had no credentials before the listing finished",
+    });
     expect(report.failure).toBeUndefined();
     // The first page's orphans were deleted; the rest was never listed.
     expect(report.findings.map((f) => [f.providerId, f.action]).sort()).toEqual(

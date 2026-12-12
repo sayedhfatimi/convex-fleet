@@ -499,11 +499,22 @@ export const notConfigured = internalMutation({
         held + listed.filter((r) => !isLive(r)).length,
       );
     }
+    // A run that had listed a page already stops partway: its listing is
+    // incomplete, and missing rows aren't looked for.
+    const ended = {
+      notConfigured: true as const,
+      ...(run.cursor !== undefined || (run.at ?? 0) > 0
+        ? {
+            incomplete:
+              "the account had no credentials before the listing finished",
+          }
+        : {}),
+    };
     if (held === 0) {
       await ctx.db.patch(run._id, {
         finishedAt: Date.now(),
         cursor: undefined,
-        notConfigured: true,
+        ...ended,
       });
       return null;
     }
@@ -512,7 +523,7 @@ export const notConfigured = internalMutation({
       ctx,
       run,
       `NOT_CONFIGURED: account ${run.account} has no credentials on this deployment, but the register holds ${count} ${run.kind} row${held === 1 ? "" : "s"} there that may still exist`,
-      { notConfigured: true },
+      ended,
     );
     return null;
   },

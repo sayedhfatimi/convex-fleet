@@ -95,7 +95,7 @@ A run on an account whose `credentials` handle answers `null` ([Accounts with no
 - **Quietly**, with no `failure`, no findings and no warning, when the register holds no row of the run's kind in that account that may still exist: no live row, and no `deleted` or `failed` row whose resource a sweep still listed (`presentAt`). An app that declares a provider it hasn't given keys to sees nothing.
 - **Loudly** otherwise, with a `failure` naming the account and the count (`NOT_CONFIGURED: account … has no credentials on this deployment, but the register holds 2 server rows there that may still exist`, up to `500 or more`) and a warning: those resources may exist, and nothing is watching them. Each kind's run counts only its own kind, so the account's other kinds can end quietly.
 
-The sweep can't see a resource with no row at all (made by another deployment with the same fleet id, or a row since purged), so a quiet run says nothing about those. A run whose account loses its keys partway through its listing ends the same way, with the findings it had and without looking for missing rows. An orphan's delete that meets no credentials is reported `refused`, as before.
+The sweep can't see a resource with no row at all (made by another deployment with the same fleet id, or a row since purged), so a quiet run says nothing about those. A run whose account loses its keys partway through its listing ends the same way, with the findings it had (orphans its earlier pages found are still deleted) and `incomplete` set, since missing rows weren't looked for. An orphan's delete that meets no credentials is reported `refused`, as before.
 
 ## Why not delete by name
 
