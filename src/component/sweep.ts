@@ -106,6 +106,8 @@ const vListed = v.object({
   state: v.string(),
   /** A reserved IP: attached to a server. */
   attached: v.optional(v.boolean()),
+  /** A reserved IP: the provider id of the server it is attached to. */
+  serverId: v.optional(v.string()),
 });
 type Listed = Infer<typeof vListed>;
 
@@ -118,7 +120,7 @@ function listed(
     createdAt?: number;
     location?: string;
   },
-  more: { ip?: string; state: string; attached?: boolean },
+  more: { ip?: string; state: string; attached?: boolean; serverId?: string },
 ): Listed {
   return defined({
     providerId: r.providerId,
@@ -156,6 +158,7 @@ function listerOf(adapter: FleetAdapter, kind: ResourceKind): Lister | null {
             ip: ip.ip,
             state: ip.serverId === undefined ? "unattached" : "attached",
             attached: ip.serverId !== undefined,
+            serverId: ip.serverId,
           }),
         );
     }
@@ -630,6 +633,29 @@ const unresolved = (row: Row) =>
 const home = (run: Run, row: Row) =>
   row.account === run.account && row.kind === run.kind;
 
+/**
+ * Whether a live server row in the run's account registers the server a
+ * listed reserved IP is attached to (`serverId`, its provider id).
+ */
+async function heldServer(
+  ctx: Pick<QueryCtx, "db">,
+  run: Run,
+  serverId: string | undefined,
+): Promise<boolean> {
+  if (run.kind !== "reservedIp" || serverId === undefined) return false;
+  const rows = await ctx.db
+    .query("resources")
+    .withIndex("by_provider_id", (q) =>
+      q
+        .eq("account", run.account)
+        .eq("kind", "server")
+        .eq("providerId", serverId),
+    )
+    .order("desc")
+    .take(10);
+  return rows.some(isLive);
+}
+
 async function decideOne(
   ctx: MutationCtx,
   env: Env,
@@ -746,6 +772,10 @@ async function decideOne(
     return;
   }
   if (item.carrier === null) {
+    // An unlabelled IP attached to a server this account's register holds
+    // is that server's, not a leak (Hetzner lists the primary IPs a server
+    // gets at create with its reserved IPs, unlabelled).
+    if (!expired && (await heldServer(ctx, run, item.serverId))) return;
     await reportIt(ctx, finding, "unlabelled: it carries no fleet id");
     return;
   }

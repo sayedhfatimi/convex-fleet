@@ -112,7 +112,7 @@ Starts a sweep, for a daily cron: one run per declared account and resource kind
 
 - A resource is deleted only when it carries this deployment's fleet id, isn't on a protected row, is older than `sweep.grace`, and has no row, a `deleted` or `failed` row, or a live row whose `expiresAt` has passed (that row's own delete).
 - An image whose row failed only because its token wasn't found in time (a slow snapshot) is reported as `late`, never deleted.
-- Everything else of interest is reported, with a reason naming the case: `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `late`, `missing` and `refused`.
+- Everything else of interest is reported, with a reason naming the case: `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `late`, `missing` and `refused`. An unlabelled reserved IP attached to a server a live row of the same account registers (a Hetzner server's primary IP) is not reported.
 - With `sweep.dryRun`, every delete is recorded as `wouldDelete` instead.
 - Every declared account is visited, rows or none, and each kind its provider has; Linode's and GCP's inline keys have no run.
 - Nothing stops two sweeps from overlapping: don't run them closer together than one takes.

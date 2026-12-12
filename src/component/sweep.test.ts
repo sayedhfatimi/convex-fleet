@@ -789,6 +789,51 @@ describe("review fixes", () => {
     ]);
   });
 
+  test("an unlabelled IP assigned to a server the register holds is not reported", async () => {
+    // As Hetzner lists a server's automatic primary IPs: unlabelled, and
+    // assigned to the server they were made with.
+    const s = setup();
+    const server = await s.created();
+    const held = (await s.row(server))?.providerId as string;
+    const primary = s.fake.seed("reservedIp", {
+      createdAt: OLD,
+      serverId: held,
+    });
+    const elsewhere = s.fake.seed("reservedIp", {
+      createdAt: OLD,
+      serverId: "srv-elsewhere",
+    });
+    const loose = s.fake.seed("reservedIp", { createdAt: OLD });
+    // A server whose row is deleted is no longer held.
+    const gone = await s.created({ name: "gone" });
+    const goneId = (await s.row(gone))?.providerId as string;
+    await s.t.run((ctx) => s.fleet.delete(ctx, gone));
+    await s.settle();
+    expect(await s.row(gone)).toMatchObject({ status: "deleted" });
+    const left = s.fake.seed("reservedIp", {
+      createdAt: OLD,
+      serverId: goneId,
+    });
+    await s.advance(2 * HOUR);
+
+    const ids = await sweep(s);
+    expect(s.fake.resources("reservedIp")).toHaveLength(4);
+    expect(callsOf(s, "reservedIps.delete")).toEqual([]);
+    const report = await reportOf(s, ids, "reservedIp");
+    const reported = report.findings.map((f) => f.providerId);
+    expect(reported).not.toContain(primary.providerId);
+    expect(report.findings).toEqual(
+      [elsewhere, loose, left].map((ip) =>
+        expect.objectContaining({
+          providerId: ip.providerId,
+          action: "reported",
+          reason: expect.stringMatching(/^unlabelled: /),
+        }),
+      ),
+    );
+    expect(report.reported).toBe(3);
+  });
+
   test("a sighting goes once its resource is no longer listed", async () => {
     const s = setup();
     const r = s.fake.seed("server", {

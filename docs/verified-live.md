@@ -184,7 +184,7 @@ Also not proven live:
 
 Found:
 
-- The reserved-IP listing includes every server's automatic primary IPs, which have no labels, so the sweep reports them `unlabelled` while their server lives.
+- The reserved-IP listing includes every server's automatic primary IPs, which have no labels. Up to 0.3.1 the sweep reported them `unlabelled` while their server lived; it now leaves out an unlabelled IP attached to a server a live row of the same account registers ([The sweep](the-sweep.md#what-it-only-reports)). Not yet run live.
 
 #### AWS results (eu-central-1, t4g.nano)
 
