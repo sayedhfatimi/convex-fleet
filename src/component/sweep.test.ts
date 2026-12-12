@@ -596,6 +596,56 @@ describe("review fixes", () => {
     expect((await reportOf(s, ids, "server")).findings).toEqual([]);
   });
 
+  test("an unlabelled IP attached to a server another account registers is still reported", async () => {
+    const s = setup(TWO);
+    const server = await s.created({ account: "spare" });
+    const held = (await s.row(server))?.providerId as string;
+    const ip = s.fake.seed("reservedIp", { createdAt: OLD, serverId: held });
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    // Only the run of the account holding the server leaves it out.
+    expect((await reportOf(s, ids, "reservedIp", "main")).findings).toEqual([
+      expect.objectContaining({
+        providerId: ip.providerId,
+        reason: expect.stringMatching(/^unlabelled: /),
+      }),
+    ]);
+    expect(
+      (await reportOf(s, ids, "reservedIp", "spare")).findings.map(
+        (f) => f.providerId,
+      ),
+    ).not.toContain(ip.providerId);
+  });
+
+  test("an unlabelled IP of an adopted row past its expiresAt is reported, though a held server has it", async () => {
+    const s = setup();
+    const server = await s.created();
+    const held = (await s.row(server))?.providerId as string;
+    const ip = s.fake.seed("reservedIp", { createdAt: OLD, serverId: held });
+    const rowId = await s.inComponent((ctx) =>
+      ctx.db.insert(
+        "resources",
+        rowDoc({
+          kind: "reservedIp",
+          providerId: ip.providerId,
+          location: "loc-a",
+          protected: false,
+          expiresAt: NOW + MINUTE,
+        }),
+      ),
+    );
+    await s.advance(2 * HOUR);
+    const ids = await sweep(s);
+    expect(callsOf(s, "reservedIps.delete")).toEqual([]);
+    expect((await reportOf(s, ids, "reservedIp")).findings).toEqual([
+      expect.objectContaining({
+        providerId: ip.providerId,
+        id: rowId,
+        reason: expect.stringMatching(/^unlabelled: /),
+      }),
+    ]);
+  });
+
   test("a resource whose provider id another declared account registers is not reported unregistered", async () => {
     const s = setup({
       ...TWO,
