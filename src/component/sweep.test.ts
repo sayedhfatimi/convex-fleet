@@ -706,6 +706,38 @@ describe("an account with no credentials", () => {
     );
   });
 
+  test("keys lost partway through a listing end the run quietly, with what it found", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup({ pageSize: 2 });
+    const orphans = [0, 1, 2].map((i) =>
+      s.fake.seed("server", {
+        createdAt: OLD,
+        carrier: { fleetId: "dev", token: `orphan000000000${i}` },
+      }),
+    );
+    // Once the servers' first page is listed, the account's keys are gone
+    // (the runs of other kinds may list before or after it).
+    script.respond = (call) =>
+      call.purpose === "list" && callsOf(s, "servers.list").length > 0
+        ? null
+        : { token: "a-token" };
+    const ids = await sweep(s);
+    const report = await reportOf(s, ids, "server");
+    expect(report).toMatchObject({ notConfigured: true, deleted: 2 });
+    expect(report.failure).toBeUndefined();
+    // The first page's orphans were deleted; the rest was never listed.
+    expect(report.findings.map((f) => [f.providerId, f.action]).sort()).toEqual(
+      orphans
+        .slice(0, 2)
+        .map((o) => [o.providerId, "deleted"])
+        .sort(),
+    );
+    expect(s.fake.resources("server").map((r) => r.providerId)).toEqual([
+      orphans[2]?.providerId,
+    ]);
+    expect((await s.row(report.runId))?.pending ?? 0).toBe(0);
+  });
+
   test("an orphan whose delete meets no credentials is still reported refused", async () => {
     const s = setup();
     const orphan = s.fake.seed("server", {
