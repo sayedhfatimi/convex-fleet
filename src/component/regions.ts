@@ -169,9 +169,10 @@ export async function assertCatalogLocation(
  * The candidates from `from` on that can take this create, in order, with
  * the ones passed over. A candidate the pins rule out is filtered
  * (`pinned` counts them); one that can't take the create is skipped: a
- * pinned image not available there yet, a capability its provider lacks
- * (outbound firewall rules, or `outbound: []` where it can't deny all
- * outbound), or a location that takes no boot script.
+ * pinned image not available there yet, an account the last catalog sync
+ * found with no credentials (`NOT_CONFIGURED`), a capability its provider
+ * lacks (outbound firewall rules, or `outbound: []` where it can't deny
+ * all outbound), or a location that takes no boot script.
  * A candidate left by the pins with no image to use (the create names
  * none, nor does it) is a config error, not a skip: `VALIDATION`.
  */
@@ -212,6 +213,18 @@ export async function candidates(
         index,
         code: "PINNED",
         reason: `${at}: the pinned image is not available there yet`,
+      });
+      continue;
+    }
+    const status = await ctx.db
+      .query("catalogSyncs")
+      .withIndex("by_account", (q) => q.eq("account", account.id))
+      .first();
+    if (status?.configured === false) {
+      skipped.push({
+        index,
+        code: "NOT_CONFIGURED",
+        reason: `${at}: its account has no credentials (as of the last catalog sync)`,
       });
       continue;
     }

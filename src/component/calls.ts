@@ -625,6 +625,19 @@ async function create(
   try {
     access = await forAccount(ctx, config, row.account, "create");
   } catch (e) {
+    // An account with no credentials made no provider call: a region
+    // create goes on to its next candidate, whatever the provider's
+    // failover matchers (`failOver` still keeps an IP pin's rule).
+    if (
+      row.region !== undefined &&
+      fleetErrorData(e)?.code === "NOT_CONFIGURED"
+    ) {
+      await ctx.runMutation(internal.resources.failOver, {
+        ...job,
+        reason: describeError(e, []),
+      });
+      return;
+    }
     await fail(describeError(e, []));
     return;
   }

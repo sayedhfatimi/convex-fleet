@@ -754,6 +754,109 @@ describe("skipped candidates", () => {
   });
 });
 
+describe("accounts with no credentials", () => {
+  const TWO: RegionCandidate[] = [
+    { account: "main", location: "loc-a", serverType: "small" },
+    { account: "alt", location: "loc-a", serverType: "small" },
+  ];
+  /** Records an account's status as a catalog sync would. */
+  const recorded = (s: Setup, account: string, configured: boolean) =>
+    s.inComponent((ctx) =>
+      ctx.db.insert("catalogSyncs", {
+        account,
+        latest: NOW,
+        configured,
+        checkedAt: NOW,
+      }),
+    );
+
+  test("a candidate whose account is recorded not configured is passed over, with no row written", async () => {
+    const s = twoProviders(TWO);
+    await recorded(s, "main", false);
+    const id = await inRegion(s);
+    await s.settle();
+    const rows = await servers(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toMatchObject({
+      _id: id,
+      account: "alt",
+      status: "created",
+    });
+    expect(script.calls.map((c) => c.account)).not.toContain("main");
+  });
+
+  test("an attempt that meets no credentials fails over, whatever its provider's matchers", async () => {
+    const s = twoProviders(TWO, {
+      main: { failover: { capacity: false, quota: false } },
+    });
+    script.respond = (call) =>
+      call.account === "main" ? null : { token: "a-token" };
+    const id = await inRegion(s);
+    await s.settle();
+    const rows = await servers(s);
+    expect(rows.map((r) => [r.account, r.status])).toEqual([
+      ["main", "failed"],
+      ["alt", "created"],
+    ]);
+    expect(rows[0]?._id).toBe(id);
+    expect(rows[0]?.failure).toMatch(
+      /^NOT_CONFIGURED: account "main" has no credentials on this deployment .*; failing over to candidate 2 /,
+    );
+    expect(callsOf(s.fake, "servers.create")).toEqual([]);
+    expect(createdAt(s.alt)).toEqual(["loc-a/small"]);
+  });
+
+  test("a region whose every candidate is recorded not configured refuses NOT_CONFIGURED before any write", async () => {
+    const s = twoProviders(TWO);
+    await recorded(s, "main", false);
+    await recorded(s, "alt", false);
+    const before = await s.rows("resources");
+    await expect(inRegion(s)).rejects.toMatchObject({
+      data: {
+        code: "NOT_CONFIGURED",
+        message: expect.stringContaining(
+          "candidate 1 (main/loc-a/small): its account has no credentials (as of the last catalog sync)",
+        ),
+      },
+    });
+    expect(await s.rows("resources")).toEqual(before);
+  });
+
+  test("with no status recorded, each attempt fails over until none is left", async () => {
+    const s = twoProviders(TWO);
+    script.respond = () => null;
+    await inRegion(s);
+    await s.settle();
+    const rows = await servers(s);
+    expect(rows.map((r) => r.status)).toEqual(["failed", "failed"]);
+    expect(rows[1]?.failure).toMatch(
+      /^NOT_CONFIGURED: .*; no candidate is left in region eu/,
+    );
+    expect(s.fake.calls).toEqual([]);
+    expect(s.alt.calls).toEqual([]);
+  });
+
+  test("a create pinned to a reserved IP does not fail over on it", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "main", location: "loc-a", serverType: "large" },
+    ]);
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    script.respond = () => null;
+    await inRegion(s, { reservedIp: ipId });
+    await s.settle();
+    const rows = await servers(s);
+    expect(rows).toHaveLength(1);
+    expect(rows[0]?.failure).toMatch(/^NOT_CONFIGURED: /);
+    expect(rows[0]?.failure).toContain(
+      "a create pinned to a reserved IP never fails over to another candidate",
+    );
+  });
+});
+
 describe("region creates", () => {
   test("a candidate's own image is a base reference, resolved in its location", async () => {
     const s = setup({

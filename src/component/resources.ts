@@ -771,7 +771,8 @@ async function nextAttempt(
 }
 
 /**
- * A region attempt refused on a class it fails over on: the row is
+ * A region attempt refused on a class it fails over on, or one whose
+ * account had no credentials (no provider call was made): the row is
  * `failed` (it stays so), and in the same mutation the next candidate's
  * row is written and its create queued, carrying only its row id and
  * config hash. With no candidate left, a delete asked for meanwhile, or a
