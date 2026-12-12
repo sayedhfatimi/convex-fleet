@@ -271,7 +271,9 @@ const stopped = (account: string, what: string) => async (reason: string) => {
  * region candidates name), the base images those candidates name, then
  * its types, written in bounded batches against the previous rows, then
  * the types no longer offered. A retry reads the provider again; what was
- * already written compares equal, so no change is raised twice.
+ * already written compares equal, so no change is raised twice. An account
+ * whose handle answers `null` is skipped: nothing written or removed, no
+ * warning, and the account recorded as not configured.
  */
 export const step = internalAction({
   args: vStepJob,
@@ -298,6 +300,12 @@ export const step = internalAction({
         requeue: (runAfter) =>
           enqueueStep(ctx, account.provider, job, runAfter),
         onFailure: stopped(account.id, "catalog"),
+        // No credentials: skipped quietly, the catalog kept, the status
+        // recorded.
+        onNotConfigured: () =>
+          ctx.runMutation(internal.catalog.notConfigured, {
+            account: account.id,
+          }),
       },
       async (actx, secrets) => {
         // This sync's stamp, recorded as the account's newest: an older
@@ -859,6 +867,9 @@ export const quotaStep = internalAction({
         requeue: (runAfter) =>
           enqueueQuotas(ctx, account.provider, job, runAfter),
         onFailure: stopped(account.id, "quota"),
+        // No credentials: skipped quietly, the limits kept (the catalog
+        // step records the status).
+        onNotConfigured: async () => {},
       },
       async (actx) => {
         const store = async (

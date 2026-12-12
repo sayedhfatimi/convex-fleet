@@ -480,6 +480,66 @@ describe("account status", () => {
   });
 });
 
+describe("an account with no credentials", () => {
+  const stoppedLines = (warn: { mock: { calls: unknown[][] } }) =>
+    warn.mock.calls
+      .map((c) => String(c[0]))
+      .filter((m) => m.includes("stopped"));
+  const statusOf = async (s: Setup) =>
+    ((await s.rows("catalogSyncs")) as Row[]).find((r) => r.account === "main")
+      ?.configured;
+
+  test("its catalog and quota syncs write nothing, warn nothing, and record it not configured", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    s.fake.setQuota("servers", 8);
+    script.respond = () => null;
+    await sync(s);
+    expect(s.fake.calls).toEqual([]);
+    for (const table of ["catalogLocations", "catalogTypes", "catalogQuotas"]) {
+      expect(await s.rows(table), table).toEqual([]);
+    }
+    expect(stoppedLines(warn)).toEqual([]);
+    expect(await statusOf(s)).toBe(false);
+    // Its keys arrive: the next sync is a normal one.
+    script.respond = () => ({ token: "a-token" });
+    await sync(s);
+    expect((await view(s)).types.length).toBeGreaterThan(0);
+    expect(await s.rows("catalogQuotas")).not.toEqual([]);
+    expect(await statusOf(s)).toBe(true);
+    expect(stoppedLines(warn)).toEqual([]);
+  });
+
+  test("a catalog synced while configured is kept when its keys go", async () => {
+    const s = setup();
+    s.fake.setQuota("servers", 8);
+    await sync(s);
+    const before = await view(s);
+    const quotas = await s.rows("catalogQuotas");
+    script.respond = () => null;
+    await s.advance(HOUR);
+    await sync(s);
+    expect(await view(s)).toEqual(before);
+    expect(await s.rows("catalogQuotas")).toEqual(quotas);
+    expect(await statusOf(s)).toBe(false);
+  });
+
+  test("a handle that throws still stops the sync loudly and leaves the status as it was", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    script.respond = () => {
+      throw new Error("the vault is down");
+    };
+    await sync(s);
+    expect(stoppedLines(warn)).toEqual(
+      expect.arrayContaining([
+        "[convex-fleet] the catalog sync of main stopped: CREDENTIALS: credentials callback failed",
+      ]),
+    );
+    expect(await statusOf(s)).toBeUndefined();
+  });
+});
+
 describe("account status of a row from before 0.4.0", () => {
   test("a row with no status logs nothing when configured, and once when not", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
