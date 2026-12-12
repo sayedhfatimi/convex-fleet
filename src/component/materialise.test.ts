@@ -1101,6 +1101,73 @@ describe("declared firewalls and key sets", () => {
     expect(after?.refusedDeclHash).toBeUndefined();
   });
 
+  test("in a rollout, the first refusal of outbound [] keeps another update's live backoff and count", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    // The version that can take its rules ticks first, and is refused.
+    s.fake.fail("firewalls.update", 1000, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    const backoff = await s.row(fw?._id as string);
+    expect(backoff?.updateFailures).toBe(1);
+    expect(backoff?.nextCheckAt).toBeGreaterThan(Date.now());
+    // Then the deny-all version ticks for the first time, mid-backoff.
+    await s.advance(MINUTE);
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    // Reported once; the backoff, its count and its reason stay.
+    const refused = await s.row(fw?._id as string);
+    expect(refused).toMatchObject({
+      nextCheckAt: backoff?.nextCheckAt,
+      updateFailures: 1,
+      updateFailedAt: backoff?.updateFailedAt,
+      failure: backoff?.failure,
+    });
+    expect(refused?.reportedDeclHashes).toHaveLength(1);
+    const events = script.events.filter((e) => e.type === "updateRefused");
+    expect(events).toEqual([
+      {
+        type: "updateRefused",
+        id: fw?._id,
+        reason: expect.stringContaining("can't deny all outbound"),
+      },
+    ]);
+    // Once that backoff is over, the other version's rules are sent and
+    // refused again: one more in a row, not the first.
+    await s.advance(UPDATE_GUARD_MS);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(2);
+    expect((await s.row(fw?._id as string))?.updateFailures).toBe(2);
+    // The rollout ends on outbound []: once that backoff is over too, the
+    // row is marked refused with the reason reported, and not rechecked.
+    await s.advance(2 * UPDATE_GUARD_MS);
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    const after = await s.row(fw?._id as string);
+    const reportedHashes = after?.reportedDeclHashes as string[] | undefined;
+    expect(after?.refusedDeclHash).toEqual(reportedHashes?.[0]);
+    expect(after?.failure).toEqual(events[0]?.reason);
+    expect(after?.nextCheckAt).toBeUndefined();
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(2);
+    expect(
+      script.events.filter((e) => e.type === "updateRefused"),
+    ).toHaveLength(1);
+  });
+
   test("a declared name too long for a name carrier is refused before any write", async () => {
     const s = setup({
       capabilities: { carriers: { firewall: "name", sshKey: "name" } },

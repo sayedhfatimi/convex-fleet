@@ -459,9 +459,10 @@ async function syncFirewalls(
  * (`lacking`) is not sent (`refuseForGood`). The first time, the row is
  * marked refused (`refusedDeclHash`), the reason goes on `failure`, any
  * recheck is dropped and `updateRefused` is raised (once per declaration,
- * `reportedDeclHashes`). Refused again, a recheck and backoff that another
- * declaration's update left stay set, so `tick` may still come back to the
- * row. Else the update is queued (`enqueueUpdate`). Only here, under the
+ * `reportedDeclHashes`). While another declaration's refused update is
+ * backing off, first time or again, the row keeps that update's reason,
+ * recheck and count (only the report is recorded), so `tick` comes back
+ * to the row. Else the update is queued (`enqueueUpdate`). Only here, under the
  * config the app is pushing, is a refusal reported.
  */
 async function toDeclaration(
@@ -630,14 +631,15 @@ function impossible(row: Doc<"resources">, decl: FirewallDecl): string | null {
 
 /**
  * Stops a firewall's rules update that can never succeed: the reason on
- * `failure`, and the first time this declaration (`hash`) is refused, no
- * recheck by `tick` and `updateRefused`. Refused again (another
- * declaration came between, as when two app versions tick in a rollout),
- * it is not reported, and the recheck and backoff of an update the other
- * declaration queued are left as they are: when due, `recheckFirewall`
- * handles them under whichever declaration is then pushed. Until that
- * backoff is over, nothing is written: `failure` keeps the reason that
- * update was refused.
+ * `failure`, and the first time this declaration (`hash`) is refused,
+ * `updateRefused` and no recheck by `tick`. While another declaration's
+ * refused update is backing off (as when two app versions tick in a
+ * rollout), first refusal or not, its recheck, backoff and count are left
+ * as they are, so its next refusal is one more in a row, and when due
+ * `recheckFirewall` handles it under whichever declaration is then pushed.
+ * Until that backoff is over, the row is not marked refused and `failure`
+ * keeps the reason that update was refused. Refused again, the
+ * declaration is not reported.
  */
 async function refuseForGood(
   ctx: MutationCtx,
@@ -661,18 +663,26 @@ async function refuseForGood(
     }
     return;
   }
-  // The first refusal of this declaration: any recheck or backoff is its
-  // own (0.1.2 retried it), or another declaration's that is no longer
-  // the one pushed.
-  await ctx.db.patch(row._id, {
-    refusedDeclHash: hash,
-    failure: reason,
-    updateFailure: reason,
-    nextCheckAt: undefined,
-    updateFailures: undefined,
-    updateFailedAt: undefined,
-    reportedDeclHashes: [...reported, hash].slice(-REPORTED_MAX),
-  });
+  // The first refusal of this declaration: reported now. Another
+  // declaration's refused update backing off is left as on a later
+  // refusal (in a rollout the other app version still pushes those
+  // rules); only the report is recorded. A backoff 0.1.2 left is this
+  // refusal's own (it retried rules the provider can never take), so it
+  // goes, as does a recheck with no refusal behind it.
+  const reportedNow = [...reported, hash].slice(-REPORTED_MAX);
+  if (backingOff(row) && !leftByCapability(row)) {
+    await ctx.db.patch(row._id, { reportedDeclHashes: reportedNow });
+  } else {
+    await ctx.db.patch(row._id, {
+      refusedDeclHash: hash,
+      failure: reason,
+      updateFailure: reason,
+      nextCheckAt: undefined,
+      updateFailures: undefined,
+      updateFailedAt: undefined,
+      reportedDeclHashes: reportedNow,
+    });
+  }
   console.warn(
     `[convex-fleet] the rules update of firewall ${row._id} is not sent: ${reason}`,
   );
