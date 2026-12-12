@@ -538,12 +538,15 @@ describe("the sweep, beyond its branches", () => {
 
   test("a refused listing stops the run with its reason", async () => {
     const s = setup();
-    script.respond = (call) =>
-      call.purpose === "list" ? null : { token: "unused" };
+    script.respond = (call) => {
+      if (call.purpose === "list") throw new Error("the vault is down");
+      return { token: "unused" };
+    };
     const ids = await sweep(s);
     const report = await reportOf(s, ids, "server");
     expect(report.finishedAt).toBeGreaterThanOrEqual(NOW);
-    expect(report.failure).toMatch(/^CREDENTIALS: /);
+    expect(report.failure).toBe("CREDENTIALS: credentials callback failed");
+    expect(report.notConfigured).toBeUndefined();
     expect(s.fake.calls).toEqual([]);
   });
 });

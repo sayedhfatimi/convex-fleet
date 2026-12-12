@@ -413,7 +413,7 @@ describe("create", () => {
     ]);
   });
 
-  test("imported job with another fleet id gets no credentials and makes no provider call", async () => {
+  test("imported job with another fleet id is not configured and makes no provider call", async () => {
     // The deployment's own fleet id is `dev`; a handle that compares it
     // (as `envCredentials` does) refuses a job whose config says `prod`.
     const { fake, created, row } = setup({ options: { fleetId: "prod" } });
@@ -425,7 +425,7 @@ describe("create", () => {
     ]);
     expect(await row(id)).toMatchObject({
       status: "failed",
-      failure: expect.stringMatching(/^CREDENTIALS: /),
+      failure: expect.stringMatching(/^NOT_CONFIGURED: /),
     });
     expect(fake.calls).toEqual([]);
   });
@@ -440,10 +440,70 @@ describe("create", () => {
       status: "failed",
       failure: "CREDENTIALS: credentials callback failed",
     });
+    expect(fake.calls).toEqual([]);
+  });
+
+  test("a handle answering null is NOT_CONFIGURED, handled where CREDENTIALS was", async () => {
+    captureLogs();
+    const { fake, created, row, t, fleet, advance } = setup();
+    const notConfigured = `NOT_CONFIGURED: account "main" has no credentials on this deployment (the credentials handle answered null)`;
+    // A create: its row fails, naming the account, with no provider call.
     script.respond = () => null;
     const none = await created({ name: "web-2" });
-    expect((await row(none))?.failure).toMatch(/^CREDENTIALS: /);
+    expect(await row(none)).toMatchObject({
+      status: "failed",
+      failure: notConfigured,
+    });
+    expect(script.events).toContainEqual(
+      expect.objectContaining({ type: "status", id: none, status: "failed" }),
+    );
     expect(fake.calls).toEqual([]);
+
+    // Made while the account had credentials, then its keys go.
+    script.respond = () => ({ token: TEST_TOKEN });
+    const live = await created({ name: "web-3" });
+    const lost = await created({ name: "web-4" });
+    script.respond = () => null;
+    const before = fake.calls.length;
+    // A power call: the reason on the row, which stays as it was.
+    await t.run((ctx) => fleet.power(ctx, live, "off"));
+    await advance(MINUTE);
+    expect(await row(live)).toMatchObject({
+      status: "created",
+      failure: notConfigured,
+    });
+    // A delete: stuck, not retried in place, rechecked by `tick`.
+    await t.run((ctx) => fleet.delete(ctx, lost));
+    await advance(MINUTE);
+    expect(await row(lost)).toMatchObject({
+      status: "deleting",
+      failure: notConfigured,
+    });
+    expect(script.events).toContainEqual({
+      type: "deleteStuck",
+      id: lost,
+      reason: notConfigured,
+    });
+    expect(fake.calls.length).toBe(before);
+  });
+
+  test("an unknown row looked up without credentials stays unknown, NOT_CONFIGURED", async () => {
+    const { fake, created, row, t, fleet, until, settle } = setup();
+    fake.loseResponse("servers.create");
+    const id = await created();
+    const lost = await row(id);
+    expect(lost).toMatchObject({ status: "unknown" });
+    script.respond = () => null;
+    await until(lost?.nextCheckAt as number);
+    await t.run((ctx) => fleet.tick(ctx));
+    await settle();
+    expect(await row(id)).toMatchObject({
+      status: "unknown",
+      failure: expect.stringMatching(/^NOT_CONFIGURED: /),
+    });
+    expect(
+      fake.calls.filter((c) => c.method === "servers.findByToken"),
+    ).toEqual([]);
   });
 
   test("killed create action leaves the row unknown", async () => {

@@ -179,8 +179,10 @@ export async function forAccount(
  * The app's credentials for one provider call, from its `credentials`
  * handle with the declared account and the purpose. Used for that call and
  * never stored. Whatever the handle throws is dropped (its message may carry
- * a secret): `CREDENTIALS` with our own text is all that escapes. `null`, or
- * anything unusable, is `CREDENTIALS` too. Only `forAccount` calls it.
+ * a secret): `CREDENTIALS` with our own text is all that escapes. Anything
+ * unusable is `CREDENTIALS` too. `null` says the account has no credentials
+ * on this deployment: `NOT_CONFIGURED`, which background work skips quietly
+ * where it can. Only `forAccount` calls it.
  */
 async function fromHandle(
   ctx: HandleCtx,
@@ -200,8 +202,8 @@ async function fromHandle(
   }
   if (result === null) {
     throw new FleetError(
-      "CREDENTIALS",
-      `credentials callback returned none for account "${account}"`,
+      "NOT_CONFIGURED",
+      `account "${account}" has no credentials on this deployment (the credentials handle answered null)`,
     );
   }
   if (!isProviderCredentials(result)) {

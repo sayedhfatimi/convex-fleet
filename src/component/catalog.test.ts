@@ -430,6 +430,56 @@ describe("catalog sync", () => {
   });
 });
 
+describe("account status", () => {
+  const statusRow = async (s: Setup, account = "main") =>
+    ((await s.rows("catalogSyncs")) as Row[]).find(
+      (r) => r.account === account,
+    );
+  const statusLines = (warn: { mock: { calls: unknown[][] } }) =>
+    warn.mock.calls
+      .map((c) => String(c[0]))
+      .filter((m) => m.includes("credentials on this deployment"));
+
+  test("a sync with credentials records the account configured, with no log line the first time", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    await sync(s);
+    const row = await statusRow(s);
+    expect(row).toMatchObject({ configured: true, checkedAt: row?.latest });
+    expect(statusLines(warn)).toEqual([]);
+  });
+
+  test("an account with no credentials is recorded once, with one log line per change", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    const notConfigured = () =>
+      s.inComponent((c) =>
+        c.runMutation(internal.catalog.notConfigured, { account: "main" }),
+      );
+    // An account no sync has reached gets a row.
+    await notConfigured();
+    expect(await statusRow(s)).toMatchObject({
+      latest: 0,
+      configured: false,
+      checkedAt: NOW,
+    });
+    await s.advance(HOUR);
+    await notConfigured();
+    expect((await statusRow(s))?.checkedAt).toBeGreaterThanOrEqual(NOW + HOUR);
+    expect(statusLines(warn)).toEqual([
+      "[convex-fleet] account main has no credentials on this deployment: its catalog sync, quota sync and sweep skip it until it has",
+    ]);
+    // Its keys arrive: the next sync records it, and says so once.
+    await sync(s);
+    expect(await statusRow(s)).toMatchObject({ configured: true });
+    await sync(s);
+    expect(statusLines(warn)).toEqual([
+      "[convex-fleet] account main has no credentials on this deployment: its catalog sync, quota sync and sweep skip it until it has",
+      "[convex-fleet] account main has credentials on this deployment again",
+    ]);
+  });
+});
+
 describe("change events", () => {
   test("price change emits catalogChanged once", async () => {
     const s = setup();

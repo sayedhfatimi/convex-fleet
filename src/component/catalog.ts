@@ -487,8 +487,11 @@ const vLocationRow = v.object({
 });
 
 /**
- * Starts an account's sync: its stamp, later than every one before it,
- * recorded as the account's newest.
+ * Starts an account's sync, once its credentials were found: its stamp,
+ * later than every one before it, recorded as the account's newest, and
+ * the account recorded as configured then. One line is logged when it was
+ * recorded as having none, and not when it was never recorded (an account
+ * no 0.4 sync has reached).
  */
 export const begin = internalMutation({
   args: { account: v.string() },
@@ -499,9 +502,40 @@ export const begin = internalMutation({
       .withIndex("by_account", (q) => q.eq("account", account))
       .first();
     const stamp = Math.max(Date.now(), (row?.latest ?? 0) + 1);
-    if (row) await ctx.db.patch(row._id, { latest: stamp });
-    else await ctx.db.insert("catalogSyncs", { account, latest: stamp });
+    const status = { latest: stamp, configured: true, checkedAt: stamp };
+    if (row) await ctx.db.patch(row._id, status);
+    else await ctx.db.insert("catalogSyncs", { account, ...status });
+    if (row?.configured === false) {
+      console.warn(
+        `[convex-fleet] account ${account} has credentials on this deployment again`,
+      );
+    }
     return stamp;
+  },
+});
+
+/**
+ * A catalog sync found no credentials for the account (its handle answered
+ * `null`): the account is recorded as not configured, as of now. Its
+ * catalog is kept. One line is logged when that is new.
+ */
+export const notConfigured = internalMutation({
+  args: { account: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { account }) => {
+    const row = await ctx.db
+      .query("catalogSyncs")
+      .withIndex("by_account", (q) => q.eq("account", account))
+      .first();
+    const status = { configured: false, checkedAt: Date.now() };
+    if (row) await ctx.db.patch(row._id, status);
+    else await ctx.db.insert("catalogSyncs", { account, latest: 0, ...status });
+    if (row?.configured !== false) {
+      console.warn(
+        `[convex-fleet] account ${account} has no credentials on this deployment: its catalog sync, quota sync and sweep skip it until it has`,
+      );
+    }
+    return null;
   },
 });
 
