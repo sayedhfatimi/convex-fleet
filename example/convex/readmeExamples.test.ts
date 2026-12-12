@@ -356,7 +356,7 @@ describe("the docs' samples against the fake", () => {
     }
   });
 
-  test("the vault sample: the store's answer, null for no entry, a throw for an outage", async () => {
+  test("the vault sample: the store's answer, null only when it says none, a throw for any failure", async () => {
     const t = convexTest(schema, modules);
     const saved = { ...process.env };
     const answer = vi.fn<() => Response>();
@@ -374,8 +374,12 @@ describe("the docs' samples against the fake", () => {
         });
       answer.mockReturnValue(Response.json({ token: "from-the-store" }));
       expect(await ask()).toEqual({ token: "from-the-store" });
-      answer.mockReturnValue(new Response(null, { status: 404 }));
+      // The store says so itself: no entry for the account.
+      answer.mockReturnValue(Response.json(null));
       expect(await ask()).toBeNull();
+      // A 404 may be a wrong URL or route, not "no entry": it throws.
+      answer.mockReturnValue(new Response(null, { status: 404 }));
+      await expect(ask()).rejects.toThrow(/404/);
       answer.mockReturnValue(new Response(null, { status: 503 }));
       await expect(ask()).rejects.toThrow(/503/);
     } finally {

@@ -122,10 +122,11 @@ A handle may be an action, for credentials fetched from a secret store or minted
 /**
  * Credentials from the app's own secret store, over the network: an action
  * handle, declared as `credentials: { action: internal.readmeExamples.vaultCredentials }`.
- * The store having no entry for the account answers `null` (it has no
- * credentials here), so the store must answer 404 for that only; any other
- * failure throws, so an outage of the store is never taken for accounts
- * with no credentials.
+ * The store answers 200 with `null` when it has no entry for the account
+ * (it has no credentials here). Any other answer that isn't a success
+ * throws, a 404 included: a wrong URL or an undeployed route also gives
+ * one, and taking that for "no credentials" would quietly skip every
+ * account. So an outage of the store is never taken for accounts with none.
  */
 export const vaultCredentials = internalAction({
   args: credentialsArgs,
@@ -137,11 +138,10 @@ export const vaultCredentials = internalAction({
       `${process.env.SECRETS_URL}/fleet/${encodeURIComponent(args.account)}`,
       { headers: { authorization: `Bearer ${process.env.SECRETS_TOKEN}` } },
     );
-    if (response.status === 404) return null;
     if (!response.ok) {
       throw new Error(`the secret store answered ${response.status}`);
     }
-    return (await response.json()) as ProviderCredentials;
+    return (await response.json()) as ProviderCredentials | null;
   },
 });
 ```
