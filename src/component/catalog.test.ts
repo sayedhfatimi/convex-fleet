@@ -451,6 +451,7 @@ describe("account status", () => {
 
   test("an account with no credentials is recorded once, with one log line per change", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const info = vi.spyOn(console, "info").mockImplementation(() => {});
     const s = setup();
     const notConfigured = () =>
       s.inComponent((c) =>
@@ -473,8 +474,11 @@ describe("account status", () => {
     await sync(s);
     expect(await statusRow(s)).toMatchObject({ configured: true });
     await sync(s);
+    // Going without is a warning; the recovery is news, not a warning.
     expect(statusLines(warn)).toEqual([
       "[convex-fleet] account main has no credentials on this deployment (its credentials handle answers null)",
+    ]);
+    expect(statusLines(info)).toEqual([
       "[convex-fleet] account main has credentials on this deployment again",
     ]);
   });

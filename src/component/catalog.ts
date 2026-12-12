@@ -516,7 +516,7 @@ export const begin = internalMutation({
     if (row) await ctx.db.patch(row._id, status);
     else await ctx.db.insert("catalogSyncs", { account, ...status });
     if (row?.configured === false) {
-      console.warn(
+      console.info(
         `[convex-fleet] account ${account} has credentials on this deployment again`,
       );
     }
