@@ -1048,11 +1048,17 @@ export type EnvCredentialsMap = Record<
  * });
  * ```
  *
- * An account not in the map gets `null`; a missing variable throws naming
- * the variable (the component reports only `CREDENTIALS`). `fleetId` names
- * the env var holding this deployment's fleet id: a job whose config
- * carries another fleet id (data imported from another deployment) gets
- * `null`, so it makes no provider call.
+ * An account not in the map gets `null`, and so does one whose every
+ * mapped variable is unset (missing or empty): it has no credentials on
+ * this deployment, so background work skips it quietly and an explicit
+ * call is refused `NOT_CONFIGURED`. An account with some of its mapped
+ * variables set, optional ones (`sessionToken`, `projectId`) included,
+ * throws naming the unset ones (the component reports only
+ * `CREDENTIALS`). `fleetId` names the env var holding this deployment's
+ * fleet id: unset, every call throws, as that is a broken deployment, not
+ * an account with no credentials; a job whose config carries another
+ * fleet id (data imported from another deployment) gets `null`, so it
+ * makes no provider call.
  */
 export function envCredentials(
   map: EnvCredentialsMap,
@@ -1063,16 +1069,26 @@ export function envCredentials(
     args: CredentialsArgs,
   ): Promise<ProviderCredentials | null> => {
     const own = process.env[options.fleetId];
-    if (own === undefined || own === "" || args.fleetId !== own) return null;
+    if (own === undefined || own === "") {
+      throw new Error(
+        `environment variable ${options.fleetId} (this deployment's fleet id) is not set`,
+      );
+    }
+    if (args.fleetId !== own) return null;
     const names = map[args.account];
     if (!names) return null;
-    const read = (name: string): string => {
-      const value = process.env[name];
-      if (value === undefined || value === "") {
-        throw new Error(`environment variable ${name} is not set`);
-      }
-      return value;
-    };
+    // All or nothing: every mapped variable unset is "not configured";
+    // only some set is a mistake, named.
+    const mapped = Object.values(names) as string[];
+    const unset = mapped.filter((name) => !process.env[name]);
+    if (unset.length === mapped.length) return null;
+    if (unset.length > 0) {
+      const set = mapped.filter((name) => !unset.includes(name));
+      throw new Error(
+        `environment variable${unset.length === 1 ? "" : "s"} ${unset.join(", ")} ${unset.length === 1 ? "is" : "are"} not set (${set.join(", ")} ${set.length === 1 ? "is" : "are"})`,
+      );
+    }
+    const read = (name: string): string => process.env[name] as string;
     if ("token" in names) return { token: read(names.token) };
     if ("serviceAccountKey" in names) {
       return {

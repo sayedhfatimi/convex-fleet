@@ -401,16 +401,57 @@ describe("envCredentials", () => {
     await expect(handler({}, args("token"))).rejects.toThrow(/GCP_PROJECT/);
   });
 
-  test("a missing variable throws naming it", async () => {
+  test("an account whose every variable is unset is not configured: null", async () => {
     delete process.env.HZ_TOKEN;
+    delete process.env.AWS_KEY;
+    process.env.AWS_SECRET = "";
+    delete process.env.AWS_SESSION;
     process.env.FLEET_ID = "dev";
     const handler = envCredentials(
-      { hz: { token: "HZ_TOKEN" } },
+      {
+        hz: { token: "HZ_TOKEN" },
+        aws1: {
+          accessKeyId: "AWS_KEY",
+          secretAccessKey: "AWS_SECRET",
+          sessionToken: "AWS_SESSION",
+        },
+      },
       { fleetId: "FLEET_ID" },
     );
-    await expect(
-      handler({}, { account: "hz", purpose: "create", fleetId: "dev" }),
-    ).rejects.toThrow(/HZ_TOKEN/);
+    const args = (account: string) =>
+      ({ account, purpose: "create", fleetId: "dev" }) as const;
+    expect(await handler({}, args("hz"))).toBe(null);
+    // Empty counts as unset.
+    expect(await handler({}, args("aws1"))).toBe(null);
+  });
+
+  test("an account with only some variables set throws naming the unset ones, optional ones included", async () => {
+    process.env.AWS_KEY = "AKIA";
+    delete process.env.AWS_SECRET;
+    delete process.env.AWS_SESSION;
+    process.env.GCP_KEY = '{"type":"service_account"}';
+    delete process.env.GCP_PROJECT;
+    process.env.FLEET_ID = "dev";
+    const handler = envCredentials(
+      {
+        aws1: {
+          accessKeyId: "AWS_KEY",
+          secretAccessKey: "AWS_SECRET",
+          sessionToken: "AWS_SESSION",
+        },
+        key: { serviceAccountKey: "GCP_KEY", projectId: "GCP_PROJECT" },
+      },
+      { fleetId: "FLEET_ID" },
+    );
+    const args = (account: string) =>
+      ({ account, purpose: "create", fleetId: "dev" }) as const;
+    await expect(handler({}, args("aws1"))).rejects.toThrow(
+      "environment variables AWS_SECRET, AWS_SESSION are not set (AWS_KEY is)",
+    );
+    // A mapped optional variable counts like the others.
+    await expect(handler({}, args("key"))).rejects.toThrow(
+      "environment variable GCP_PROJECT is not set (GCP_KEY is)",
+    );
   });
 
   test("envCredentials refuses a mismatched fleet id", async () => {
@@ -425,10 +466,21 @@ describe("envCredentials", () => {
     expect(await handler({}, { ...args, fleetId: "dev" })).toEqual({
       token: "hz-secret",
     });
-    // An unset variable matches nothing, not even an empty fleet id.
+    // Its own fleet-id variable unset is a broken deployment, not an
+    // account with no credentials: it throws, for every account.
     delete process.env.FLEET_ID;
-    expect(await handler({}, { ...args, fleetId: "dev" })).toBe(null);
-    expect(await handler({}, { ...args, fleetId: "" })).toBe(null);
+    for (const fleetId of ["dev", ""]) {
+      await expect(handler({}, { ...args, fleetId })).rejects.toThrow(
+        "environment variable FLEET_ID (this deployment's fleet id) is not set",
+      );
+      await expect(
+        handler({}, { ...args, account: "unmapped", fleetId }),
+      ).rejects.toThrow(/FLEET_ID/);
+    }
+    process.env.FLEET_ID = "";
+    await expect(handler({}, { ...args, fleetId: "" })).rejects.toThrow(
+      /FLEET_ID/,
+    );
   });
 
   test("credentialsArgs validates the handle's arguments", () => {
