@@ -265,7 +265,7 @@ export type FleetOptions = {
   regions?: RegionDecl[];
   firewalls?: FirewallDecl[];
   keySets?: KeySetDecl[];
-  /** The app's credentials per account and purpose, or `null`. Never stored. */
+  /** The app's credentials per account and purpose, or `null` when the account has none on this deployment. Never stored. */
   credentials: QueryOrAction<CredentialsArgs, ProviderCredentials | null>;
   /** Renders a server's boot script. Its result is never stored. */
   bootScript?: QueryOrAction<BootScriptArgs, string>;

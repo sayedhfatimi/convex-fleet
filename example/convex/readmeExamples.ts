@@ -21,6 +21,7 @@ import {
   mergeUsage,
   onEventArgs,
   type ProviderCredentials,
+  type ProviderName,
   type ResourceInfo,
   type SweepReport,
   type UsageCursor,
@@ -229,6 +230,23 @@ export const accountStatus = query({
   },
 });
 
+/**
+ * Declare every provider the app may use, once, and give keys to some: offer
+ * users only the providers whose accounts have credentials on this
+ * deployment. An account with none is skipped quietly by the catalog sync
+ * and the sweep. The status is as of the last catalog sync, so an account
+ * given keys is offered once the next sync has run.
+ */
+export const offeredProviders = query({
+  args: {},
+  returns: v.array(v.string()),
+  handler: async (ctx): Promise<ProviderName[]> => {
+    const accounts = await fleet.accounts(ctx);
+    const configured = accounts.filter((a) => a.status === "configured");
+    return [...new Set(configured.map((a) => a.provider))];
+  },
+});
+
 // --- The register ----------------------------------------------------------------
 
 const vListResult = v.object({
@@ -401,34 +419,49 @@ const READS: CredentialPurpose[] = ["read", "list", "catalog", "quota"];
 /**
  * A `credentials` handle that hands out a read-only token where reading is
  * all the call does, and the read-write one otherwise. It refuses jobs
- * carrying another deployment's fleet id first.
+ * carrying another deployment's fleet id first. `null` means the account
+ * has no credentials here, so it answers `null` for every purpose or for
+ * none: with no read-write token, none; a read-only token alone is a
+ * mistake, and throws.
  */
 export const scopedCredentials = internalQuery({
   args: credentialsArgs,
   handler: async (_ctx, args): Promise<ProviderCredentials | null> => {
-    if (args.fleetId !== process.env.FLEET_ID) return null;
+    const own = process.env.FLEET_ID;
+    if (!own) throw new Error("FLEET_ID is not set");
+    if (args.fleetId !== own) return null;
     if (args.account !== "hetzner-main") return null;
-    const name = READS.includes(args.purpose)
-      ? "HETZNER_READ_TOKEN"
-      : "HETZNER_TOKEN";
-    const token = process.env[name];
-    return token === undefined || token === "" ? null : { token };
+    const write = process.env.HETZNER_TOKEN;
+    const read = process.env.HETZNER_READ_TOKEN;
+    if (!write) {
+      if (read) throw new Error("HETZNER_TOKEN is not set");
+      return null;
+    }
+    return { token: READS.includes(args.purpose) && read ? read : write };
   },
 });
 
 /**
  * Credentials from the app's own secret store, over the network: an action
  * handle, declared as `credentials: { action: internal.readmeExamples.vaultCredentials }`.
+ * The store having no entry for the account answers `null` (it has no
+ * credentials here); any other failure throws, so an outage of the store
+ * is never taken for accounts with no credentials.
  */
 export const vaultCredentials = internalAction({
   args: credentialsArgs,
   handler: async (_ctx, args): Promise<ProviderCredentials | null> => {
-    if (args.fleetId !== process.env.FLEET_ID) return null;
+    const own = process.env.FLEET_ID;
+    if (!own) throw new Error("FLEET_ID is not set");
+    if (args.fleetId !== own) return null;
     const response = await fetch(
       `${process.env.SECRETS_URL}/fleet/${encodeURIComponent(args.account)}`,
       { headers: { authorization: `Bearer ${process.env.SECRETS_TOKEN}` } },
     );
-    if (!response.ok) return null;
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`the secret store answered ${response.status}`);
+    }
     return (await response.json()) as ProviderCredentials;
   },
 });

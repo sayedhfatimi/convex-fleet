@@ -336,6 +336,73 @@ describe("the docs' samples against the fake", () => {
     expect(await ask("create")).toEqual({ token: "hetzner-token" });
     expect(await ask("create", "prod")).toBeNull();
     expect(demoAccounts[0]).toMatchObject({ simulated: true });
+    // `null` for every purpose or for none: with no read-write token, the
+    // account has none; a read token alone is a mistake.
+    const saved = { ...process.env };
+    try {
+      process.env.HETZNER_TOKEN = "";
+      process.env.HETZNER_READ_TOKEN = "";
+      expect(await ask("read")).toBeNull();
+      expect(await ask("create")).toBeNull();
+      process.env.HETZNER_READ_TOKEN = "hetzner-read-token";
+      await expect(ask("read")).rejects.toThrow(/HETZNER_TOKEN/);
+      process.env.HETZNER_TOKEN = "hetzner-token";
+      process.env.HETZNER_READ_TOKEN = "";
+      expect(await ask("read")).toEqual({ token: "hetzner-token" });
+      process.env.FLEET_ID = "";
+      await expect(ask("create", "")).rejects.toThrow(/FLEET_ID/);
+    } finally {
+      Object.assign(process.env, saved);
+    }
+  });
+
+  test("the vault sample: the store's answer, null for no entry, a throw for an outage", async () => {
+    const t = convexTest(schema, modules);
+    const saved = { ...process.env };
+    const answer = vi.fn<() => Response>();
+    vi.stubGlobal("fetch", async () => answer());
+    try {
+      Object.assign(process.env, {
+        SECRETS_URL: "https://secrets.example",
+        SECRETS_TOKEN: "store-token",
+      });
+      const ask = () =>
+        t.action(internal.readmeExamples.vaultCredentials, {
+          account: "hetzner-main",
+          purpose: "create",
+          fleetId: "example",
+        });
+      answer.mockReturnValue(Response.json({ token: "from-the-store" }));
+      expect(await ask()).toEqual({ token: "from-the-store" });
+      answer.mockReturnValue(new Response(null, { status: 404 }));
+      expect(await ask()).toBeNull();
+      answer.mockReturnValue(new Response(null, { status: 503 }));
+      await expect(ask()).rejects.toThrow(/503/);
+    } finally {
+      vi.unstubAllGlobals();
+      Object.assign(process.env, saved);
+    }
+  });
+
+  test("the offer recipe offers only the providers whose accounts have credentials", async () => {
+    const { t, settle } = deploy();
+    const saved = { ...process.env };
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      // AWS has no keys on this deployment.
+      process.env.AWS_ACCESS_KEY_ID = "";
+      process.env.AWS_SECRET_ACCESS_KEY = "";
+      expect(await t.query(api.readmeExamples.offeredProviders, {})).toEqual(
+        [],
+      );
+      await t.mutation(internal.fleet.syncCatalog, {});
+      await settle();
+      expect(await t.query(api.readmeExamples.offeredProviders, {})).toEqual([
+        "hetzner",
+      ]);
+    } finally {
+      Object.assign(process.env, saved);
+    }
   });
 
   test("logEvent logs every event, and warns on a final failure", async () => {

@@ -22,6 +22,7 @@ Syncs the catalog, for an hourly cron. It works from a mutation or an action.
 - Without declared `types`, a provider that lists per location (AWS) takes the server types its candidates in the declared regions name; every other provider takes every type. Locations a region candidate names are kept even outside the scope.
 - Each type is compared with what the last sync stored: a price change, a new or moved deprecation, or a type no longer offered raises one `catalogChanged` event. The first sync raises none.
 - A listing the provider cuts short is retried, never taken as withdrawals; a sync finishing after a newer one changes nothing.
+- An account whose `credentials` handle answers `null` is skipped quietly: nothing is written or removed, its catalog and limits are kept, and it is recorded as not configured for [`accounts`](#accounts). A sync with credentials records it as configured. A handle that throws stops that account's sync with a warning and records nothing.
 - The base images the account's region candidates name are resolved in their locations and kept for an hour.
 
 **Example:**

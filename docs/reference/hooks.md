@@ -16,12 +16,13 @@ Your handle the component asks for credentials before every provider call. Requi
 - `purpose` ([`CredentialPurpose`](types.md#credentialpurpose)), required. What the call is for.
 - `fleetId` (`string`), required. The fleet id of the configuration the job runs under.
 
-**Returns:** the handle returns [`ProviderCredentials`](types.md#providercredentials), `{ token }`, AWS's `{ accessKeyId, secretAccessKey, sessionToken? }`, GCP's `{ serviceAccountKey, projectId? }` (a service-account key file's JSON text) or `{ accessToken, projectId }` (an access token your app mints), or `null` when it has none.
+**Returns:** the handle returns [`ProviderCredentials`](types.md#providercredentials), `{ token }`, AWS's `{ accessKeyId, secretAccessKey, sessionToken? }`, GCP's `{ serviceAccountKey, projectId? }` (a service-account key file's JSON text) or `{ accessToken, projectId }` (an access token your app mints), or `null` when the account has no credentials on this deployment.
 
 **Behaviour:**
 
 - The answer is used in memory for that one call and never stored, logged or put in an event; provider error texts are scrubbed of it.
-- `null`, an unusable answer or a throw fails the call with `CREDENTIALS`. What the handle throws is dropped: only the component's own text reaches the row.
+- An unusable answer or a throw fails the call with `CREDENTIALS`. What the handle throws is dropped: only the component's own text reaches the row.
+- `null` says the account has no credentials here (since 0.4.0; it was `CREDENTIALS` before): the catalog and quota syncs skip it quietly, the sweep too while the register holds nothing of it, a region create passes over it, and an explicit call refuses with `NOT_CONFIGURED` ([Accounts with no credentials](../accounts-and-credentials.md#accounts-with-no-credentials)). Answer `null` for every purpose or for none, and throw when you can't tell.
 - Return `null` when `fleetId` isn't the deployment's own, so a job imported from another deployment makes no provider call.
 - A simulated account's calls never ask the handle.
 
@@ -175,12 +176,13 @@ A `credentials` handler that reads each account's credentials from environment v
 
 **Errors:**
 
-- `environment variable`: a variable the map names for the account is unset or empty. The message reads `environment variable <NAME> is not set`; the component reports only `CREDENTIALS`.
+- `(this deployment's fleet id) is not set`: the variable `fleetId` names is unset or empty, for every call. Before 0.4.0 the handler answered `null`.
+- `environment variable`: some, but not all, of the variables the map names for the account are unset or empty, optional ones included. The message names the unset ones and the set ones, as `environment variable AWS_SECRET is not set (AWS_KEY is)`; the component reports only `CREDENTIALS`.
 
 **Behaviour:**
 
-- An account not in the map gets `null`.
-- A job whose fleet id differs from the variable `fleetId` names, or any job while that variable is unset, gets `null`, so a job imported from another deployment makes no provider call.
+- An account not in the map gets `null`, and so does one whose every mapped variable is unset or empty, optional ones included: it has no credentials on this deployment.
+- A job whose fleet id differs from the variable `fleetId` names gets `null`, so a job imported from another deployment makes no provider call.
 
 **Example:**
 

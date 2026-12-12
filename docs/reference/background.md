@@ -115,6 +115,7 @@ Starts a sweep, for a daily cron: one run per declared account and resource kind
 - Everything else of interest is reported, with a reason naming the case: `unlabelled`, `otherFleet`, `carrierNone`, `protected`, `held`, `late`, `missing` and `refused`. An unlabelled reserved IP attached to a server a live row of the same account registers (a Hetzner server's primary IP) is not reported.
 - With `sweep.dryRun`, every delete is recorded as `wouldDelete` instead.
 - Every declared account is visited, rows or none, and each kind its provider has; Linode's and GCP's inline keys have no run.
+- A run on an account whose `credentials` handle answers `null` ends with `notConfigured`: quietly when the register holds no row of its kind there that may still exist, else with a `failure` naming the account and the count ([An account with no credentials](../the-sweep.md#an-account-with-no-credentials)).
 - Nothing stops two sweeps from overlapping: don't run them closer together than one takes.
 
 **Example:**
@@ -145,7 +146,7 @@ A sweep run and what it found. It works from a query (reactively), a mutation or
 - `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
 - `runId` (`string`), required. An id `sweep` returned.
 
-**Returns:** `Promise<SweepReport | null>`: the run ([`SweepReport`](types.md#sweepreport)) with its counters and first [`MAX_REPORT_FINDINGS`](types.md#max_report_findings) findings, or `null` for no such run.
+**Returns:** `Promise<SweepReport | null>`: the run ([`SweepReport`](types.md#sweepreport)) with its counters and first [`MAX_REPORT_FINDINGS`](types.md#max_report_findings) findings, or `null` for no such run. `notConfigured` marks a run that ended because its account has no credentials.
 
 **Example:**
 

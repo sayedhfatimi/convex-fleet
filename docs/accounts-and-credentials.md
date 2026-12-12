@@ -35,9 +35,9 @@ The component calls your `credentials` handle before every provider call, with t
 - `purpose`: what the call is for (below);
 - `fleetId`: the fleet id of the configuration the job runs under.
 
-It returns the account's [`ProviderCredentials`](reference/types.md#providercredentials), `{ token }` for Hetzner, Vultr, Linode and DigitalOcean, `{ accessKeyId, secretAccessKey, sessionToken? }` for AWS, and for GCP either `{ serviceAccountKey, projectId? }` or `{ accessToken, projectId }`, or `null` when it has none. The answer is used in memory for that one call and never written to a table, a job, a log line, an event or an error message; provider error texts are scrubbed of it before they are kept.
+It returns the account's [`ProviderCredentials`](reference/types.md#providercredentials), `{ token }` for Hetzner, Vultr, Linode and DigitalOcean, `{ accessKeyId, secretAccessKey, sessionToken? }` for AWS, and for GCP either `{ serviceAccountKey, projectId? }` or `{ accessToken, projectId }`, or `null` when the account has no credentials on this deployment. The answer is used in memory for that one call and never written to a table, a job, a log line, an event or an error message; provider error texts are scrubbed of it before they are kept.
 
-`null`, an answer of the wrong shape, or a throw fails the call with `CREDENTIALS`. Whatever the handle throws is dropped, since its message might carry a secret: only the component's own text (`CREDENTIALS: credentials callback failed`) reaches the row.
+An answer of the wrong shape, or a throw, fails the call with `CREDENTIALS`. Whatever the handle throws is dropped, since its message might carry a secret: only the component's own text (`CREDENTIALS: credentials callback failed`) reaches the row. `null` is not an error: it says the account has no credentials here, which background work skips quietly and an explicit call refuses with `NOT_CONFIGURED` ([Accounts with no credentials](#accounts-with-no-credentials)). So a handle answers `null` only when that is true, for every purpose: when it can't tell (its secret store is down, a variable it needs is missing), it throws. Before 0.4.0, `null` failed every call with `CREDENTIALS`.
 
 ### Purposes
 
@@ -65,25 +65,32 @@ const READS: CredentialPurpose[] = ["read", "list", "catalog", "quota"];
 /**
  * A `credentials` handle that hands out a read-only token where reading is
  * all the call does, and the read-write one otherwise. It refuses jobs
- * carrying another deployment's fleet id first.
+ * carrying another deployment's fleet id first. `null` means the account
+ * has no credentials here, so it answers `null` for every purpose or for
+ * none: with no read-write token, none; a read-only token alone is a
+ * mistake, and throws.
  */
 export const scopedCredentials = internalQuery({
   args: credentialsArgs,
   handler: async (_ctx, args): Promise<ProviderCredentials | null> => {
-    if (args.fleetId !== process.env.FLEET_ID) return null;
+    const own = process.env.FLEET_ID;
+    if (!own) throw new Error("FLEET_ID is not set");
+    if (args.fleetId !== own) return null;
     if (args.account !== "hetzner-main") return null;
-    const name = READS.includes(args.purpose)
-      ? "HETZNER_READ_TOKEN"
-      : "HETZNER_TOKEN";
-    const token = process.env[name];
-    return token === undefined || token === "" ? null : { token };
+    const write = process.env.HETZNER_TOKEN;
+    const read = process.env.HETZNER_READ_TOKEN;
+    if (!write) {
+      if (read) throw new Error("HETZNER_TOKEN is not set");
+      return null;
+    }
+    return { token: READS.includes(args.purpose) && read ? read : write };
   },
 });
 ```
 
 ### The fleet id check
 
-Every call carries the fleet id of the configuration its job runs under. A handle should compare it with the deployment's own and return `null` on a mismatch: a job that arrived in a data import from another deployment then gets no credentials and makes no provider call. [`envCredentials`](reference/hooks.md#envcredentials) does this for you: its `fleetId` option names the environment variable that holds the deployment's fleet id, and it returns `null` when that variable is unset or differs.
+Every call carries the fleet id of the configuration its job runs under. A handle should compare it with the deployment's own and return `null` on a mismatch: a job that arrived in a data import from another deployment then gets no credentials and makes no provider call. [`envCredentials`](reference/hooks.md#envcredentials) does this for you: its `fleetId` option names the environment variable that holds the deployment's fleet id, and it returns `null` when that differs. It throws when the variable is unset (before 0.4.0 it returned `null`): a deployment without its fleet id is broken, not one whose accounts have no credentials. It returns `null` for an account whose every mapped variable is unset (missing or empty), and throws naming the unset ones when only some are set, optional ones (`sessionToken`, `projectId`) included.
 
 ```ts
 /**
@@ -115,22 +122,67 @@ A handle may be an action, for credentials fetched from a secret store or minted
 /**
  * Credentials from the app's own secret store, over the network: an action
  * handle, declared as `credentials: { action: internal.readmeExamples.vaultCredentials }`.
+ * The store having no entry for the account answers `null` (it has no
+ * credentials here); any other failure throws, so an outage of the store
+ * is never taken for accounts with no credentials.
  */
 export const vaultCredentials = internalAction({
   args: credentialsArgs,
   handler: async (_ctx, args): Promise<ProviderCredentials | null> => {
-    if (args.fleetId !== process.env.FLEET_ID) return null;
+    const own = process.env.FLEET_ID;
+    if (!own) throw new Error("FLEET_ID is not set");
+    if (args.fleetId !== own) return null;
     const response = await fetch(
       `${process.env.SECRETS_URL}/fleet/${encodeURIComponent(args.account)}`,
       { headers: { authorization: `Bearer ${process.env.SECRETS_TOKEN}` } },
     );
-    if (!response.ok) return null;
+    if (response.status === 404) return null;
+    if (!response.ok) {
+      throw new Error(`the secret store answered ${response.status}`);
+    }
     return (await response.json()) as ProviderCredentials;
   },
 });
 ```
 
 Every provider call already runs in an action, so an action handle costs one more function call per provider call, nothing else.
+
+## Accounts with no credentials
+
+An app can declare every provider it may use once and give keys to only some of them on each deployment. An account whose `credentials` handle answers `null` has no credentials here (since 0.4.0):
+
+- **The catalog and quota syncs skip it quietly:** no failure, no warning, and nothing in its catalog is written or removed. A catalog synced while it had credentials is kept, and [`catalog`](reference/catalog.md#catalog) and [`availability`](reference/catalog.md#availability) still return it.
+- **Its status is recorded at every catalog sync**, and [`accounts`](reference/catalog.md#accounts) returns it for every declared account: `configured`, `notConfigured`, or `unchecked` before any sync has reached it. One log line is written when it changes from or to `notConfigured`. A handle that throws records nothing. The status is read from the catalog sync only, and it can lag by one sync interval.
+- **The sweep is quiet only when that is safe.** A run on the account ends with no failure and no findings when the register holds no row of the run's kind there that may still exist (a live row, or an ended one whose resource a sweep still listed). Otherwise it ends with a `failure` naming the account and the count. Either way its report has `notConfigured: true` ([The sweep](the-sweep.md#an-account-with-no-credentials)). Resources with no row at all can't be counted, so a quiet sweep can't see them.
+- **A region create passes over its candidates** recorded `notConfigured`, and an attempt that meets `null` when it runs fails over to the next candidate ([Regions and failover](regions-and-failover.md#what-is-passed-over)).
+- **An explicit call refuses** with `NOT_CONFIGURED`: a direct create is accepted and its row fails, as before with `CREDENTIALS`.
+
+What stays loud, because those resources may still exist: `tick` keeps looking up `unknown` rows (a `failure` on the row each time), retries `deleting` rows every 15 minutes with a `deleteStuck` event and a warning, polls pending images, and backs off firewall updates with a warning; the sweep's orphan deletes are reported `refused`.
+
+A job carrying another deployment's fleet id ([The fleet id check](#the-fleet-id-check)) gets `null` too, so it is skipped the same way: only explicit calls and the account status show it. After a data import, an account can read `notConfigured` until the next catalog sync, and a region create passes over its candidates meanwhile.
+
+`null` is per account, not per purpose: a handle that can serve some purposes but not others throws for the rest, so an account is never half configured.
+
+To offer users only the providers that have credentials on this deployment:
+
+```ts
+/**
+ * Declare every provider the app may use, once, and give keys to some: offer
+ * users only the providers whose accounts have credentials on this
+ * deployment. An account with none is skipped quietly by the catalog sync
+ * and the sweep. The status is as of the last catalog sync, so an account
+ * given keys is offered once the next sync has run.
+ */
+export const offeredProviders = query({
+  args: {},
+  returns: v.array(v.string()),
+  handler: async (ctx): Promise<ProviderName[]> => {
+    const accounts = await fleet.accounts(ctx);
+    const configured = accounts.filter((a) => a.status === "configured");
+    return [...new Set(configured.map((a) => a.provider))];
+  },
+});
+```
 
 ## What each account needs
 

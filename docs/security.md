@@ -7,7 +7,7 @@ This page says how credentials reach the component and what it keeps, what a boo
 The component never stores a credential. Your `credentials` handle hands one over for each provider call, and the component uses it in memory for that call only. No key, token or secret is written to a table, a job, a log line, an event or an error message:
 
 - a provider's error text is scrubbed of the call's credentials before it is kept on a row or logged, along with the boot script and the boot token;
-- whatever your handle throws is dropped, since its message may carry a secret: the row says `CREDENTIALS` and nothing more;
+- whatever your handle throws is dropped, since its message may carry a secret: the row says `CREDENTIALS` and nothing more (a handle answering `null` gives `NOT_CONFIGURED`, which names only the account);
 - events carry ids and reasons only.
 
 A GCP service-account key is the one case where the component holds something derived from a credential beyond the call: the access token it mints from the key is cached in memory, in the running isolate only, until shortly before it expires, so later calls skip the exchange. It is never written anywhere, and the key's text, its private key and the token are scrubbed from error text like any credential.

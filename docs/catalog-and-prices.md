@@ -20,6 +20,8 @@ export const syncCatalog = internalMutation({
 
 The provider is the only source of specs and prices: your app never types them in. Sync before the first create, so its row records the price it was created at.
 
+An account with no credentials on this deployment (its `credentials` handle answers `null`) is skipped quietly: nothing is written or removed, and a catalog synced while it had credentials is kept and still read. Each sync records whether each account has credentials, which [`accounts`](reference/catalog.md#accounts) returns, so an app can offer only those that do ([Accounts with no credentials](accounts-and-credentials.md#accounts-with-no-credentials)).
+
 ## What the catalog holds
 
 Each account's `catalog` declaration sets its scope:

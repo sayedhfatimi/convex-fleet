@@ -37,6 +37,7 @@ Registers a server and queues its create; returns the row's id at once, with the
 - `VALIDATION`: the create can't be served as written: both or neither of a place and a region, an undeclared account, region, firewall or key set, a bad name or cost, a reserved IP that isn't `created` or that a live server holds, an image that isn't a created image row, a region candidate with no image for a create naming none, or a provider image id for a region spanning providers.
 - `CAPABILITY`: the provider can't do what the create needs (a reserved IP, firewalls, outbound rules, denying all outbound, keys); `data.capability` names it. On a region create, the first passed-over candidate's error, when no candidate can take it.
 - `PINNED`: the reserved IP or image rules out the place, or every candidate of the region.
+- `NOT_CONFIGURED`: on a region create, the first passed-over candidate's error, when the last catalog sync found no credentials for its account and no candidate can take the create. A direct create on such an account is accepted, and its row fails with `NOT_CONFIGURED`.
 
 **Behaviour:**
 
