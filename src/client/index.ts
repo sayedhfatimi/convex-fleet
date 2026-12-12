@@ -1079,7 +1079,10 @@ export function envCredentials(
     if (!names) return null;
     // All or nothing: every mapped variable unset is "not configured";
     // only some set is a mistake, named.
-    const mapped = Object.values(names) as string[];
+    // An optional name given as `undefined` names no variable.
+    const mapped = Object.values(names).filter(
+      (name): name is string => typeof name === "string",
+    );
     const unset = mapped.filter((name) => !process.env[name]);
     if (unset.length === mapped.length) return null;
     if (unset.length > 0) {

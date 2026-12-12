@@ -425,6 +425,36 @@ describe("envCredentials", () => {
     expect(await handler({}, args("aws1"))).toBe(null);
   });
 
+  test("an optional name given as undefined is not a variable", async () => {
+    process.env.AWS_KEY = "AKIA";
+    process.env.AWS_SECRET = "aws-secret";
+    delete process.env.GCP_TOKEN;
+    delete process.env.GCP_PROJECT;
+    process.env.FLEET_ID = "dev";
+    const handler = envCredentials(
+      {
+        aws1: {
+          accessKeyId: "AWS_KEY",
+          secretAccessKey: "AWS_SECRET",
+          sessionToken: undefined,
+        },
+        token: { accessToken: "GCP_TOKEN", projectId: "GCP_PROJECT" },
+      },
+      { fleetId: "FLEET_ID" },
+    );
+    const args = (account: string) =>
+      ({ account, purpose: "create", fleetId: "dev" }) as const;
+    expect(await handler({}, args("aws1"))).toEqual({
+      accessKeyId: "AKIA",
+      secretAccessKey: "aws-secret",
+    });
+    // A GCP access token's two variables, both unset: not configured.
+    expect(await handler({}, args("token"))).toBe(null);
+    delete process.env.AWS_KEY;
+    delete process.env.AWS_SECRET;
+    expect(await handler({}, args("aws1"))).toBe(null);
+  });
+
   test("an account with only some variables set throws naming the unset ones, optional ones included", async () => {
     process.env.AWS_KEY = "AKIA";
     delete process.env.AWS_SECRET;
@@ -448,6 +478,13 @@ describe("envCredentials", () => {
     await expect(handler({}, args("aws1"))).rejects.toThrow(
       "environment variables AWS_SECRET, AWS_SESSION are not set (AWS_KEY is)",
     );
+    // Several set: all named, and no value reaches the message.
+    process.env.AWS_SESSION = "session-secret";
+    const several = handler({}, args("aws1"));
+    await expect(several).rejects.toThrow(
+      "environment variable AWS_SECRET is not set (AWS_KEY, AWS_SESSION are)",
+    );
+    await expect(several).rejects.not.toThrow(/AKIA|session-secret/);
     // A mapped optional variable counts like the others.
     await expect(handler({}, args("key"))).rejects.toThrow(
       "environment variable GCP_PROJECT is not set (GCP_KEY is)",
