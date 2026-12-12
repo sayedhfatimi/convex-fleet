@@ -12,7 +12,11 @@ import type {
   FleetOptions,
 } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
-import { UPDATE_BACKOFF_MAX_MS, UPDATE_GUARD_MS } from "./materialise.js";
+import {
+  UPDATE_BACKOFF_MAX_MS,
+  UPDATE_FAILURES_STALE_MS,
+  UPDATE_GUARD_MS,
+} from "./materialise.js";
 
 // Each test drives whole pools through fake time.
 vi.setConfig({ testTimeout: 30_000 });
@@ -1147,6 +1151,44 @@ describe("declared firewalls and key sets", () => {
     expect(again?.updateFailures).toBe(2);
     expect(again?.nextCheckAt).toBe(
       (again?.updateFailedAt as number) + 2 * UPDATE_GUARD_MS,
+    );
+  });
+
+  test("the first refusal of outbound [] drops another update's count once it is stale", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    s.fake.fail("firewalls.update", 1000, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    expect((await s.row(fw?._id as string))?.updateFailures).toBe(1);
+    // No refusal for the two hours a count lives.
+    await s.advance(UPDATE_FAILURES_STALE_MS + MINUTE);
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    const refused = await s.row(fw?._id as string);
+    expect(refused?.refusedDeclHash).toBeDefined();
+    expect(refused?.updateFailures).toBeUndefined();
+    expect(refused?.updateFailedAt).toBeUndefined();
+    // The other version's next refusal starts the count over.
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    const again = await s.row(fw?._id as string);
+    expect(again?.updateFailures).toBe(1);
+    expect(again?.nextCheckAt).toBe(
+      (again?.updateFailedAt as number) + UPDATE_GUARD_MS,
     );
   });
 
