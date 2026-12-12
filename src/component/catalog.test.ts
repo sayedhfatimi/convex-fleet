@@ -467,15 +467,40 @@ describe("account status", () => {
     await notConfigured();
     expect((await statusRow(s))?.checkedAt).toBeGreaterThanOrEqual(NOW + HOUR);
     expect(statusLines(warn)).toEqual([
-      "[convex-fleet] account main has no credentials on this deployment: its catalog sync, quota sync and sweep skip it until it has",
+      "[convex-fleet] account main has no credentials on this deployment (its credentials handle answers null)",
     ]);
     // Its keys arrive: the next sync records it, and says so once.
     await sync(s);
     expect(await statusRow(s)).toMatchObject({ configured: true });
     await sync(s);
     expect(statusLines(warn)).toEqual([
-      "[convex-fleet] account main has no credentials on this deployment: its catalog sync, quota sync and sweep skip it until it has",
+      "[convex-fleet] account main has no credentials on this deployment (its credentials handle answers null)",
       "[convex-fleet] account main has credentials on this deployment again",
+    ]);
+  });
+});
+
+describe("account status of a row from before 0.4.0", () => {
+  test("a row with no status logs nothing when configured, and once when not", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup();
+    const lines = () =>
+      warn.mock.calls
+        .map((c) => String(c[0]))
+        .filter((m) => m.includes("credentials on this deployment"));
+    await s.inComponent((c) =>
+      c.db.insert("catalogSyncs", { account: "main", latest: NOW - HOUR }),
+    );
+    await sync(s);
+    expect(lines()).toEqual([]);
+    await s.inComponent((c) =>
+      c.db.insert("catalogSyncs", { account: "other", latest: NOW - HOUR }),
+    );
+    await s.inComponent((c) =>
+      c.runMutation(internal.catalog.notConfigured, { account: "other" }),
+    );
+    expect(lines()).toEqual([
+      "[convex-fleet] account other has no credentials on this deployment (its credentials handle answers null)",
     ]);
   });
 });

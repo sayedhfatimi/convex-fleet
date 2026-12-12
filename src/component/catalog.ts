@@ -490,8 +490,8 @@ const vLocationRow = v.object({
  * Starts an account's sync, once its credentials were found: its stamp,
  * later than every one before it, recorded as the account's newest, and
  * the account recorded as configured then. One line is logged when it was
- * recorded as having none, and not when it was never recorded (an account
- * no 0.4 sync has reached).
+ * recorded as having none, and not when it was never recorded (no status
+ * yet).
  */
 export const begin = internalMutation({
   args: { account: v.string() },
@@ -527,12 +527,16 @@ export const notConfigured = internalMutation({
       .query("catalogSyncs")
       .withIndex("by_account", (q) => q.eq("account", account))
       .first();
-    const status = { configured: false, checkedAt: Date.now() };
+    // `begin` may stamp ahead of the clock: `checkedAt` never goes back.
+    const status = {
+      configured: false,
+      checkedAt: Math.max(Date.now(), row?.checkedAt ?? 0),
+    };
     if (row) await ctx.db.patch(row._id, status);
     else await ctx.db.insert("catalogSyncs", { account, latest: 0, ...status });
     if (row?.configured !== false) {
       console.warn(
-        `[convex-fleet] account ${account} has no credentials on this deployment: its catalog sync, quota sync and sweep skip it until it has`,
+        `[convex-fleet] account ${account} has no credentials on this deployment (its credentials handle answers null)`,
       );
     }
     return null;

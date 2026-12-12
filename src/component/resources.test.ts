@@ -497,10 +497,13 @@ describe("create", () => {
     await until(lost?.nextCheckAt as number);
     await t.run((ctx) => fleet.tick(ctx));
     await settle();
-    expect(await row(id)).toMatchObject({
+    const after = await row(id);
+    expect(after).toMatchObject({
       status: "unknown",
       failure: expect.stringMatching(/^NOT_CONFIGURED: /),
     });
+    // Still looked up again.
+    expect(after?.nextCheckAt).toBeGreaterThan(lost?.nextCheckAt as number);
     expect(
       fake.calls.filter((c) => c.method === "servers.findByToken"),
     ).toEqual([]);
