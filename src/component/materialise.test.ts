@@ -1101,6 +1101,55 @@ describe("declared firewalls and key sets", () => {
     expect(after?.refusedDeclHash).toBeUndefined();
   });
 
+  test("in a rollout, the first refusal of outbound [] once another update's backoff is due keeps its count", async () => {
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const denyAll = s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] });
+    const egress = s.makeFleet({
+      firewalls: [
+        {
+          ...WEB,
+          outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+        },
+      ],
+    });
+    s.fake.fail("firewalls.update", 1000, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    const backoff = await s.row(fw?._id as string);
+    expect(backoff?.updateFailures).toBe(1);
+    // The backoff falls due; the deny-all version's tick is the first to
+    // see the row, well within the two hours a count lives.
+    await s.advance(UPDATE_GUARD_MS + MINUTE);
+    await s.t.run((ctx) => denyAll.tick(ctx));
+    await s.settle();
+    const refused = await s.row(fw?._id as string);
+    expect(refused).toMatchObject({
+      updateFailures: 1,
+      updateFailedAt: backoff?.updateFailedAt,
+    });
+    expect(refused?.refusedDeclHash).toBeDefined();
+    expect(refused?.failure).toContain("can't deny all outbound");
+    expect(refused?.nextCheckAt).toBeUndefined();
+    expect(
+      script.events.filter((e) => e.type === "updateRefused"),
+    ).toHaveLength(1);
+    // The other version's rules are refused again: one more in a row, so
+    // the wait doubles.
+    await s.t.run((ctx) => egress.tick(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(2);
+    const again = await s.row(fw?._id as string);
+    expect(again?.updateFailures).toBe(2);
+    expect(again?.nextCheckAt).toBe(
+      (again?.updateFailedAt as number) + 2 * UPDATE_GUARD_MS,
+    );
+  });
+
   test("in a rollout, the first refusal of outbound [] keeps another update's live backoff and count", async () => {
     const s = setup({
       capabilities: HETZNER_FIREWALLS,

@@ -666,11 +666,15 @@ async function refuseForGood(
   // The first refusal of this declaration: reported now. Another
   // declaration's refused update backing off is left as on a later
   // refusal (in a rollout the other app version still pushes those
-  // rules); only the report is recorded. A backoff 0.1.2 left is this
-  // refusal's own (it retried rules the provider can never take), so it
-  // goes, as does a recheck with no refusal behind it.
+  // rules); only the report is recorded. Otherwise the row is marked and
+  // its recheck goes, but a count of refusals in a row stays until it is
+  // stale (`UPDATE_FAILURES_STALE_MS`), as everywhere else, so that
+  // version's next refusal is still one more in a row. A backoff 0.1.2
+  // left is this refusal's own (it retried rules the provider can never
+  // take), so its count goes too.
   const reportedNow = [...reported, hash].slice(-REPORTED_MAX);
-  if (backingOff(row) && !leftByCapability(row)) {
+  const own = leftByCapability(row);
+  if (backingOff(row) && !own) {
     await ctx.db.patch(row._id, { reportedDeclHashes: reportedNow });
   } else {
     await ctx.db.patch(row._id, {
@@ -678,8 +682,9 @@ async function refuseForGood(
       failure: reason,
       updateFailure: reason,
       nextCheckAt: undefined,
-      updateFailures: undefined,
-      updateFailedAt: undefined,
+      ...(own || refusedLongAgo(row)
+        ? { updateFailures: undefined, updateFailedAt: undefined }
+        : {}),
       reportedDeclHashes: reportedNow,
     });
   }
