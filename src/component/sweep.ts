@@ -492,8 +492,12 @@ export const notConfigured = internalMutation({
         .withIndex("by_present", (q) =>
           q.eq("account", run.account).eq("kind", run.kind).gte("presentAt", 0),
         )
-        .take(MAX_BATCH - held);
-      held += listed.filter((r) => !isLive(r)).length;
+        .take(MAX_BATCH);
+      // A live row is counted above already.
+      held = Math.min(
+        MAX_BATCH,
+        held + listed.filter((r) => !isLive(r)).length,
+      );
     }
     if (held === 0) {
       await ctx.db.patch(run._id, {
@@ -508,13 +512,18 @@ export const notConfigured = internalMutation({
       ctx,
       run,
       `NOT_CONFIGURED: account ${run.account} has no credentials on this deployment, but the register holds ${count} ${run.kind} row${held === 1 ? "" : "s"} there that may still exist`,
+      { notConfigured: true },
     );
-    await ctx.db.patch(run._id, { notConfigured: true });
     return null;
   },
 });
 
-async function stop(ctx: MutationCtx, run: Run, reason: string) {
+async function stop(
+  ctx: MutationCtx,
+  run: Run,
+  reason: string,
+  extra: Partial<Run> = {},
+) {
   console.warn(
     `[convex-fleet] the sweep of ${run.account} ${run.kind} stopped: ${reason}`,
   );
@@ -522,6 +531,7 @@ async function stop(ctx: MutationCtx, run: Run, reason: string) {
     finishedAt: Date.now(),
     cursor: undefined,
     failure: reason,
+    ...extra,
   });
 }
 

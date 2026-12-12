@@ -620,6 +620,75 @@ describe("an account with no credentials", () => {
     );
   });
 
+  test("a live row whose resource was listed counts once", async () => {
+    const s = setup();
+    await s.inComponent((ctx) =>
+      ctx.db.insert("resources", rowDoc({ presentAt: NOW })),
+    );
+    script.respond = () => null;
+    const ids = await sweep(s);
+    expect((await reportOf(s, ids, "server")).failure).toMatch(
+      /holds 1 server row there/,
+    );
+  });
+
+  test("the count across live and ended rows stops at the batch size", async () => {
+    const s = setup();
+    await s.inComponent(async (ctx) => {
+      for (let i = 0; i < 499; i++) {
+        await ctx.db.insert(
+          "resources",
+          rowDoc({ token: `adopted${String(i).padStart(9, "0")}` }),
+        );
+      }
+      for (let i = 0; i < 2; i++) {
+        await ctx.db.insert(
+          "resources",
+          rowDoc({
+            status: "failed",
+            token: `ended0000000000${i}`,
+            presentAt: NOW,
+          }),
+        );
+      }
+    });
+    script.respond = () => null;
+    const ids = await sweep(s);
+    expect((await reportOf(s, ids, "server")).failure).toMatch(
+      /holds 500 or more server rows there/,
+    );
+  });
+
+  test("a stale page job, or one for a finished run, changes nothing", async () => {
+    const s = setup();
+    const [id] = await sweep(s);
+    const run = await s.row(id as string);
+    expect(run?.finishedAt).toBeDefined();
+    const configHash = (await s.rows("config"))[0]?.hash as string;
+    // Finished: left as it is.
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.sweep.notConfigured, {
+        runId: id as string,
+        configHash,
+        key: "any",
+      }),
+    );
+    expect(await s.row(id as string)).toEqual(run);
+    // Unfinished, but the job's page is not the run's.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id as string, { finishedAt: undefined }),
+    );
+    const open = await s.row(id as string);
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.sweep.notConfigured, {
+        runId: id as string,
+        configHash,
+        key: "not-this-page",
+      }),
+    );
+    expect(await s.row(id as string)).toEqual(open);
+  });
+
   test("the count stops at the batch size", async () => {
     const s = setup();
     await s.inComponent(async (ctx) => {
@@ -652,6 +721,12 @@ describe("an account with no credentials", () => {
         providerId: orphan.providerId,
         action: "reported",
         reason: expect.stringMatching(/^refused: NOT_CONFIGURED: /),
+      }),
+    ]);
+    expect(sweepEvents()).toEqual([
+      expect.objectContaining({
+        type: "sweepReported",
+        providerId: orphan.providerId,
       }),
     ]);
   });
