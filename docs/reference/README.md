@@ -6,7 +6,7 @@ The exact contract of `@sayedhfatimi/convex-fleet`: the `Fleet` client class you
 
 The public API is whatever the `exports` map in `package.json` exposes:
 
-- `@sayedhfatimi/convex-fleet`: the `Fleet` class, `FleetOptions` and the other exported types, `FleetError`, `envCredentials`, `mergeUsage`, the argument validators (`credentialsArgs`, `bootScriptArgs`, `onEventArgs`), the return validators (`vResourceInfo`, `vSweepReport`, `vAdoptReport`, `vCatalogView`, `vAvailability`, `vFleetEvent`, `vUsageReport`, `vUsagePage`) and the constants (`DEFAULT_SWEEP_GRACE`, `DEFAULT_BOOT_DEADLINE`, `MAX_REPORT_FINDINGS`, `MAX_CATALOG_READ`, `MAX_ADOPT_IDS`, `MAX_USAGE_UNPRICED`).
+- `@sayedhfatimi/convex-fleet`: the `Fleet` class, `FleetOptions` and the other exported types, `FleetError`, `envCredentials`, `mergeUsage`, the argument validators (`credentialsArgs`, `bootScriptArgs`, `onEventArgs`), the return validators (`vResourceInfo`, `vSweepReport`, `vAdoptReport`, `vCatalogView`, `vAvailability`, `vAccountStatus`, `vFleetEvent`, `vUsageReport`, `vUsagePage`) and the constants (`DEFAULT_SWEEP_GRACE`, `DEFAULT_BOOT_DEADLINE`, `MAX_REPORT_FINDINGS`, `MAX_CATALOG_READ`, `MAX_ADOPT_IDS`, `MAX_USAGE_UNPRICED`).
 - `@sayedhfatimi/convex-fleet/convex.config` (also importable as `@sayedhfatimi/convex-fleet/convex.config.js`): the default export you pass to `app.use`.
 - `@sayedhfatimi/convex-fleet/_generated/component.js`: the `ComponentApi` type, which is what `new Fleet(...)` takes as its first argument.
 - `@sayedhfatimi/convex-fleet/test`: `register` and a default export carrying `register`, `schema` and `modules`, for tests that use `convex-test`, and the fake provider: `createFakeAdapter`, `FAKE_ERRORS`, `registerAdapter`, `resetAdapters` and their types.

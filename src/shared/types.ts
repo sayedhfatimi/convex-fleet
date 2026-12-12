@@ -503,6 +503,8 @@ export type SweepReport = {
   incomplete?: string;
   /** Why the run stopped (the credentials, or the provider, refused the listing). */
   failure?: string;
+  /** The run ended because its account has no credentials (`failure` is set when the register still holds rows of the run's kind there that may still exist). */
+  notConfigured?: true;
   /** The first `MAX_REPORT_FINDINGS` findings. */
   findings: SweepFinding[];
   /** The run has more findings than `findings` holds. */
@@ -683,6 +685,19 @@ export type Availability = {
 };
 
 /**
+ * A declared account and whether it has credentials on this deployment, as
+ * the last catalog sync found: `configured`, `notConfigured` (the
+ * `credentials` handle answered `null`), or `unchecked` (no catalog sync
+ * has reached it yet). `checkedAt` is when that sync ran.
+ */
+export type AccountStatus = {
+  id: string;
+  provider: ProviderName;
+  status: "configured" | "notConfigured" | "unchecked";
+  checkedAt?: number;
+};
+
+/**
  * Which provider resources `adopt` brings in: every criterion given must
  * hold, and at least one must be given. `ids`: provider ids. `namePrefix`:
  * the start of the resource's name. `label`: a key and value, matched
@@ -839,6 +854,7 @@ export type ErrorCode =
   | "CAPACITY"
   | "QUOTA"
   | "CREDENTIALS"
+  | "NOT_CONFIGURED"
   | "VALIDATION"
   | "BOOT_SCRIPT_TOO_LARGE"
   | "PROVIDER";

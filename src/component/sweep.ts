@@ -327,6 +327,7 @@ export const report = query({
       reported: run.reported,
       incomplete: run.incomplete,
       failure: run.failure,
+      notConfigured: run.notConfigured,
       findings: found.slice(0, MAX_REPORT_FINDINGS).map((f) =>
         defined({
           providerId: f.providerId,

@@ -234,6 +234,13 @@ export default defineSchema({
   catalogSyncs: defineTable({
     account: v.string(),
     latest: v.number(),
+    /**
+     * Whether the last catalog sync found credentials for the account
+     * (`false`: the handle answered `null`), and when. Unset on rows from
+     * before 0.4.0 (read as `unchecked`, as is an account with no row).
+     */
+    configured: v.optional(v.boolean()),
+    checkedAt: v.optional(v.number()),
   }).index("by_account", ["account"]),
 
   /** Synced account limits, where the provider has them. */
@@ -315,6 +322,8 @@ export default defineSchema({
     incomplete: v.optional(v.string()),
     /** Why the run stopped (scrubbed). */
     failure: v.optional(v.string()),
+    /** The run ended because its account has no credentials. */
+    notConfigured: v.optional(v.literal(true)),
     /**
      * Orphan removes queued and not yet completed (they land after
      * `finishedAt`); retention keeps the run until none is left. Unset on

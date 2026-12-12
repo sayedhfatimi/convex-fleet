@@ -290,8 +290,20 @@ export const vSweepReport = v.object({
   reported: v.number(),
   incomplete: v.optional(v.string()),
   failure: v.optional(v.string()),
+  notConfigured: v.optional(v.literal(true)),
   findings: v.array(vSweepFinding),
   more: v.boolean(),
+});
+
+export const vAccountStatus = v.object({
+  id: v.string(),
+  provider: vProviderName,
+  status: v.union(
+    v.literal("configured"),
+    v.literal("notConfigured"),
+    v.literal("unchecked"),
+  ),
+  checkedAt: v.optional(v.number()),
 });
 
 /** `AdoptMatch`; `label` is a `[key, value]` pair (checked to be two strings). */

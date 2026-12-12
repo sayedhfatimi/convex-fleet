@@ -21,15 +21,18 @@ import type {
 } from "../providers/types.js";
 import type {
   AccountDecl,
+  AccountStatus,
   AdoptMatch,
   AdoptReport,
   Capabilities,
   Cost,
+  ErrorCode,
   FleetConfig,
   FleetEvent,
   FleetOptions,
   IdCarrier,
   ProviderCredentials,
+  ProviderName,
   ResourceInfo,
   ResourceKind,
   ResourceStatus,
@@ -41,6 +44,7 @@ import {
   bootScriptArgs,
   credentialsArgs,
   onEventArgs,
+  type vAccountStatus,
   type vAdoptMatch,
   type vAdoptReport,
   type vAppCost,
@@ -253,6 +257,25 @@ describe("FleetOptions", () => {
   });
 });
 
+describe("unconfigured accounts", () => {
+  test("an account with no credentials has its own error code", () => {
+    expectTypeOf<"NOT_CONFIGURED">().toExtend<ErrorCode>();
+  });
+  test("an account's status names it, its provider and when it was checked", () => {
+    expectTypeOf<AccountStatus>().toEqualTypeOf<{
+      id: string;
+      provider: ProviderName;
+      status: "configured" | "notConfigured" | "unchecked";
+      checkedAt?: number;
+    }>();
+  });
+  test("a sweep report says when its account had no credentials", () => {
+    expectTypeOf<SweepReport["notConfigured"]>().toEqualTypeOf<
+      true | undefined
+    >();
+  });
+});
+
 describe("events", () => {
   test("a firewall rules update refused for good is an event", () => {
     expectTypeOf<{
@@ -268,6 +291,7 @@ describe("validators mirror the types", () => {
     expectTypeOf<Infer<typeof vFleetEvent>>().toEqualTypeOf<FleetEvent>();
     expectTypeOf<Infer<typeof vResourceInfo>>().toEqualTypeOf<ResourceInfo>();
     expectTypeOf<Infer<typeof vSweepReport>>().toEqualTypeOf<SweepReport>();
+    expectTypeOf<Infer<typeof vAccountStatus>>().toEqualTypeOf<AccountStatus>();
     expectTypeOf<Infer<typeof vAdoptReport>>().toEqualTypeOf<AdoptReport>();
     expectTypeOf<Infer<typeof vUsageReport>>().toEqualTypeOf<UsageReport>();
     expectTypeOf<Infer<typeof vUsagePage>>().toEqualTypeOf<UsagePage>();

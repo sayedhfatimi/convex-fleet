@@ -697,6 +697,7 @@ describe("the client's exports", () => {
         "envCredentials",
         "mergeUsage",
         "onEventArgs",
+        "vAccountStatus",
         "vAdoptReport",
         "vAvailability",
         "vCatalogView",

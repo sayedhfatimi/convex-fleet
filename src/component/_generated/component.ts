@@ -887,6 +887,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           incomplete?: string;
           kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
           more: boolean;
+          notConfigured?: true;
           reported: number;
           runId: string;
           startedAt: number;

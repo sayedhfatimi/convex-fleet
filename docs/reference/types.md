@@ -710,6 +710,8 @@ export type SweepReport = {
   incomplete?: string;
   /** Why the run stopped (the credentials, or the provider, refused the listing). */
   failure?: string;
+  /** The run ended because its account has no credentials (`failure` is set when the register still holds rows of the run's kind there that may still exist). */
+  notConfigured?: true;
   /** The first `MAX_REPORT_FINDINGS` findings. */
   findings: SweepFinding[];
   /** The run has more findings than `findings` holds. */
@@ -717,7 +719,7 @@ export type SweepReport = {
 };
 ```
 
-One sweep run, an account and a kind, and what it found, as [`sweepReport`](background.md#sweepreport) returns it. `finishedAt` is absent while it is still listing; `incomplete` says why a listing stopped early, and `failure` why the run stopped. `findings` holds the first [`MAX_REPORT_FINDINGS`](#max_report_findings), and `more` says there were more.
+One sweep run, an account and a kind, and what it found, as [`sweepReport`](background.md#sweepreport) returns it. `finishedAt` is absent while it is still listing; `incomplete` says why a listing stopped early, and `failure` why the run stopped. `notConfigured` is set on a run that ended because its account's `credentials` handle answered `null`, whether it ended quietly or with a `failure`. `findings` holds the first [`MAX_REPORT_FINDINGS`](#max_report_findings), and `more` says there were more.
 
 ### `SweepFinding`
 
@@ -903,6 +905,19 @@ export type AvailabilityCandidate = {
 
 One candidate with what the synced catalog says of it: the provider's stock signal, raw (`null` when unknown or not in the catalog), and the account's limits there. Advisory only.
 
+### `AccountStatus`
+
+```ts
+export type AccountStatus = {
+  id: string;
+  provider: ProviderName;
+  status: "configured" | "notConfigured" | "unchecked";
+  checkedAt?: number;
+};
+```
+
+A declared account and whether it has credentials on this deployment, as the last catalog sync found: `configured`, `notConfigured` (the `credentials` handle answered `null`), or `unchecked` (no catalog sync has reached it yet). `checkedAt` is when that sync ran.
+
 ### `QuotaHeadroom`
 
 ```ts
@@ -1066,6 +1081,7 @@ export type ErrorCode =
   | "CAPACITY"
   | "QUOTA"
   | "CREDENTIALS"
+  | "NOT_CONFIGURED"
   | "VALIDATION"
   | "BOOT_SCRIPT_TOO_LARGE"
   | "PROVIDER";
@@ -1078,7 +1094,8 @@ export type ErrorCode =
 - `NOT_FOUND`: no such row, or the provider has no such resource.
 - `PINNED`: a reserved IP or image rules out where the create would go.
 - `CAPACITY` and `QUOTA`: the provider is out of capacity, or the account is at its limit.
-- `CREDENTIALS`: the `credentials` handle gave nothing usable, or the provider refused the credentials.
+- `CREDENTIALS`: the `credentials` handle threw or answered something unusable, or the provider refused the credentials.
+- `NOT_CONFIGURED`: the `credentials` handle answered `null` for the account: it has no credentials on this deployment.
 - `VALIDATION`: the call can't be served as written.
 - `BOOT_SCRIPT_TOO_LARGE`: the boot script is over the provider's limit.
 - `PROVIDER`: the provider refused for another reason.
@@ -1141,6 +1158,7 @@ export const vSweepReport = v.object({
   reported: v.number(),
   incomplete: v.optional(v.string()),
   failure: v.optional(v.string()),
+  notConfigured: v.optional(v.literal(true)),
   findings: v.array(vSweepFinding),
   more: v.boolean(),
 });
@@ -1193,6 +1211,23 @@ export const vCatalogView = v.object({
 ```
 
 Validates a [`CatalogView`](#catalogview).
+
+### `vAccountStatus`
+
+```ts
+export const vAccountStatus = v.object({
+  id: v.string(),
+  provider: vProviderName,
+  status: v.union(
+    v.literal("configured"),
+    v.literal("notConfigured"),
+    v.literal("unchecked"),
+  ),
+  checkedAt: v.optional(v.number()),
+});
+```
+
+Validates an [`AccountStatus`](#accountstatus).
 
 ### `vAvailability`
 

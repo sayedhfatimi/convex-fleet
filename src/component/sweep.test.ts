@@ -159,6 +159,20 @@ describe("the sweep", () => {
     ]);
   });
 
+  test("a report says whether its run's account had no credentials", async () => {
+    const s = setup();
+    const [id] = await sweep(s);
+    const run = await s.t.run((ctx) => s.fleet.sweepReport(ctx, id as string));
+    expect(run?.notConfigured).toBeUndefined();
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id as string, { notConfigured: true }),
+    );
+    const marked = await s.t.run((ctx) =>
+      s.fleet.sweepReport(ctx, id as string),
+    );
+    expect(marked?.notConfigured).toBe(true);
+  });
+
   test("reports other fleet", async () => {
     const s = setup();
     const theirs = s.fake.seed("server", {

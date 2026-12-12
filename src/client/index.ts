@@ -51,6 +51,7 @@ import { formatCostUnits, parseDuration } from "../shared/units.js";
 export type { CatalogLocation, CatalogType } from "../providers/types.js";
 export type {
   AccountDecl,
+  AccountStatus,
   AdoptFinding,
   AdoptMatch,
   AdoptReport,
@@ -106,6 +107,7 @@ export {
   bootScriptArgs,
   credentialsArgs,
   onEventArgs,
+  vAccountStatus,
   vAdoptReport,
   vAvailability,
   vCatalogView,
