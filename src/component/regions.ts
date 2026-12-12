@@ -69,9 +69,11 @@ export function regionNamed(config: FleetConfig, name: string): RegionDecl {
 }
 
 /**
- * Whether a create refused with `cls` moves to the region's next
- * candidate: only `capacity` or `quota`, and only where the adapter's
- * matcher for that class is proven (`capabilities.failover`).
+ * Whether a create the provider refused with `cls` moves to the region's
+ * next candidate: only `capacity` or `quota`, and only where the adapter's
+ * matcher for that class is proven (`capabilities.failover`). Provider
+ * refusals only: an attempt whose account has no credentials made no call
+ * and fails over regardless (`create` in `calls.ts`).
  */
 export function failsOver(caps: Capabilities, cls: ErrorClass): boolean {
   return (cls === "capacity" || cls === "quota") && caps.failover[cls];

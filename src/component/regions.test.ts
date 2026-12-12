@@ -804,6 +804,57 @@ describe("accounts with no credentials", () => {
     );
     expect(callsOf(s.fake, "servers.create")).toEqual([]);
     expect(createdAt(s.alt)).toEqual(["loc-a/small"]);
+    // The attempt never reached `creating`; the next one points back.
+    expect(
+      script.events.filter((e) => e.type === "status" && e.id === id),
+    ).toEqual([
+      {
+        type: "status",
+        id,
+        status: "failed",
+        previous: "requested",
+        failingOver: true,
+      },
+    ]);
+    expect(
+      script.events.filter((e) => e.type === "status" && e.id === rows[1]?._id),
+    ).toContainEqual(
+      expect.objectContaining({ status: "created", attemptOf: id }),
+    );
+  });
+
+  test("a failover passes over a later candidate recorded not configured", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "alt", location: "loc-a", serverType: "small" },
+      { account: "main", location: "loc-b", serverType: "small" },
+    ]);
+    // The status is recorded after the create was accepted.
+    const id = await inRegion(s);
+    await recorded(s, "alt", false);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    await s.settle();
+    const rows = await servers(s);
+    expect(rows.map((r) => [r.account, r.location, r.status])).toEqual([
+      ["main", "loc-a", "failed"],
+      ["main", "loc-b", "created"],
+    ]);
+    expect(rows[0]?._id).toBe(id);
+    expect(rows[0]?.failure).toContain(
+      "(skipped: candidate 2 (alt/loc-a/small): its account has no credentials (as of the last catalog sync))",
+    );
+    expect(s.alt.calls).toEqual([]);
+  });
+
+  test("a direct create on an account recorded not configured is accepted, and fails NOT_CONFIGURED", async () => {
+    const s = twoProviders(TWO);
+    await recorded(s, "main", false);
+    script.respond = () => null;
+    const id = await s.created();
+    expect(await s.row(id)).toMatchObject({
+      status: "failed",
+      failure: expect.stringMatching(/^NOT_CONFIGURED: /),
+    });
   });
 
   test("a region whose every candidate is recorded not configured refuses NOT_CONFIGURED before any write", async () => {

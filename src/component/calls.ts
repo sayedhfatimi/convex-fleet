@@ -495,7 +495,9 @@ function readOutcome(
  * the kind carries no token). A region create refused on `capacity` or
  * `quota`, where the adapter's matcher for it is proven, fails over: its
  * row fails and the next candidate's row is written and queued
- * (`resources.failOver`). An ambiguous outcome never fails over.
+ * (`resources.failOver`). So does a region attempt whose account has no
+ * credentials (`NOT_CONFIGURED`), whatever the matchers, since no
+ * provider call was made. An ambiguous outcome never fails over.
  */
 export const createServer = internalAction({
   args: vCreateJob,
