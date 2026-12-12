@@ -235,7 +235,8 @@ export const accountStatus = query({
  * users only the providers whose accounts have credentials on this
  * deployment. An account with none is skipped quietly by the catalog sync
  * and the sweep. The status is as of the last catalog sync, so an account
- * given keys is offered once the next sync has run.
+ * given keys is offered once the next sync has run, and after a first
+ * deploy nothing is offered until one has: run `syncCatalog` once then.
  */
 export const offeredProviders = query({
   args: {},
@@ -445,8 +446,9 @@ export const scopedCredentials = internalQuery({
  * Credentials from the app's own secret store, over the network: an action
  * handle, declared as `credentials: { action: internal.readmeExamples.vaultCredentials }`.
  * The store having no entry for the account answers `null` (it has no
- * credentials here); any other failure throws, so an outage of the store
- * is never taken for accounts with no credentials.
+ * credentials here), so the store must answer 404 for that only; any other
+ * failure throws, so an outage of the store is never taken for accounts
+ * with no credentials.
  */
 export const vaultCredentials = internalAction({
   args: credentialsArgs,

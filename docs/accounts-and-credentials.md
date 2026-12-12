@@ -123,8 +123,9 @@ A handle may be an action, for credentials fetched from a secret store or minted
  * Credentials from the app's own secret store, over the network: an action
  * handle, declared as `credentials: { action: internal.readmeExamples.vaultCredentials }`.
  * The store having no entry for the account answers `null` (it has no
- * credentials here); any other failure throws, so an outage of the store
- * is never taken for accounts with no credentials.
+ * credentials here), so the store must answer 404 for that only; any other
+ * failure throws, so an outage of the store is never taken for accounts
+ * with no credentials.
  */
 export const vaultCredentials = internalAction({
   args: credentialsArgs,
@@ -151,7 +152,7 @@ Every provider call already runs in an action, so an action handle costs one mor
 
 An app can declare every provider it may use once and give keys to only some of them on each deployment. An account whose `credentials` handle answers `null` has no credentials here (since 0.4.0):
 
-- **The catalog and quota syncs skip it quietly:** no failure, no warning, and nothing in its catalog is written or removed. A catalog synced while it had credentials is kept, and [`catalog`](reference/catalog.md#catalog) and [`availability`](reference/catalog.md#availability) still return it.
+- **The catalog and quota syncs skip it quietly:** no failure and no "stopped" warning (one log line when its status changes, below), and nothing in its catalog is written or removed. A catalog synced while it had credentials is kept, and [`catalog`](reference/catalog.md#catalog) and [`availability`](reference/catalog.md#availability) still return it.
 - **Its status is recorded at every catalog sync**, and [`accounts`](reference/catalog.md#accounts) returns it for every declared account: `configured`, `notConfigured`, or `unchecked` before any sync has reached it. One log line is written when it changes from or to `notConfigured`. A handle that throws records nothing. The status is read from the catalog sync only, and it can lag by one sync interval.
 - **The sweep is quiet only when that is safe.** A run on the account ends with no failure and no findings when the register holds no row of the run's kind there that may still exist (a live row, or an ended one whose resource a sweep still listed). Otherwise it ends with a `failure` naming the account and the count. Either way its report has `notConfigured: true` ([The sweep](the-sweep.md#an-account-with-no-credentials)). Resources with no row at all can't be counted, so a quiet sweep can't see them.
 - **A region create passes over its candidates** recorded `notConfigured`, and an attempt that meets `null` when it runs fails over to the next candidate ([Regions and failover](regions-and-failover.md#what-is-passed-over)).
@@ -159,7 +160,7 @@ An app can declare every provider it may use once and give keys to only some of 
 
 What stays loud, because those resources may still exist: `tick` keeps looking up `unknown` rows (a `failure` on the row each time), retries `deleting` rows every 15 minutes with a `deleteStuck` event and a warning, polls pending images, and backs off firewall updates with a warning; the sweep's orphan deletes are reported `refused`.
 
-A job carrying another deployment's fleet id ([The fleet id check](#the-fleet-id-check)) gets `null` too, so it is skipped the same way: only explicit calls and the account status show it. After a data import, an account can read `notConfigured` until the next catalog sync, and a region create passes over its candidates meanwhile.
+A job carrying another deployment's fleet id ([The fleet id check](#the-fleet-id-check)) gets `null` too, so it is skipped the same way: in the background it goes quiet wherever an account with no credentials would, and explicit calls and the account status show it. After a data import, an account can read `notConfigured` until the next catalog sync, and a region create passes over its candidates meanwhile.
 
 `null` is per account, not per purpose: a handle that can serve some purposes but not others throws for the rest, so an account is never half configured.
 
@@ -171,7 +172,8 @@ To offer users only the providers that have credentials on this deployment:
  * users only the providers whose accounts have credentials on this
  * deployment. An account with none is skipped quietly by the catalog sync
  * and the sweep. The status is as of the last catalog sync, so an account
- * given keys is offered once the next sync has run.
+ * given keys is offered once the next sync has run, and after a first
+ * deploy nothing is offered until one has: run `syncCatalog` once then.
  */
 export const offeredProviders = query({
   args: {},

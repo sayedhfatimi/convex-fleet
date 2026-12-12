@@ -52,7 +52,7 @@ A server's row moves through these statuses ([`ResourceStatus`](reference/types.
 - `created`: the provider made the server; the row has its provider id, its address and its observed state. On GCP the provider id is `<zone>/<name>` (`us-central1-a/web-1-cf-…`), and a create waits until Google's operation reports the instance made, up to about four minutes.
 - `booted`: the server called its booted URL ([Boot scripts](boot-scripts.md)).
 - `unknown`: the provider may have made it, but its reply was lost. A create is never blindly retried: [`tick`](reference/background.md#tick) looks the server up by the row's token a minute later and every minute after, and the row becomes `created` when it is found. One never found is `failed` once the sweep's grace (an hour by default) has passed. A GCP create still running when its wait runs out comes here too, and is found by its token once Google has made it.
-- `failed`: the provider refused it (the row's `failure` says why), or its credentials were refused, or its boot script was too large. Nothing bills.
+- `failed`: the provider refused it (the row's `failure` says why), or its credentials were refused or its account has none (`NOT_CONFIGURED`), or its boot script was too large. Nothing bills.
 - `deleting`, then `deleted`.
 
 Every change raises a `status` event ([Events](events.md)).
@@ -159,4 +159,4 @@ export const remove = internalMutation({
 
 ## Errors
 
-Calls throw [`FleetError`](reference/types.md#fleeterror), whose `data.code` says which case it is: `NO_FLEET_ID` without a fleet id, `VALIDATION` for a create that can't be served as written (an undeclared account, region, firewall or key set, a bad name), `CAPABILITY` (with `data.capability`) for something the provider can't do, `PINNED` for a create its reserved IP or image rules out, `PROTECTED` for a delete of a protected row, and `NOT_FOUND` for an id that names no row. What the provider refuses later, in the background, lands on the row's `failure` and in a `status` event, never as a throw.
+Calls throw [`FleetError`](reference/types.md#fleeterror), whose `data.code` says which case it is: `NO_FLEET_ID` without a fleet id, `VALIDATION` for a create that can't be served as written (an undeclared account, region, firewall or key set, a bad name), `CAPABILITY` (with `data.capability`) for something the provider can't do, `PINNED` for a create its reserved IP or image rules out, `NOT_CONFIGURED` for a region create whose candidates' accounts have no credentials (as of the last catalog sync), `PROTECTED` for a delete of a protected row, and `NOT_FOUND` for an id that names no row. What the provider refuses later, in the background, lands on the row's `failure` and in a `status` event, never as a throw.

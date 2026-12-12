@@ -501,7 +501,7 @@ export type SweepReport = {
   reported: number;
   /** Why the listing stopped early; missing resources weren't looked for. */
   incomplete?: string;
-  /** Why the run stopped (the credentials, or the provider, refused the listing). */
+  /** Why the run stopped: the credentials or the provider refused the listing, or its account has no credentials while the register holds rows there that may still exist. */
   failure?: string;
   /** The run ended because its account has no credentials (`failure` is set when the register still holds rows of the run's kind there that may still exist). */
   notConfigured?: true;

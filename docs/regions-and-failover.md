@@ -64,7 +64,7 @@ It returns the first attempt's id. That is the id your app keeps: [`get`](refere
 
 ## What fails over
 
-Each candidate is tried in order. The create moves to the next candidate only when the provider refuses it for **capacity** or **quota**, and only on a provider whose adapter declares it can tell those refusals apart (`failover.capacity` and `failover.quota`):
+Each candidate is tried in order. The create moves to the next candidate when the provider refuses it for **capacity** or **quota**, and only on a provider whose adapter declares it can tell those refusals apart (`failover.capacity` and `failover.quota`):
 
 - **Hetzner and AWS**: their adapters classify capacity and quota refusals from each provider's reference and field evidence, so both fail over. Their live tests provoked none of these codes, so they rest on the documentation ([Verified live](verified-live.md)).
 - **Vultr, Linode and DigitalOcean** document none. Their live tests recorded one capacity refusal each (a type or region the location can't take), so capacity fails over there. Quota refusals were not recorded, so a quota refusal there is final and never fails over (`failover.quota` is `false` in [Providers](providers/README.md#the-capability-matrix)).

@@ -85,7 +85,7 @@ export const sweepFindings = internalQuery({
 
 - `finishedAt` is set once the run has listed everything and checked for missing rows. An orphan's delete lands after that, asynchronously, and its finding is written when it does.
 - `incomplete` says why a listing stopped early (a page cap, a repeated cursor). Missing resources weren't looked for on that run.
-- `failure` says why a run stopped: the credentials or the provider refused the listing.
+- `failure` says why a run stopped: the credentials or the provider refused the listing, or its account has no credentials while the register holds rows there that may still exist.
 - `notConfigured` is set on a run that ended because its account has no credentials (below).
 
 ## An account with no credentials
