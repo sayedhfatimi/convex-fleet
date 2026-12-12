@@ -10,6 +10,7 @@ import { type Auth, paginationOptsValidator } from "convex/server";
 import { ConvexError, v } from "convex/values";
 import {
   type AccountDecl,
+  type AccountStatus,
   type AdoptReport,
   type Availability,
   type CredentialPurpose,
@@ -25,6 +26,7 @@ import {
   type UsageCursor,
   type UsagePage,
   type UsageReport,
+  vAccountStatus,
   vAdoptReport,
   vAvailability,
   vResourceInfo,
@@ -212,6 +214,18 @@ export const euAvailability = query({
   returns: vAvailability,
   handler: async (ctx): Promise<Availability> => {
     return await fleet.availability(ctx, { region: "eu" });
+  },
+});
+
+/**
+ * Every declared account, with whether the last catalog sync found
+ * credentials for it, for an app that offers only those that have them.
+ */
+export const accountStatus = query({
+  args: {},
+  returns: v.array(vAccountStatus),
+  handler: async (ctx): Promise<AccountStatus[]> => {
+    return await fleet.accounts(ctx);
   },
 });
 

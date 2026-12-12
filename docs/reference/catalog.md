@@ -138,6 +138,44 @@ export const euAvailability = query({
 
 **See also:** [Availability](../regions-and-failover.md#availability), [Stock and limits](../catalog-and-prices.md#stock-and-limits).
 
+## `accounts`
+
+```ts
+accounts(ctx: QueryCtx | MutationCtx | ActionCtx): Promise<AccountStatus[]>;
+```
+
+Every declared account, in the order the options declare them, with whether it has credentials on this deployment, as the last catalog sync found. It works from a query (reactively), a mutation or an action.
+
+**Parameters:**
+
+- `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
+
+**Returns:** `Promise<AccountStatus[]>` ([`AccountStatus`](types.md#accountstatus)): each account's id and provider, its `status` (`configured`, `notConfigured` when its `credentials` handle answered `null`, or `unchecked` before any catalog sync has reached it), and `checkedAt`, when that sync ran.
+
+**Behaviour:**
+
+- The status is recorded by each catalog sync, so it can lag by one sync interval: an account given keys reads `notConfigured` until the next sync, and one whose keys go reads `configured` until then. A create stays authoritative.
+- An account's catalog synced while it had credentials is kept when its keys go, and `catalog` and `availability` still return it: filter by this status to offer only accounts that have credentials.
+- A handle that throws records nothing, so the status stays as it was.
+
+**Example:**
+
+```ts
+/**
+ * Every declared account, with whether the last catalog sync found
+ * credentials for it, for an app that offers only those that have them.
+ */
+export const accountStatus = query({
+  args: {},
+  returns: v.array(vAccountStatus),
+  handler: async (ctx): Promise<AccountStatus[]> => {
+    return await fleet.accounts(ctx);
+  },
+});
+```
+
+**See also:** [`AccountStatus`](types.md#accountstatus).
+
 ## `capabilities`
 
 ```ts

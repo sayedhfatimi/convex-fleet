@@ -187,6 +187,25 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
       >;
     };
     catalog: {
+      accounts: FunctionReference<
+        "query",
+        "internal",
+        {
+          accounts: Array<{
+            id: string;
+            provider:
+              "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
+          }>;
+        },
+        Array<{
+          checkedAt?: number;
+          id: string;
+          provider:
+            "hetzner" | "aws" | "vultr" | "linode" | "digitalocean" | "gcp";
+          status: "configured" | "notConfigured" | "unchecked";
+        }>,
+        Name
+      >;
       availability: FunctionReference<
         "query",
         "internal",

@@ -1,5 +1,6 @@
 import type { FunctionReference, PublicHttpAction } from "convex/server";
 import type {
+  AccountStatus,
   AdoptInput,
   AdoptReport,
   Availability,
@@ -60,6 +61,7 @@ interface FleetMethods {
   syncCatalog(ctx: MutationCtx | ActionCtx): Promise<void>;
   catalog(ctx: QueryCtx | MutationCtx | ActionCtx, input?: CatalogQuery): Promise<CatalogView>;
   availability(ctx: QueryCtx | MutationCtx | ActionCtx, input: { region: string }): Promise<Availability>;
+  accounts(ctx: QueryCtx | MutationCtx | ActionCtx): Promise<AccountStatus[]>;
   capabilities(provider: ProviderName): Capabilities;
 }
 

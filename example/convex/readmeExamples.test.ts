@@ -292,6 +292,15 @@ describe("the docs' samples against the fake", () => {
         currency: "EUR",
       }),
     ).toEqual({ account: "hetzner-main", type: "cx32", hourly: "0.0110" });
+    expect(
+      (await t.query(api.readmeExamples.accountStatus, {})).map((a) => [
+        a.id,
+        a.provider,
+      ]),
+    ).toEqual([
+      ["hetzner-main", "hetzner"],
+      ["aws-main", "aws"],
+    ]);
     const availability = await t.query(api.readmeExamples.euAvailability, {});
     expect(availability.candidates.map((c) => c.available)).toEqual([
       true,

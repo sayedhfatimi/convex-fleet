@@ -38,6 +38,7 @@ export const FLEET_MEMBERS = [
   "syncCatalog",
   "catalog",
   "availability",
+  "accounts",
   "capabilities",
 ] as const;
 
@@ -86,6 +87,7 @@ export const CONTEXTS = {
   syncCatalog: "mutation or action",
   catalog: "query, mutation or action",
   availability: "query, mutation or action",
+  accounts: "query, mutation or action",
   capabilities: "no ctx",
 } as const;
 

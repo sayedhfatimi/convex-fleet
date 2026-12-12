@@ -19,6 +19,7 @@ import {
 import { canonical, sha256Hex } from "../shared/hash.js";
 import { assertFleetId, BOOT_TOKEN, GCP_NAME } from "../shared/tokens.js";
 import {
+  type AccountStatus,
   type AdoptMatch,
   type AdoptReport,
   type Availability,
@@ -923,6 +924,22 @@ export class Fleet {
     return await asQuery(ctx).runQuery(this.component.catalog.availability, {
       region: region.name,
       candidates,
+    });
+  }
+
+  /**
+   * Every declared account, in the options' order, with whether the last
+   * catalog sync found credentials for it: `configured`, `notConfigured`
+   * (its `credentials` handle answered `null`), or `unchecked` (no catalog
+   * sync has reached it yet), and when that sync ran. It can lag by one
+   * sync interval. Use it to offer only accounts that have credentials.
+   */
+  async accounts(ctx: RunQueryCtx): Promise<AccountStatus[]> {
+    return await asQuery(ctx).runQuery(this.component.catalog.accounts, {
+      accounts: this.options.accounts.map(({ id, provider }) => ({
+        id,
+        provider,
+      })),
     });
   }
 

@@ -40,6 +40,7 @@ Each method of `Fleet` takes a Convex `ctx` as its first argument, except `boote
 | `syncCatalog`      | mutation or action        |
 | `catalog`          | query, mutation or action |
 | `availability`     | query, mutation or action |
+| `accounts`         | query, mutation or action |
 | `capabilities`     | no ctx                    |
 
 No method calls a provider in the caller's transaction: creates, deletes, power changes, listings and syncs are queued on the component's work pools and run in the background, so they work from a mutation.
@@ -76,7 +77,7 @@ Each entry is a heading with the bare public name, such as `createServer`, `opti
 - [The register](register.md): `get`, `list`, `usage`, `usagePage` and `mergeUsage`.
 - [Background work](background.md): `bootedHandler`, `tick`, `sweep` and `sweepReport`.
 - [Adoption](adoption.md): `adopt` and `adoptReport`.
-- [Catalog and availability](catalog.md): `syncCatalog`, `catalog`, `availability` and `capabilities`.
+- [Catalog and availability](catalog.md): `syncCatalog`, `catalog`, `availability`, `accounts` and `capabilities`.
 - [Hooks](hooks.md): the `credentials`, `bootScript` and `onEvent` options, `envCredentials`, and the argument validators `credentialsArgs`, `bootScriptArgs` and `onEventArgs`.
 - [Types](types.md): every exported type, `FleetError`, the return validators and the constants.
 - [Testing](testing.md): `register`, the default export, and the fake provider of `@sayedhfatimi/convex-fleet/test`.

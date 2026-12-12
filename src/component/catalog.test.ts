@@ -580,6 +580,57 @@ describe("an account with no credentials", () => {
   });
 });
 
+describe("accounts()", () => {
+  test("every declared account in config order: unchecked, then as the last catalog sync found it", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const s = setup({
+      options: {
+        accounts: [
+          { id: "spare", provider: "hetzner" },
+          { id: "main", provider: "hetzner" },
+          { id: "old", provider: "hetzner" },
+        ],
+      },
+    });
+    const accounts = () => s.t.run((ctx) => s.fleet.accounts(ctx));
+    expect(await accounts()).toEqual([
+      { id: "spare", provider: "hetzner", status: "unchecked" },
+      { id: "main", provider: "hetzner", status: "unchecked" },
+      { id: "old", provider: "hetzner", status: "unchecked" },
+    ]);
+    script.respond = (call) =>
+      call.account === "spare" ? null : { token: "a-token" };
+    await sync(s);
+    // A row from before 0.4.0 has no status: unchecked.
+    await s.inComponent(async (c) => {
+      const row = (await c.db.query("catalogSyncs").collect()).find(
+        (r) => r.account === "old",
+      );
+      await c.db.patch(row?._id as string, {
+        configured: undefined,
+        checkedAt: undefined,
+      });
+    });
+    const got = await accounts();
+    expect(got).toEqual([
+      {
+        id: "spare",
+        provider: "hetzner",
+        status: "notConfigured",
+        checkedAt: expect.any(Number),
+      },
+      {
+        id: "main",
+        provider: "hetzner",
+        status: "configured",
+        checkedAt: expect.any(Number),
+      },
+      { id: "old", provider: "hetzner", status: "unchecked" },
+    ]);
+    expect(got[1]?.checkedAt).toBeGreaterThanOrEqual(NOW);
+  });
+});
+
 describe("account status of a row from before 0.4.0", () => {
   test("a row with no status logs nothing when configured, and once when not", async () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
