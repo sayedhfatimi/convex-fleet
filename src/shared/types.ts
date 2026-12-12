@@ -688,7 +688,7 @@ export type Availability = {
  * A declared account and whether it has credentials on this deployment, as
  * the last catalog sync found: `configured`, `notConfigured` (the
  * `credentials` handle answered `null`), or `unchecked` (no catalog sync
- * has reached it yet). `checkedAt` is when that sync ran.
+ * from 0.4.0 on has reached it yet). `checkedAt` is when that sync ran.
  */
 export type AccountStatus = {
   id: string;

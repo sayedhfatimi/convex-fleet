@@ -916,7 +916,7 @@ export type AccountStatus = {
 };
 ```
 
-A declared account and whether it has credentials on this deployment, as the last catalog sync found: `configured`, `notConfigured` (the `credentials` handle answered `null`), or `unchecked` (no catalog sync has reached it yet). `checkedAt` is when that sync ran.
+A declared account and whether it has credentials on this deployment, as the last catalog sync found: `configured`, `notConfigured` (the `credentials` handle answered `null`), or `unchecked` (no catalog sync from 0.4.0 on has reached it yet, as for an account last synced by 0.3.x). `checkedAt` is when that sync ran.
 
 ### `QuotaHeadroom`
 

@@ -931,7 +931,7 @@ export class Fleet {
    * Every declared account, in the options' order, with whether the last
    * catalog sync found credentials for it: `configured`, `notConfigured`
    * (its `credentials` handle answered `null`), or `unchecked` (no catalog
-   * sync has reached it yet), and when that sync ran. It can lag by one
+   * sync from 0.4.0 on has reached it yet), and when that sync ran. It can lag by one
    * sync interval. Use it to offer only accounts that have credentials.
    */
   async accounts(ctx: RunQueryCtx): Promise<AccountStatus[]> {

@@ -1076,40 +1076,6 @@ export const read = query({
  * catalog has no signal, or no such type there), and the account's synced
  * limits there and account-wide, with their headroom.
  */
-/**
- * Each declared account the client passes, in its order, with whether the
- * last catalog sync found credentials for it (`configured`,
- * `notConfigured`), and when; `unchecked` for one no sync has recorded.
- */
-export const accounts = query({
-  args: {
-    accounts: v.array(v.object({ id: v.string(), provider: vProviderName })),
-  },
-  returns: v.array(vAccountStatus),
-  handler: async (ctx, { accounts }): Promise<AccountStatus[]> => {
-    const out: AccountStatus[] = [];
-    for (const { id, provider } of accounts) {
-      const row = await ctx.db
-        .query("catalogSyncs")
-        .withIndex("by_account", (q) => q.eq("account", id))
-        .first();
-      if (row?.configured === undefined) {
-        out.push({ id, provider, status: "unchecked" });
-      } else {
-        out.push(
-          defined({
-            id,
-            provider,
-            status: row.configured ? "configured" : "notConfigured",
-            checkedAt: row.checkedAt,
-          }),
-        );
-      }
-    }
-    return out;
-  },
-});
-
 export const availability = query({
   args: {
     region: v.string(),
@@ -1163,6 +1129,40 @@ export const availability = query({
         available: at?.available ?? null,
         quotas,
       });
+    }
+    return out;
+  },
+});
+
+/**
+ * Each declared account the client passes, in its order, with whether the
+ * last catalog sync found credentials for it (`configured`,
+ * `notConfigured`), and when; `unchecked` for one no sync has recorded.
+ */
+export const accounts = query({
+  args: {
+    accounts: v.array(v.object({ id: v.string(), provider: vProviderName })),
+  },
+  returns: v.array(vAccountStatus),
+  handler: async (ctx, { accounts }): Promise<AccountStatus[]> => {
+    const out: AccountStatus[] = [];
+    for (const { id, provider } of accounts) {
+      const row = await ctx.db
+        .query("catalogSyncs")
+        .withIndex("by_account", (q) => q.eq("account", id))
+        .first();
+      if (row?.configured === undefined) {
+        out.push({ id, provider, status: "unchecked" });
+      } else {
+        out.push(
+          defined({
+            id,
+            provider,
+            status: row.configured ? "configured" : "notConfigured",
+            checkedAt: row.checkedAt,
+          }),
+        );
+      }
     }
     return out;
   },

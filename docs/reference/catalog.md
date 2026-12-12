@@ -150,11 +150,11 @@ Every declared account, in the order the options declare them, with whether it h
 
 - `ctx` (`QueryCtx | MutationCtx | ActionCtx`), required.
 
-**Returns:** `Promise<AccountStatus[]>` ([`AccountStatus`](types.md#accountstatus)): each account's id and provider, its `status` (`configured`, `notConfigured` when its `credentials` handle answered `null`, or `unchecked` before any catalog sync has reached it), and `checkedAt`, when that sync ran.
+**Returns:** `Promise<AccountStatus[]>` ([`AccountStatus`](types.md#accountstatus)): each account's id and provider, its `status` (`configured`, `notConfigured` when its `credentials` handle answered `null`, or `unchecked` before any catalog sync from 0.4.0 on has reached it), and `checkedAt`, when that sync ran.
 
 **Behaviour:**
 
-- The status is recorded by each catalog sync, so it can lag by one sync interval: an account given keys reads `notConfigured` until the next sync, and one whose keys go reads `configured` until then. A create stays authoritative.
+- The status is recorded by each catalog sync, so it can lag by one sync interval: an account given keys reads `notConfigured` until the next sync, and one whose keys go reads `configured` until then. Meanwhile a create that names the account still tries it, and a region create passes over an account recorded `notConfigured`. After a data import from another deployment, an account can read `notConfigured` until the next sync.
 - An account's catalog synced while it had credentials is kept when its keys go, and `catalog` and `availability` still return it: filter by this status to offer only accounts that have credentials.
 - A handle that throws records nothing, so the status stays as it was.
 
