@@ -873,6 +873,35 @@ describe("accounts with no credentials", () => {
     expect(await s.rows("resources")).toEqual(before);
   });
 
+  test("a candidate that can never take the create reports that, not its missing credentials", async () => {
+    const web: FirewallDecl = {
+      name: "web",
+      inbound: [],
+      outbound: [{ protocol: "tcp", sources: ["0.0.0.0/0"] }],
+    };
+    const s = setup({
+      capabilities: { firewalls: { attach: "atCreate", outbound: false } },
+      options: {
+        firewalls: [web],
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    await recorded(s, "main", false);
+    const refused = inRegion(s, { firewalls: ["web"] });
+    await expect(refused).rejects.toMatchObject({
+      data: { code: "CAPABILITY", capability: "firewalls.outbound" },
+    });
+    const message = await refused.catch((e) => String(e.data?.message));
+    expect(message).not.toContain("no credentials");
+  });
+
   test("with no status recorded, each attempt fails over until none is left", async () => {
     const s = twoProviders(TWO);
     script.respond = () => null;

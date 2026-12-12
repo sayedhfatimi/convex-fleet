@@ -171,10 +171,11 @@ export async function assertCatalogLocation(
  * The candidates from `from` on that can take this create, in order, with
  * the ones passed over. A candidate the pins rule out is filtered
  * (`pinned` counts them); one that can't take the create is skipped: a
- * pinned image not available there yet, an account the last catalog sync
- * found with no credentials (`NOT_CONFIGURED`), a capability its provider
- * lacks (outbound firewall rules, or `outbound: []` where it can't deny
- * all outbound), or a location that takes no boot script.
+ * pinned image not available there yet, a capability its provider lacks
+ * (outbound firewall rules, or `outbound: []` where it can't deny all
+ * outbound), a location that takes no boot script, or, checked last, an
+ * account the last catalog sync found with no credentials
+ * (`NOT_CONFIGURED`).
  * A candidate left by the pins with no image to use (the create names
  * none, nor does it) is a config error, not a skip: `VALIDATION`.
  */
@@ -218,18 +219,6 @@ export async function candidates(
       });
       continue;
     }
-    const status = await ctx.db
-      .query("catalogSyncs")
-      .withIndex("by_account", (q) => q.eq("account", account.id))
-      .first();
-    if (status?.configured === false) {
-      skipped.push({
-        index,
-        code: "NOT_CONFIGURED",
-        reason: `${at}: its account has no credentials (as of the last catalog sync)`,
-      });
-      continue;
-    }
     const caps = adapterFor(account.provider).capabilities;
     const missing = lacking(caps, {
       firewalls: ask.firewalls,
@@ -253,6 +242,20 @@ export async function candidates(
         index,
         code: "VALIDATION",
         reason: `${at}: the location takes no boot script`,
+      });
+      continue;
+    }
+    // Last: a candidate that can never take the create says so, whatever
+    // its credentials.
+    const status = await ctx.db
+      .query("catalogSyncs")
+      .withIndex("by_account", (q) => q.eq("account", account.id))
+      .first();
+    if (status?.configured === false) {
+      skipped.push({
+        index,
+        code: "NOT_CONFIGURED",
+        reason: `${at}: its account has no credentials (as of the last catalog sync)`,
       });
       continue;
     }

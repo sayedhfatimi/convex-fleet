@@ -81,7 +81,7 @@ Before any write, the create leaves out the candidates that can't take it, witho
 - a candidate whose provider lacks what the create needs: firewalls, outbound firewall rules, denying all outbound (`outbound: []` on Hetzner and Vultr), SSH keys, reserved IPs or images;
 - a candidate whose location takes no boot script, where the provider's boot scripts depend on the location (Linode and DigitalOcean) and the app has a `bootScript` handle. The catalog says which locations take one, so this needs a synced catalog; a location the catalog hasn't synced yet is tried, and the provider decides;
 - a candidate where the create's image is still pending ([Images](images.md#an-image-pins-a-create));
-- a candidate whose account the last catalog sync found with no credentials (`NOT_CONFIGURED`). This is as of that sync, so it can lag by one sync interval: an account given keys is passed over until the next sync, and one whose keys went is tried, and its attempt fails over as above.
+- a candidate whose account the last catalog sync found with no credentials (`NOT_CONFIGURED`). It is checked last, so a candidate that could never take the create says why (a capability, a boot script) instead. This is as of that sync, so it can lag by one sync interval: an account given keys is passed over until the next sync, and one whose keys went is tried, and its attempt fails over as above.
 
 A GCP candidate is not passed over for a server name it can't take: GCP names start with a letter, so a create whose `name` starts with a digit fails on the first GCP candidate it reaches with `VALIDATION`, which ends the create. Start names with a letter in regions with GCP candidates.
 
