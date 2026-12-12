@@ -948,10 +948,11 @@ async function plan(
  * `onFailure` with a scrubbed reason: the credentials callback failing,
  * the adapter's refusal (`FleetError`), or a provider class `op` doesn't
  * retry. An account with no credentials (`NOT_CONFIGURED`) ends in
- * `onNotConfigured` instead, where the caller gives one (background work
- * that skips such an account quietly). A class it retries is thrown (scrubbed) for the pool, or queued
- * again for a `Retry-After` through `requeue`; anything else is thrown,
- * scrubbed, for the pool to retry.
+ * `onNotConfigured` instead, where the caller gives one (background
+ * work that skips such an account quietly). A class it retries is
+ * thrown (scrubbed) for the pool, or queued again for a `Retry-After`
+ * through `requeue`; anything else is thrown, scrubbed, for the pool to
+ * retry.
  */
 export async function runOwned(
   ctx: ActionCtx,
