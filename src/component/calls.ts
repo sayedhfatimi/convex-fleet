@@ -166,11 +166,28 @@ export async function enqueueResolve(
   runAfter?: number,
   refresh?: RefreshStamp,
 ): Promise<void> {
-  await poolFor(provider).enqueueAction(ctx, internal.reconcile.resolve, job, {
-    retry: RETRY_BEHAVIOR.read,
-    ...refreshDone(job, refresh),
-    ...(runAfter === undefined ? {} : { runAfter }),
-  });
+  await poolFor(provider).enqueueAction(
+    ctx,
+    internal.reconcile.resolve,
+    readJob(job, refresh),
+    {
+      retry: RETRY_BEHAVIOR.read,
+      ...refreshDone(job, refresh),
+      ...(runAfter === undefined ? {} : { runAfter }),
+    },
+  );
+}
+
+/**
+ * A job that also serves a `refresh` (`resolve`, `refreshImage`) carries
+ * its stamp (`readQueuedAt`), so its refusals follow a read's rules.
+ */
+export const vReadJob = { ...vJob, readQueuedAt: v.optional(v.number()) };
+
+function readJob(job: Job, refresh: RefreshStamp | undefined) {
+  return refresh === undefined
+    ? job
+    : { ...job, readQueuedAt: refresh.queuedAt };
 }
 
 /** A `refresh`'s stamp on the row (`refreshQueuedAt`), which its read's `onComplete` clears. */
@@ -280,11 +297,16 @@ export async function enqueueRefresh(
   runAfter?: number,
   refresh?: RefreshStamp,
 ): Promise<void> {
-  await poolFor(provider).enqueueAction(ctx, internal.calls.refreshImage, job, {
-    retry: RETRY_BEHAVIOR.read,
-    ...refreshDone(job, refresh),
-    ...(runAfter === undefined ? {} : { runAfter }),
-  });
+  await poolFor(provider).enqueueAction(
+    ctx,
+    internal.calls.refreshImage,
+    readJob(job, refresh),
+    {
+      retry: RETRY_BEHAVIOR.read,
+      ...refreshDone(job, refresh),
+      ...(runAfter === undefined ? {} : { runAfter }),
+    },
+  );
 }
 
 /** A delete: retried while the provider is busy, throttled or failing; `deleteDone` takes over when the retries run out. */
@@ -1142,9 +1164,10 @@ export const copyImage = internalAction({
  * Queued by `reconcile.tick` while an image is pending.
  */
 export const refreshImage = internalAction({
-  args: vJob,
+  args: vReadJob,
   returns: v.null(),
-  handler: async (ctx, job) => {
+  handler: async (ctx, { readQueuedAt, ...job }) => {
+    const readAt = Date.now();
     const loaded = await ctx.runQuery(internal.resources.load, job);
     if (loaded === null) return null;
     const { row, config } = loaded;
@@ -1160,9 +1183,24 @@ export const refreshImage = internalAction({
       {
         purpose: "read",
         op: "read",
-        requeue: (runAfter) => enqueueRefresh(ctx, row.provider, job, runAfter),
+        requeue: async (runAfter) => {
+          if (readQueuedAt === undefined) {
+            await enqueueRefresh(ctx, row.provider, job, runAfter);
+          } else {
+            await ctx.runMutation(internal.resources.requeueRead, {
+              ...job,
+              queuedAt: readQueuedAt,
+              runAfter,
+              via: "image",
+            });
+          }
+        },
         onFailure: (reason) =>
-          ctx.runMutation(internal.resources.noteFailure, { ...job, reason }),
+          ctx.runMutation(internal.resources.noteFailure, {
+            ...job,
+            reason,
+            ...(readQueuedAt === undefined ? {} : { readQueuedAt, readAt }),
+          }),
       },
       async (actx) => {
         const image = await images.get(actx, providerId, row.location);
@@ -1264,6 +1302,7 @@ export const read = internalAction({
   args: { ...vJob, queuedAt: v.number() },
   returns: v.null(),
   handler: async (ctx, { queuedAt, ...job }) => {
+    const startedAt = Date.now();
     const loaded = await ctx.runQuery(internal.resources.load, job);
     if (loaded === null) return null;
     const { row, config } = loaded;
@@ -1293,6 +1332,7 @@ export const read = internalAction({
             ...job,
             reason,
             readQueuedAt: queuedAt,
+            readAt: startedAt,
           }),
       },
       async (actx, secrets) => {

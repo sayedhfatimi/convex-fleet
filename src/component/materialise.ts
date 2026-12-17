@@ -480,6 +480,7 @@ async function toDeclaration(
         refusedDeclHash: undefined,
         failure: undefined,
         updateFailure: undefined,
+        readFailure: undefined,
         updateFailures: undefined,
         updateFailedAt: undefined,
         nextCheckAt: undefined,
@@ -552,6 +553,7 @@ async function shedRefusals(
   if (shed || legacy) {
     patch.failure = undefined;
     patch.updateFailure = undefined;
+    patch.readFailure = undefined;
   }
   if (staleFailures(row)) {
     patch.updateFailures = undefined;
@@ -771,6 +773,7 @@ export const setDeclHash = internalMutation({
         : {
             failure: undefined,
             updateFailure: undefined,
+            readFailure: undefined,
             refusedDeclHash: undefined,
           }),
     });

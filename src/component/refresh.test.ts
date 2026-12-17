@@ -31,11 +31,37 @@ const refresh = (s: Setup, id: string) =>
 const info = (s: Setup, id: string) => s.t.run((ctx) => s.fleet.get(ctx, id));
 
 /** A created server, past the consistency window. */
-async function settled(s: Setup, name = "web-1") {
-  const id = await s.created({ name });
+async function settled(
+  s: Setup,
+  name = "web-1",
+  input: Record<string, unknown> = {},
+) {
+  const id = await s.created({ name, ...input });
   await s.advance(2 * MINUTE);
   const providerId = (await s.row(id))?.providerId as string;
   return { id, providerId };
+}
+
+/**
+ * The `web` firewall's rules redeclared and their update refused (expired
+ * credentials): backing off, the refusal on the row (`updateFailed`).
+ */
+async function refuseUpdate(s: Setup, fwId: string): Promise<string> {
+  const changed = s.makeFleet({
+    firewalls: [
+      {
+        name: "web",
+        inbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+      },
+    ],
+  });
+  s.fake.fail("firewalls.update", 1, FAKE_ERRORS.credentials);
+  await s.t.run((ctx) => changed.tick(ctx));
+  await s.settle(10 * SECOND);
+  const row = await s.row(fwId);
+  expect(row?.updateFailure).toBe(row?.failure);
+  expect(row?.nextCheckAt).toBeGreaterThan(Date.now());
+  return row?.failure as string;
 }
 
 describe("refresh", () => {
@@ -210,17 +236,7 @@ describe("refresh", () => {
     await s.advance(2 * MINUTE);
     const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
     const fwId = fw?._id as string;
-    const refused = "unauthorized: the token is invalid";
-    await s.inComponent((ctx) =>
-      ctx.db.patch(fwId, {
-        failure: refused,
-        updateFailure: refused,
-        updateFailures: 1,
-        updateFailedAt: Date.now(),
-        // Backing off: the next send is due in five minutes.
-        nextCheckAt: Date.now() + 5 * MINUTE,
-      }),
-    );
+    const refused = await refuseUpdate(s, fwId);
     await refresh(s, fwId);
     await s.settle();
     expect(await s.row(fwId)).toMatchObject({
@@ -231,10 +247,15 @@ describe("refresh", () => {
 
   test("a found read keeps a failure another path wrote", async () => {
     const s = setup();
-    const { id } = await settled(s);
-    // An attach refused, say: not a read's.
-    const refused = "unauthorized: the reserved IP's attach was refused";
-    await s.inComponent((ctx) => ctx.db.patch(id, { failure: refused }));
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    // The server's reserved IP attach is refused: not a read's failure.
+    s.fake.fail("reservedIps.attach", 1, FAKE_ERRORS.invalid);
+    const { id } = await settled(s, "web-1", { reservedIp: ipId });
+    const refused = (await s.row(id))?.failure;
+    expect(refused).toMatch(/^attach: /);
     await refresh(s, id);
     await s.settle();
     expect(await s.row(id)).toMatchObject({
@@ -292,16 +313,7 @@ describe("refresh", () => {
     await s.advance(2 * MINUTE);
     const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
     const fwId = fw?._id as string;
-    const refused = "unauthorized: the token is invalid";
-    await s.inComponent((ctx) =>
-      ctx.db.patch(fwId, {
-        failure: refused,
-        updateFailure: refused,
-        updateFailures: 1,
-        updateFailedAt: Date.now(),
-        nextCheckAt: Date.now() + 5 * MINUTE,
-      }),
-    );
+    const refused = await refuseUpdate(s, fwId);
     s.fake.fail("firewalls.get", 1, FAKE_ERRORS.invalid);
     await refresh(s, fwId);
     await s.settle();
