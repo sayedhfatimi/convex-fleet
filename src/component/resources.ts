@@ -982,6 +982,7 @@ export async function recordCreated(
         ? now + IMAGE_POLL_MS
         : undefined,
     failure: undefined,
+    readFailure: undefined,
   };
   if (row.kind === "server") {
     patch.costAtCreation = await costAtCreation(ctx, row);
@@ -1037,7 +1038,7 @@ export const markAttached = internalMutation({
     }
     await observeIp(ctx, reservedIp, "attached");
     if (row.failure?.startsWith("attach: ")) {
-      await ctx.db.patch(rowId, { failure: undefined });
+      await ctx.db.patch(rowId, { failure: undefined, readFailure: undefined });
     }
     return null;
   },
@@ -1310,6 +1311,7 @@ export async function startDelete(
           desired,
           nextCheckAt: now + DELETE_GUARD_MS,
           failure: undefined,
+          readFailure: undefined,
         },
         config,
       );
@@ -1400,6 +1402,7 @@ export const markDeleted = internalMutation({
         nextCheckAt: undefined,
         expiresAt: undefined,
         failure: undefined,
+        readFailure: undefined,
       },
       await configByHash(ctx, configHash),
     );
@@ -1824,7 +1827,13 @@ export const imageRefreshed = internalMutation({
     const now = Date.now();
     let pending = (row.pendingLocations ?? []).filter((l) => !held.includes(l));
     let polls = pending.length > 0 ? (row.polls ?? 0) + 1 : undefined;
-    let failure = row.failure;
+    // Found: a failure a refresh's read wrote goes, as on any found read.
+    let failure =
+      state !== null &&
+      row.failure !== undefined &&
+      row.failure === row.readFailure
+        ? undefined
+        : row.failure;
     if (polls !== undefined && polls >= MAX_TRANSFER_POLLS) {
       failure = `copy to ${pending.join(", ")}: not held after ${polls} reads; given up`;
       console.warn(`[convex-fleet] image ${rowId}: ${failure}`);
@@ -1905,6 +1914,15 @@ function readMayWrite(row: Row): boolean {
   return row.failure === undefined || row.failure === row.readFailure;
 }
 
+/** A row a `refresh`'s read may note a refusal on: one still read, not one going or gone. */
+function liveForRead(row: Row): boolean {
+  return (
+    row.status === "created" ||
+    row.status === "booted" ||
+    row.status === "unknown"
+  );
+}
+
 /**
  * How long a `refresh`'s stamp (`refreshQueuedAt`) holds a repeat off when
  * its read never ends (a lost job): well past the read's own retries and
@@ -1980,13 +1998,16 @@ export const refreshDone = internalMutation({
     const row = await ctx.db.get(context.rowId);
     if (row === null) return null;
     if (row.refreshQueuedAt !== context.queuedAt) return null;
-    const live =
-      row.status === "created" ||
-      row.status === "booted" ||
-      row.status === "unknown";
+    // Noted as a read's refusal is (`noteFailure`): on a live row, with
+    // nothing observed since the read was queued, over none or its own.
+    const notes =
+      result.kind === "failed" &&
+      liveForRead(row) &&
+      (row.observed?.at ?? 0) <= context.queuedAt &&
+      readMayWrite(row);
     await ctx.db.patch(row._id, {
       refreshQueuedAt: undefined,
-      ...(result.kind === "failed" && live && readMayWrite(row)
+      ...(notes
         ? (() => {
             const failure =
               `the refresh ran out of retries: ${result.error}`.slice(0, 1000);
@@ -2006,14 +2027,27 @@ export const refreshDone = internalMutation({
  * job already queued itself, and is being retried), so nothing is queued.
  */
 export const requeueRead = internalMutation({
-  args: { ...vJob, queuedAt: v.number(), runAfter: v.number() },
+  args: {
+    ...vJob,
+    queuedAt: v.number(),
+    runAfter: v.number(),
+    /** The job a refresh queued: a by-id read (the default), an image poll or a token lookup. */
+    via: v.optional(v.union(v.literal("image"), v.literal("resolve"))),
+  },
   returns: v.null(),
-  handler: async (ctx, { queuedAt, runAfter, ...job }) => {
+  handler: async (ctx, { queuedAt, runAfter, via, ...job }) => {
     const row = await ctx.db.get(job.rowId);
     if (row === null || row.refreshQueuedAt !== queuedAt) return null;
     const next = Date.now() + runAfter;
     await ctx.db.patch(row._id, { refreshQueuedAt: next });
-    await enqueueRead(ctx, row.provider, { ...job, queuedAt: next }, runAfter);
+    const stamp = { queuedAt: next };
+    if (via === "image") {
+      await enqueueRefresh(ctx, row.provider, job, runAfter, stamp);
+    } else if (via === "resolve") {
+      await enqueueResolve(ctx, row.provider, job, runAfter, stamp);
+    } else {
+      await enqueueRead(ctx, row.provider, { ...job, ...stamp }, runAfter);
+    }
     return null;
   },
 });
@@ -2164,15 +2198,23 @@ export const noteFailure = internalMutation({
     reason: v.string(),
     /** A `refresh`'s read: its stamp, which a newer refresh's replaces. */
     readQueuedAt: v.optional(v.number()),
+    /** When that read began: anything observed later is newer than it. */
+    readAt: v.optional(v.number()),
   },
   returns: v.null(),
-  handler: async (ctx, { rowId, reason, readQueuedAt }) => {
+  handler: async (ctx, { rowId, reason, readQueuedAt, readAt }) => {
     const row = await ctx.db.get(rowId);
     if (row === null) return null;
     if (readQueuedAt !== undefined) {
-      // A read's refusal never replaces another path's failure, nor
-      // stands once a newer refresh replaced its stamp.
-      if (row.refreshQueuedAt !== readQueuedAt || !readMayWrite(row)) {
+      // A read's refusal is noted only on a live row whose stamp is still
+      // the read's, with nothing observed since it began, over no failure
+      // or its own.
+      if (
+        row.refreshQueuedAt !== readQueuedAt ||
+        !liveForRead(row) ||
+        (row.observed?.at ?? 0) > (readAt ?? readQueuedAt) ||
+        !readMayWrite(row)
+      ) {
         return null;
       }
       await ctx.db.patch(rowId, { failure: reason, readFailure: reason });

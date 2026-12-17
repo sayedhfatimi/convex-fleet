@@ -31,6 +31,7 @@ import {
   requeueDelay,
   rethrowScrubbed,
   vJob,
+  vReadJob,
   withLease,
 } from "./calls.js";
 import { configByHash, graceMs } from "./config.js";
@@ -372,9 +373,10 @@ function unresolved(row: Doc<"resources">): boolean {
  * row and it is looked at again on a later tick.
  */
 export const resolve = internalAction({
-  args: vJob,
+  args: vReadJob,
   returns: v.null(),
-  handler: async (ctx, job) => {
+  handler: async (ctx, { readQueuedAt, ...job }) => {
+    const readAt = Date.now();
     const loaded = await ctx.runQuery(internal.resources.load, job);
     if (loaded === null || !unresolved(loaded.row)) return null;
     const { row, config } = loaded;
@@ -390,10 +392,24 @@ export const resolve = internalAction({
         status: row.status,
         runAfter,
       });
-      await enqueueResolve(ctx, row.provider, job, runAfter);
+      if (readQueuedAt === undefined) {
+        await enqueueResolve(ctx, row.provider, job, runAfter);
+      } else {
+        // A refresh's lookup: the row's stamp moves with it.
+        await ctx.runMutation(internal.resources.requeueRead, {
+          ...job,
+          queuedAt: readQueuedAt,
+          runAfter,
+          via: "resolve",
+        });
+      }
     };
     const note = (reason: string) =>
-      ctx.runMutation(internal.resources.noteFailure, { ...job, reason });
+      ctx.runMutation(internal.resources.noteFailure, {
+        ...job,
+        reason,
+        ...(readQueuedAt === undefined ? {} : { readQueuedAt, readAt }),
+      });
     await withLease(
       ctx,
       config,
