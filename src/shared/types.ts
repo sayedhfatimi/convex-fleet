@@ -286,13 +286,14 @@ export type CredentialsArgs = {
  * POSTs to once booted (`bootUrlBase`, no query), the single-use token it
  * sends there (in a JSON body `{"token": …}` or as `Authorization: Bearer`;
  * never in the URL, which logs record), and the row's `bootParams` (plain,
- * non-secret).
+ * non-secret). `bootedUrl` and `bootToken` are both `null` exactly when the
+ * config declares no `bootUrlBase`: the server then has no booted signal.
  */
 export type BootScriptArgs = {
   id: string;
   tenant: string | null;
-  bootedUrl: string;
-  bootToken: string;
+  bootedUrl: string | null;
+  bootToken: string | null;
   params: Record<string, Value>;
 };
 
@@ -359,8 +360,12 @@ export type FleetOptions = {
   retention?: { rows?: string; sweep?: string };
   /** Defaults to `DEFAULT_BOOT_DEADLINE`. */
   bootDeadline?: string;
-  /** The URL the app mounts the booted handler at; servers POST their boot token to it. */
-  bootUrlBase: string;
+  /**
+   * The URL the app mounts the booted handler at; servers POST their boot
+   * token to it. Omitted, no booted token is made: servers stay `created`
+   * (never `booted`), with no boot deadline and no `bootMissed`.
+   */
+  bootUrlBase?: string;
   /**
    * Per real account (by id), a stand-in for the provider's API, for tests
    * and CI probes. The app's real credentials go with each call, so only
@@ -392,7 +397,7 @@ export type FleetConfig = {
   sweep?: { dryRun?: boolean; grace?: string };
   retention?: { rows?: string; sweep?: string };
   bootDeadline?: string;
-  bootUrlBase: string;
+  bootUrlBase?: string;
   testEndpoints?: Record<string, string>;
   hash: string;
 };
@@ -453,6 +458,8 @@ export type ResourceInfo = {
   attemptOf?: string;
   serverType?: string;
   image?: string;
+  /** A server's declared key sets, by name, as its create named them; absent when it named none. */
+  keySetNames?: string[];
   /** The reserved IP's row id. */
   reservedIp?: string;
   ip?: string;

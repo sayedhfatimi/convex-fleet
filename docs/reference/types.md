@@ -37,6 +37,8 @@ export type ResourceInfo = {
   attemptOf?: string;
   serverType?: string;
   image?: string;
+  /** A server's declared key sets, by name, as its create named them; absent when it named none. */
+  keySetNames?: string[];
   /** The reserved IP's row id. */
   reservedIp?: string;
   ip?: string;
@@ -287,8 +289,12 @@ export type FleetOptions = {
   retention?: { rows?: string; sweep?: string };
   /** Defaults to `DEFAULT_BOOT_DEADLINE`. */
   bootDeadline?: string;
-  /** The URL the app mounts the booted handler at; servers POST their boot token to it. */
-  bootUrlBase: string;
+  /**
+   * The URL the app mounts the booted handler at; servers POST their boot
+   * token to it. Omitted, no booted token is made: servers stay `created`
+   * (never `booted`), with no boot deadline and no `bootMissed`.
+   */
+  bootUrlBase?: string;
   /**
    * Per real account (by id), a stand-in for the provider's API, for tests
    * and CI probes. The app's real credentials go with each call, so only
@@ -467,13 +473,13 @@ For each account id, the names of the environment variables holding its credenti
 export type BootScriptArgs = {
   id: string;
   tenant: string | null;
-  bootedUrl: string;
-  bootToken: string;
+  bootedUrl: string | null;
+  bootToken: string | null;
   params: Record<string, Value>;
 };
 ```
 
-What the `bootScript` handle receives. See [`options.bootScript`](hooks.md#optionsbootscript).
+What the `bootScript` handle receives. `bootedUrl` and `bootToken` are both `null` exactly when the config declares no [`bootUrlBase`](fleet-client.md#optionsbooturlbase). See [`options.bootScript`](hooks.md#optionsbootscript).
 
 ### `OnEventArgs`
 
@@ -1126,6 +1132,7 @@ export const vResourceInfo = v.object({
   attemptOf: v.optional(v.string()),
   serverType: v.optional(v.string()),
   image: v.optional(v.string()),
+  keySetNames: v.optional(v.array(v.string())),
   reservedIp: v.optional(v.string()),
   ip: v.optional(v.string()),
   expiresAt: v.optional(v.number()),

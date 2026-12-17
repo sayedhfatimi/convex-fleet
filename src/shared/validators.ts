@@ -136,7 +136,7 @@ export const vFleetConfig = v.object({
     }),
   ),
   bootDeadline: v.optional(v.string()),
-  bootUrlBase: v.string(),
+  bootUrlBase: v.optional(v.string()),
   testEndpoints: v.optional(v.record(v.string(), v.string())),
   hash: v.string(),
 });
@@ -159,8 +159,8 @@ export const vBootParams = v.record(v.string(), v.any());
 export const bootScriptArgs = {
   id: v.string(),
   tenant: v.union(v.string(), v.null()),
-  bootedUrl: v.string(),
-  bootToken: v.string(),
+  bootedUrl: v.union(v.string(), v.null()),
+  bootToken: v.union(v.string(), v.null()),
   params: vBootParams,
 };
 
@@ -208,6 +208,7 @@ export const vResourceInfo = v.object({
   attemptOf: v.optional(v.string()),
   serverType: v.optional(v.string()),
   image: v.optional(v.string()),
+  keySetNames: v.optional(v.array(v.string())),
   reservedIp: v.optional(v.string()),
   ip: v.optional(v.string()),
   expiresAt: v.optional(v.number()),

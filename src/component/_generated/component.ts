@@ -42,7 +42,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -148,7 +148,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -299,7 +299,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -357,7 +357,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -412,7 +412,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -468,7 +468,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -527,7 +527,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -592,7 +592,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -655,6 +655,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           image?: string;
           imageLocations?: Array<string>;
           ip?: string;
+          keySetNames?: Array<string>;
           kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
           location?: string;
           name: string;
@@ -738,6 +739,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             image?: string;
             imageLocations?: Array<string>;
             ip?: string;
+            keySetNames?: Array<string>;
             kind: "server" | "reservedIp" | "firewall" | "sshKey" | "image";
             location?: string;
             name: string;
@@ -788,7 +790,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -842,7 +844,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
@@ -931,7 +933,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
             }>;
             bootDeadline?: string;
             bootScript?: { handle: string; kind: "query" | "action" };
-            bootUrlBase: string;
+            bootUrlBase?: string;
             credentials: { handle: string; kind: "query" | "action" };
             firewalls?: Array<{
               inbound: Array<{
