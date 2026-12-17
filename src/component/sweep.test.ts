@@ -550,6 +550,32 @@ describe("the sweep, beyond its branches", () => {
     expect(s.fake.calls).toEqual([]);
   });
 
+  test("a page job whose retries ran out after the run moved past its page leaves the run going", async () => {
+    const s = setup();
+    const [id] = await s.t.run((ctx) => s.fleet.sweep(ctx));
+    const configHash = (await s.rows("config"))[0]?.hash as string;
+    const ranOut = (key: string) =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.sweep.pageDone, {
+          workId: "work-1",
+          context: { runId: id as string, configHash, key },
+          result: { kind: "failed", error: "transient: unavailable" },
+        }),
+      );
+    // The run has read its first page (`0:0`) and is at the second.
+    await s.inComponent((ctx) => ctx.db.patch(id as string, { pages: 1 }));
+    const open = await s.row(id as string);
+    await ranOut("0:0");
+    expect(await s.row(id as string)).toEqual(open);
+    // Retries of the page it is at running out stop it.
+    await ranOut("0:1");
+    const stopped = await s.row(id as string);
+    expect(stopped?.finishedAt).toBeGreaterThanOrEqual(NOW);
+    expect(stopped?.failure).toBe(
+      "the listing ran out of retries: transient: unavailable",
+    );
+  });
+
   test("a refusal for a page the run has moved past leaves the run going", async () => {
     const s = setup();
     const [id] = await s.t.run((ctx) => s.fleet.sweep(ctx));
