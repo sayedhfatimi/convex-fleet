@@ -1058,7 +1058,10 @@ export const attachFailed = internalMutation({
   handler: async (ctx, { rowId, configHash, reason, reservedIp }) => {
     const row = await ctx.db.get(rowId);
     if (row === null) return null;
-    await ctx.db.patch(rowId, { failure: `attach: ${reason}` });
+    await ctx.db.patch(rowId, {
+      failure: `attach: ${reason}`,
+      readFailure: undefined,
+    });
     console.warn(`[convex-fleet] attaching to ${rowId} failed: ${reason}`);
     if (reservedIp !== undefined) {
       await emit(ctx, await configByHash(ctx, configHash), {
@@ -1088,7 +1091,10 @@ export const attachDone = internalMutation({
       result.kind === "failed"
         ? `the attach ran out of retries: ${result.error}`.slice(0, 1000)
         : "the attach was canceled";
-    await ctx.db.patch(row._id, { failure: `attach: ${reason}` });
+    await ctx.db.patch(row._id, {
+      failure: `attach: ${reason}`,
+      readFailure: undefined,
+    });
     console.warn(`[convex-fleet] attaching to ${row._id} failed: ${reason}`);
     if (context.step === "reservedIp" && row.reservedIp !== undefined) {
       await emit(ctx, await configByHash(ctx, context.configHash), {
@@ -1418,6 +1424,7 @@ export const refuseDelete = internalMutation({
         statusBeforeDelete: undefined,
         nextCheckAt: undefined,
         failure: reason,
+        readFailure: undefined,
       },
       config,
     );
@@ -1434,6 +1441,7 @@ async function stuck(
 ): Promise<void> {
   await ctx.db.patch(row._id, {
     failure: reason,
+    readFailure: undefined,
     nextCheckAt: Date.now() + STUCK_RECHECK_MS,
   });
   console.warn(`[convex-fleet] the delete of ${row._id} is stuck: ${reason}`);
@@ -1742,6 +1750,7 @@ export const imageCopied = internalMutation({
       await ctx.db.patch(rowId, {
         pendingLocations: pending.length > 0 ? pending : undefined,
         failure: `copy to ${to}: ${failure}`,
+        readFailure: undefined,
       });
       return null;
     }
@@ -1785,7 +1794,9 @@ export const copyDone = internalMutation({
         : "the copy was canceled";
     await ctx.db.patch(row._id, {
       pendingLocations: rest.length > 0 ? rest : undefined,
-      ...(held ? {} : { failure: `copy to ${to}: ${reason}` }),
+      ...(held
+        ? {}
+        : { failure: `copy to ${to}: ${reason}`, readFailure: undefined }),
     });
     if (!held) {
       console.warn(`[convex-fleet] copying ${row._id} to ${to}: ${reason}`);
@@ -1835,6 +1846,7 @@ export const imageRefreshed = internalMutation({
       pendingLocations: pending.length > 0 ? pending : undefined,
       polls,
       failure,
+      ...(failure === row.failure ? {} : { readFailure: undefined }),
       nextCheckAt:
         state === "pending" || pending.length > 0
           ? now + IMAGE_POLL_MS
@@ -2008,9 +2020,10 @@ export const requeueRead = internalMutation({
 
 /**
  * What a `refresh`'s read of a live row found, written only if the row is
- * still `created` (or `booted`) with that provider id and nothing was
- * observed on it since the read began (`readAt`: a power call's result, a
- * newer read), with no status change and no event. Found and this
+ * still `created` (or `booted`) with that provider id, its stamp is still
+ * this read's (no newer refresh replaced it) and nothing was observed on
+ * it since the read began (`readAt`: a power call's result, a newer
+ * read), with no status change and no event. Found and this
  * fleet's (`notOwned`): its `observed` state (dropping `missing`), a
  * server's or reserved IP's `ip` as the provider reports it (cleared when
  * it reports none), and a `failure` an earlier read wrote (`readFailure`)
@@ -2025,6 +2038,8 @@ export const observedRead = internalMutation({
     ...vJob,
     providerId: v.string(),
     readAt: v.number(),
+    /** The read's stamp: a newer refresh's replaces it, and this read is then outdated. */
+    queuedAt: v.number(),
     found: v.union(
       v.null(),
       v.object({ foreign: v.string() }),
@@ -2032,10 +2047,11 @@ export const observedRead = internalMutation({
     ),
   },
   returns: v.null(),
-  handler: async (ctx, { rowId, providerId, readAt, found }) => {
+  handler: async (ctx, { rowId, providerId, readAt, queuedAt, found }) => {
     const row = await ctx.db.get(rowId);
     if (
       row === null ||
+      row.refreshQueuedAt !== queuedAt ||
       (row.status !== "created" && row.status !== "booted") ||
       row.providerId !== providerId ||
       (row.observed?.at ?? 0) > readAt
@@ -2064,7 +2080,10 @@ export const observedRead = internalMutation({
     const clears = row.failure !== undefined && row.failure === row.readFailure;
     await ctx.db.patch(rowId, {
       observed: { state: found.state, at: now },
-      ...(clears ? { failure: undefined, readFailure: undefined } : {}),
+      ...(clears ? { failure: undefined } : {}),
+      // A read's mark goes either way: a stale one (another path cleared
+      // or replaced its failure) must not make a later failure look a read's.
+      readFailure: undefined,
       ...(row.kind === "server" || row.kind === "reservedIp"
         ? { ip: found.ip }
         : {}),
@@ -2109,6 +2128,7 @@ export const powerDone = internalMutation({
         result.kind === "failed"
           ? `the power call ran out of retries: ${result.error}`.slice(0, 1000)
           : "the power call was canceled",
+      readFailure: undefined,
     });
     return null;
   },

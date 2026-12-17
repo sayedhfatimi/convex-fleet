@@ -481,6 +481,7 @@ export const missed = internalMutation({
     if (row.status === "booted") {
       await ctx.db.patch(row._id, {
         failure: `${NOT_FOUND_BY_TOKEN} yet; it called its booted URL, so it is kept and looked up again`,
+        readFailure: undefined,
       });
       return null;
     }

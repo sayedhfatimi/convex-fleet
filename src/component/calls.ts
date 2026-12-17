@@ -1312,6 +1312,7 @@ export const read = internalAction({
           ...job,
           providerId,
           readAt,
+          queuedAt,
           found:
             read === null
               ? null

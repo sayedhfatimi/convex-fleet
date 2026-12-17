@@ -659,6 +659,7 @@ async function refuseForGood(
         refusedDeclHash: hash,
         failure: reason,
         updateFailure: reason,
+        readFailure: undefined,
       });
     }
     return;
@@ -681,6 +682,7 @@ async function refuseForGood(
       refusedDeclHash: hash,
       failure: reason,
       updateFailure: reason,
+      readFailure: undefined,
       nextCheckAt: undefined,
       ...(own || refusedLongAgo(row)
         ? { updateFailures: undefined, updateFailedAt: undefined }
