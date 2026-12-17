@@ -363,6 +363,48 @@ describe("refresh", () => {
     expect((await s.row(id))?.failure).toBe(attach);
   });
 
+  test("a found read drops a read's stale mark once another path cleared its failure", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.credentials);
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.readFailure).toMatch(/^credentials: /);
+    // Another path cleared the failure (an update landing, say).
+    await s.inComponent((ctx) => ctx.db.patch(id, { failure: undefined }));
+    await s.advance(MINUTE);
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.readFailure).toBeUndefined();
+  });
+
+  test("a read a newer refresh replaced writes nothing", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const newer = "credentials: the newer read was refused";
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.get") return;
+      // Taken for lost, it was replaced by a newer refresh, whose read
+      // was refused before this one lands.
+      vi.advanceTimersByTime(SECOND);
+      await s.inComponent((ctx) =>
+        ctx.db.patch(id, {
+          refreshQueuedAt: Date.now(),
+          failure: newer,
+          readFailure: newer,
+        }),
+      );
+    };
+    s.fake.update("server", (await s.row(id))?.providerId as string, {
+      state: "off",
+    });
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    const after = await s.row(id);
+    expect(after?.failure).toBe(newer);
+    expect(after?.observed).toMatchObject({ state: "running" });
+  });
+
   test("an adopted row whose resource never carried a fleet id is read", async () => {
     const s = setup();
     const { id } = await settled(s);
