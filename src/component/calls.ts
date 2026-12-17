@@ -1312,7 +1312,6 @@ export const read = internalAction({
           ...job,
           providerId,
           readAt,
-          ...(row.failure === undefined ? {} : { failureSeen: row.failure }),
           found:
             read === null
               ? null
