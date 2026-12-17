@@ -496,6 +496,30 @@ describe("declared firewalls and key sets", () => {
     expect(callsOf(s.fake, "firewalls.update")).toHaveLength(2);
   });
 
+  test("rules redeclared while an update is in flight are sent by the next call after it lands", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const rulesFor = (port: string): FirewallDecl => ({
+      name: "web",
+      inbound: [{ protocol: "tcp", ports: port, sources: ["0.0.0.0/0"] }],
+    });
+    const second = s.makeFleet({ firewalls: [rulesFor("443")] });
+    const third = s.makeFleet({ firewalls: [rulesFor("8443")] });
+    // The second rules' update is queued; the third are declared before it
+    // runs, so their call queues nothing.
+    await s.t.run((ctx) => second.tick(ctx));
+    await s.t.run((ctx) => third.tick(ctx));
+    await s.settle();
+    const sent = () =>
+      callsOf(s.fake, "firewalls.update").map(
+        (c) => argOf<{ inbound: { ports: string }[] }>(c, 1).inbound[0]?.ports,
+      );
+    expect(sent()).toEqual(["443"]);
+    await s.t.run((ctx) => third.tick(ctx));
+    await s.settle();
+    expect(sent()).toEqual(["443", "8443"]);
+  });
+
   test("a firewall resolved from unknown gets the declared rules", async () => {
     const s = setup({ options: { firewalls: [WEB] } });
     s.fake.loseResponse("firewalls.create");
