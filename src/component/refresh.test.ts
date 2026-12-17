@@ -351,6 +351,57 @@ describe("refresh", () => {
       state: "present",
       at: expect.any(Number),
     });
+    // Bound to a server, it reads attached.
+    await s.created({ name: "web-2", reservedIp: ipId });
+    await s.advance(2 * MINUTE);
+    await refresh(s, ipId);
+    await s.settle();
+    expect((await info(s, ipId))?.observed?.state).toBe("attached");
+  });
+
+  test("a booted server is read by its provider id, and stays booted", async () => {
+    const s = setup();
+    const { id, providerId } = await settled(s);
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "booted" }));
+    s.fake.update("server", providerId, { state: "off" });
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(1);
+    expect(await info(s, id)).toMatchObject({
+      status: "booted",
+      observed: { state: "off" },
+    });
+  });
+
+  test("a booted server with no provider id is looked up by its token, and stays booted", async () => {
+    const s = setup();
+    s.fake.loseResponse("servers.create");
+    const id = await s.created();
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "booted" }));
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    const server = s.fake.resources("server")[0];
+    expect(await info(s, id)).toMatchObject({
+      status: "booted",
+      providerId: server?.providerId,
+    });
+    expect(
+      s.fake.calls.filter((c) => c.method === "servers.findByToken"),
+    ).toHaveLength(1);
+  });
+
+  test("a row that starts deleting while its read is queued gets nothing written, and its stamp goes", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const before = await s.row(id);
+    await refresh(s, id);
+    expect((await s.row(id))?.refreshQueuedAt).toBeDefined();
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "deleting" }));
+    await s.settle();
+    expect(gets(s)).toBe(0);
+    const after = await s.row(id);
+    expect(after?.observed).toEqual(before?.observed);
+    expect(after?.refreshQueuedAt).toBeUndefined();
   });
 
   test("a created image is read through the image poll", async () => {
