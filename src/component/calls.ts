@@ -1,6 +1,6 @@
 import { Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
-import { assertOwned, deleteOwned } from "../providers/guard.js";
+import { assertOwned, deleteOwned, kindOps } from "../providers/guard.js";
 import { adapterFor } from "../providers/registry.js";
 import type {
   AdapterContext,
@@ -162,9 +162,42 @@ export async function enqueueResolve(
   provider: ProviderName,
   job: Job,
   runAfter?: number,
+  refresh?: RefreshStamp,
 ): Promise<void> {
   await poolFor(provider).enqueueAction(ctx, internal.reconcile.resolve, job, {
     retry: RETRY_BEHAVIOR.read,
+    ...refreshDone(job, refresh),
+    ...(runAfter === undefined ? {} : { runAfter }),
+  });
+}
+
+/** A `refresh`'s stamp on the row (`refreshQueuedAt`), which its read's `onComplete` clears. */
+export type RefreshStamp = { queuedAt: number };
+
+/** The `onComplete` of a read a `refresh` queued; nothing for any other. */
+function refreshDone(job: Job, refresh: RefreshStamp | undefined) {
+  return refresh === undefined
+    ? {}
+    : {
+        onComplete: internal.resources.refreshDone,
+        context: { rowId: job.rowId, queuedAt: refresh.queuedAt },
+      };
+}
+
+/**
+ * A `refresh`'s read of one live resource by its provider id
+ * (`calls.read`), a read the pool retries; `refreshDone` clears the row's
+ * stamp when it ends.
+ */
+export async function enqueueRead(
+  ctx: EnqueueCtx,
+  provider: ProviderName,
+  job: Job & RefreshStamp,
+  runAfter?: number,
+): Promise<void> {
+  await poolFor(provider).enqueueAction(ctx, internal.calls.read, job, {
+    retry: RETRY_BEHAVIOR.read,
+    ...refreshDone(job, job),
     ...(runAfter === undefined ? {} : { runAfter }),
   });
 }
@@ -243,9 +276,11 @@ export async function enqueueRefresh(
   provider: ProviderName,
   job: Job,
   runAfter?: number,
+  refresh?: RefreshStamp,
 ): Promise<void> {
   await poolFor(provider).enqueueAction(ctx, internal.calls.refreshImage, job, {
     retry: RETRY_BEHAVIOR.read,
+    ...refreshDone(job, refresh),
     ...(runAfter === undefined ? {} : { runAfter }),
   });
 }
@@ -1141,6 +1176,113 @@ export const refreshImage = internalAction({
           ...job,
           state,
           held,
+        });
+      },
+    );
+    return null;
+  },
+});
+
+/** What a by-id read found of a live resource, whatever its kind. */
+type Read = {
+  carrierFleetId: string | null;
+  state: string;
+  ip?: string;
+};
+
+/** A live row's resource, read by its provider id through the kind's own group. */
+async function readOne(
+  adapter: FleetAdapter,
+  row: Doc<"resources">,
+  providerId: string,
+  actx: AdapterContext,
+): Promise<Read | null> {
+  const at = row.location;
+  const carrierOf = (c: { fleetId: string } | null) => c?.fleetId ?? null;
+  if (row.kind === "server") {
+    const s = await adapter.servers.get(actx, providerId, at);
+    return s === null
+      ? null
+      : {
+          carrierFleetId: carrierOf(s.carrier),
+          state: s.state,
+          ...(s.ipv4 === undefined ? {} : { ip: s.ipv4 }),
+        };
+  }
+  if (row.kind === "reservedIp" && adapter.reservedIps) {
+    const ip = await adapter.reservedIps.get(actx, providerId, at);
+    return ip === null
+      ? null
+      : {
+          carrierFleetId: carrierOf(ip.carrier),
+          state: ip.serverId === undefined ? "unattached" : "attached",
+          ip: ip.ip,
+        };
+  }
+  if (row.kind === "image" && adapter.images) {
+    const image = await adapter.images.get(actx, providerId, at);
+    return image === null
+      ? null
+      : { carrierFleetId: carrierOf(image.carrier), state: image.state };
+  }
+  const other = await kindOps(adapter, row.kind).get(actx, providerId, at);
+  return other === null
+    ? null
+    : { carrierFleetId: carrierOf(other.carrier), state: "present" };
+}
+
+/**
+ * A `refresh`'s read of a `created` (or `booted`) row's resource by its
+ * provider id, holding one of the account's slots; what it found goes to
+ * `resources.observedRead`. A refusal is noted on the row. Queued again
+ * (a full lease, a long `Retry-After`), it stamps the row anew, so this
+ * job's end doesn't clear the stamp of the read still to come.
+ */
+export const read = internalAction({
+  args: { ...vJob, queuedAt: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { queuedAt, ...job }) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null) return null;
+    const { row, config } = loaded;
+    const providerId = row.providerId;
+    if (
+      (row.status !== "created" && row.status !== "booted") ||
+      providerId === undefined
+    ) {
+      return null;
+    }
+    const adapter = adapterFor(row.provider);
+    await runOwned(
+      ctx,
+      config,
+      row,
+      {
+        purpose: "read",
+        op: "read",
+        requeue: async (runAfter) => {
+          const next = Date.now() + runAfter;
+          await ctx.runMutation(internal.resources.restampRefresh, {
+            rowId: job.rowId,
+            from: queuedAt,
+            to: next,
+          });
+          await enqueueRead(
+            ctx,
+            row.provider,
+            { ...job, queuedAt: next },
+            runAfter,
+          );
+        },
+        onFailure: (reason) =>
+          ctx.runMutation(internal.resources.noteFailure, { ...job, reason }),
+      },
+      async (actx) => {
+        const found = await readOne(adapter, row, providerId, actx);
+        await ctx.runMutation(internal.resources.observedRead, {
+          ...job,
+          providerId,
+          found,
         });
       },
     );
