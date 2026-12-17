@@ -2004,8 +2004,9 @@ export const requeueRead = internalMutation({
 
 /**
  * What a `refresh`'s read of a live row found, written only if the row is
- * still `created` (or `booted`) with that provider id, with no status
- * change and no event. Found, carrying this fleet's id or none: its
+ * still `created` (or `booted`) with that provider id and nothing was
+ * observed on it since the read began (`readAt`: a power call's result, a
+ * newer read), with no status change and no event. Found, carrying this fleet's id or none: its
  * `observed` state (dropping `missing`), a server's or reserved IP's `ip`
  * as the provider reports it (cleared when it reports none), and any
  * earlier `failure` cleared. Found carrying another fleet's id: only a
@@ -2017,6 +2018,7 @@ export const observedRead = internalMutation({
   args: {
     ...vJob,
     providerId: v.string(),
+    readAt: v.number(),
     found: v.union(
       v.null(),
       v.object({
@@ -2027,12 +2029,13 @@ export const observedRead = internalMutation({
     ),
   },
   returns: v.null(),
-  handler: async (ctx, { rowId, providerId, found }) => {
+  handler: async (ctx, { rowId, providerId, readAt, found }) => {
     const row = await ctx.db.get(rowId);
     if (
       row === null ||
       (row.status !== "created" && row.status !== "booted") ||
-      row.providerId !== providerId
+      row.providerId !== providerId ||
+      (row.observed?.at ?? 0) > readAt
     ) {
       return null;
     }

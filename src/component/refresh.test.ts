@@ -58,6 +58,29 @@ describe("refresh", () => {
     expect(await info(s, id)).not.toHaveProperty("ip");
   });
 
+  test("a read that lands after a newer observation writes nothing", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    // While the read is out, a power call lands and records `off`.
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.get") return;
+      vi.advanceTimersByTime(SECOND);
+      await s.inComponent((ctx) =>
+        ctx.db.patch(id, {
+          observed: { state: "off", at: Date.now() },
+          failure: "busy: the power call was refused",
+        }),
+      );
+    };
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(1);
+    const after = await s.row(id);
+    expect(after?.observed).toMatchObject({ state: "off" });
+    expect(after?.failure).toBe("busy: the power call was refused");
+    expect(after?.refreshQueuedAt).toBeUndefined();
+  });
+
   test("a found resource clears observed.missing and an earlier failure", async () => {
     const s = setup();
     const { id } = await settled(s);
