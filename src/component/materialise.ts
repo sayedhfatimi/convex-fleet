@@ -801,6 +801,7 @@ export const updateFailed = internalMutation({
     await ctx.db.patch(rowId, {
       failure: reason,
       updateFailure: reason,
+      readFailure: undefined,
       updateFailures: failures,
       updateFailedAt: now,
       nextCheckAt: now + wait,

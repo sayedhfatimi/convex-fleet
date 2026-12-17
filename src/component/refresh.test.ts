@@ -4,6 +4,7 @@ import { resetScript, script } from "../../test/app/script.js";
 import { MINUTE, NOW, SECOND, setup } from "../../test/harness.js";
 import { createFakeAdapter, FAKE_ERRORS } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
+import { internal } from "./_generated/api.js";
 import { REFRESH_STALE_MS } from "./resources.js";
 
 vi.setConfig({ testTimeout: 30_000 });
@@ -274,6 +275,92 @@ describe("refresh", () => {
     await refresh(s, id);
     await s.settle();
     expect((await s.row(id))?.failure).toBe(refused);
+  });
+
+  test("a refused read doesn't replace a firewall update's refusal", async () => {
+    const s = setup({
+      options: {
+        firewalls: [
+          {
+            name: "web",
+            inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+          },
+        ],
+      },
+    });
+    await s.created({ firewalls: ["web"] });
+    await s.advance(2 * MINUTE);
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const fwId = fw?._id as string;
+    const refused = "unauthorized: the token is invalid";
+    await s.inComponent((ctx) =>
+      ctx.db.patch(fwId, {
+        failure: refused,
+        updateFailure: refused,
+        updateFailures: 1,
+        updateFailedAt: Date.now(),
+        nextCheckAt: Date.now() + 5 * MINUTE,
+      }),
+    );
+    s.fake.fail("firewalls.get", 1, FAKE_ERRORS.invalid);
+    await refresh(s, fwId);
+    await s.settle();
+    expect((await s.row(fwId))?.failure).toBe(refused);
+    // Nor does a later found read clear it.
+    await refresh(s, fwId);
+    await s.settle();
+    expect((await s.row(fwId))?.failure).toBe(refused);
+  });
+
+  test("a read refused after a power refusal was noted keeps the power refusal", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const refused = "busy: the power call was refused";
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.get") return;
+      await s.inComponent((ctx) => ctx.db.patch(id, { failure: refused }));
+    };
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.invalid);
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(refused);
+  });
+
+  test("another path's failure with a read's old text isn't taken for the read's", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.credentials);
+    await refresh(s, id);
+    await s.settle();
+    const reason = (await s.row(id))?.failure as string;
+    expect(reason).toMatch(/^credentials: /);
+    // A power call is refused the same way, through `noteFailure`.
+    const row = await s.row(id);
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.noteFailure, {
+        rowId: id,
+        configHash: row?.configHash as string,
+        reason,
+      }),
+    );
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(reason);
+  });
+
+  test("FOREIGN doesn't replace a failure another path wrote", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const other = s.fake.seed("server", {
+      carrier: { fleetId: "prod", token: "prodtoken0000003" },
+    });
+    const attach = "unauthorized: the reserved IP's attach was refused";
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { providerId: other.providerId, failure: attach }),
+    );
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(attach);
   });
 
   test("an adopted row whose resource never carried a fleet id is read", async () => {
