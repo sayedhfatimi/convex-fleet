@@ -1949,7 +1949,11 @@ export const refresh = mutation({
   },
 });
 
-/** A `refresh`'s read ended: its stamp goes, unless a later one replaced it. A read whose retries ran out is noted. */
+/**
+ * A `refresh`'s read ended: its stamp goes, and a read whose retries ran
+ * out is noted on a row still live, unless a later refresh replaced the
+ * stamp (that one's read speaks for the row now).
+ */
 export const refreshDone = internalMutation({
   args: vOnCompleteArgs(
     v.object({ rowId: v.id("resources"), queuedAt: v.number() }),
@@ -1958,29 +1962,43 @@ export const refreshDone = internalMutation({
   handler: async (ctx, { context, result }) => {
     const row = await ctx.db.get(context.rowId);
     if (row === null) return null;
-    const patch: Partial<Row> = {};
-    if (row.refreshQueuedAt === context.queuedAt) {
-      patch.refreshQueuedAt = undefined;
-    }
-    if (result.kind === "failed") {
-      patch.failure = `the refresh ran out of retries: ${result.error}`.slice(
-        0,
-        1000,
-      );
-    }
-    if (Object.keys(patch).length > 0) await ctx.db.patch(row._id, patch);
+    if (row.refreshQueuedAt !== context.queuedAt) return null;
+    const live =
+      row.status === "created" ||
+      row.status === "booted" ||
+      row.status === "unknown";
+    await ctx.db.patch(row._id, {
+      refreshQueuedAt: undefined,
+      ...(result.kind === "failed" && live
+        ? {
+            failure: `the refresh ran out of retries: ${result.error}`.slice(
+              0,
+              1000,
+            ),
+          }
+        : {}),
+    });
     return null;
   },
 });
 
-/** A `refresh`'s read queued itself again: the row's stamp moves to the new job's. */
-export const restampRefresh = internalMutation({
-  args: { rowId: v.id("resources"), from: v.number(), to: v.number() },
+/**
+ * A `refresh`'s read queues itself again (`runAfter` on), in one
+ * transaction with moving the row's stamp to the new job's, so the stamp
+ * never names a job that wasn't queued. A stamp a later refresh replaced
+ * stays; the new job is queued all the same.
+ */
+export const requeueRead = internalMutation({
+  args: { ...vJob, queuedAt: v.number(), runAfter: v.number() },
   returns: v.null(),
-  handler: async (ctx, { rowId, from, to }) => {
-    const row = await ctx.db.get(rowId);
-    if (row?.refreshQueuedAt !== from) return null;
-    await ctx.db.patch(rowId, { refreshQueuedAt: to });
+  handler: async (ctx, { queuedAt, runAfter, ...job }) => {
+    const row = await ctx.db.get(job.rowId);
+    if (row === null) return null;
+    const next = Date.now() + runAfter;
+    if (row.refreshQueuedAt === queuedAt) {
+      await ctx.db.patch(row._id, { refreshQueuedAt: next });
+    }
+    await enqueueRead(ctx, row.provider, { ...job, queuedAt: next }, runAfter);
     return null;
   },
 });

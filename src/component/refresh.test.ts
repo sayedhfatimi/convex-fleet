@@ -253,6 +253,20 @@ describe("refresh", () => {
     expect(gets(s)).toBeGreaterThan(tried);
   });
 
+  test("a read whose stamp was replaced notes nothing when its retries run out", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    s.fake.fail("servers.get", 10, FAKE_ERRORS.transient);
+    await refresh(s, id);
+    // A later refresh replaced the stamp (this one taken for lost).
+    const later = Date.now() + MINUTE;
+    await s.inComponent((ctx) => ctx.db.patch(id, { refreshQueuedAt: later }));
+    await s.settle();
+    const after = await s.row(id);
+    expect(after?.failure).toBeUndefined();
+    expect(after?.refreshQueuedAt).toBe(later);
+  });
+
   test("a stamp left by a lost job holds off repeats only until it is stale", async () => {
     const s = setup();
     const { id } = await settled(s);

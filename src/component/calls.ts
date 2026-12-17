@@ -1260,20 +1260,12 @@ export const read = internalAction({
       {
         purpose: "read",
         op: "read",
-        requeue: async (runAfter) => {
-          const next = Date.now() + runAfter;
-          await ctx.runMutation(internal.resources.restampRefresh, {
-            rowId: job.rowId,
-            from: queuedAt,
-            to: next,
-          });
-          await enqueueRead(
-            ctx,
-            row.provider,
-            { ...job, queuedAt: next },
+        requeue: (runAfter) =>
+          ctx.runMutation(internal.resources.requeueRead, {
+            ...job,
+            queuedAt,
             runAfter,
-          );
-        },
+          }),
         onFailure: (reason) =>
           ctx.runMutation(internal.resources.noteFailure, { ...job, reason }),
       },

@@ -118,15 +118,15 @@ Queues a provider read of one resource and returns at once: a "refresh" button, 
 
 - `NO_FLEET_ID`: the options have no fleet id.
 - `NOT_FOUND`: no row has that id.
-- `CAPABILITY`: the row's adapter has no group for its kind. Never on a built-in adapter: only one given to `registerAdapter` without a group the register holds rows of.
+- `CAPABILITY`: the row's adapter has no group for its kind, whatever the row's status. Never on a built-in adapter: only one given to `registerAdapter` without a group the register holds rows of.
 
 **Behaviour:**
 
 - An `unknown` row (or a `booted` one whose provider id isn't known yet) is looked up by its token, as `tick` does, with the same outcomes and events.
 - A `created` (or `booted`) row is read by its provider id. Found: its `observed` state becomes what the provider reports (dropping `missing`), a server's or reserved IP's `ip` too (removed when the provider reports none), and any earlier `failure` is cleared. Found carrying another fleet's id: only a `FOREIGN` failure is noted. Not found: `observed.missing` is set, with no status change; within a minute of the create nothing is written, as the provider may not show it yet. A created image is read as `tick` polls a pending one. No event is raised.
-- A row with nothing to read (`requested`, `creating`, `deleting`, `deleted`, `failed`) or another fleet's (imported) is left alone, with no error.
+- A row with nothing to read (`requested`, `creating`, `deleting`, `deleted`, `failed`) or another fleet's (imported) is left alone, with no error (but `CAPABILITY` above).
 - A repeat while a refresh of the row is queued queues nothing. A refresh whose read never ended stops holding repeats off after five minutes.
-- A read the provider refuses notes its reason on the row's `failure`; one whose retries run out does too.
+- A read the provider refuses notes its reason on the row's `failure`; one whose retries run out does too, unless a later refresh has been queued since.
 
 **See also:** [The register](../the-register.md#reconciliation).
 
