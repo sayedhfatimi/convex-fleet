@@ -1,7 +1,13 @@
 /// <reference types="vite/client" />
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
-import { resetScript } from "../../test/app/script.js";
-import { MINUTE, NOW, SECOND, setup } from "../../test/harness.js";
+import { resetScript, script } from "../../test/app/script.js";
+import {
+  BOOT_URL_BASE,
+  MINUTE,
+  NOW,
+  SECOND,
+  setup,
+} from "../../test/harness.js";
 import { FAKE_ERRORS, type FakeMethod } from "../providers/fake.js";
 import { resetAdapters } from "../providers/registry.js";
 import type { FirewallDecl } from "../shared/types.js";
@@ -350,6 +356,18 @@ describe("a read's refusal against what happened meanwhile", () => {
   });
 });
 
+/** DigitalOcean-like images: regional, copied by a transfer that keeps the id. */
+const SAME_OBJECT = {
+  provider: "digitalocean" as const,
+  capabilities: {
+    images: {
+      regional: true,
+      copy: "sameObject" as const,
+      snapshotReboots: false,
+    },
+  },
+};
+
 describe("image and token-lookup refreshes follow a read's rules", () => {
   async function image(s: Setup) {
     const server = await settled(s);
@@ -380,7 +398,7 @@ describe("image and token-lookup refreshes follow a read's rules", () => {
     expect(row?.readFailure).toBeUndefined();
   });
 
-  test("an image refresh refused is marked, and leaves another path's failure", async () => {
+  test("an image refresh refused is marked, and cleared when found", async () => {
     const s = setup();
     const id = await image(s);
     await markRead(s, id, "images.get");
@@ -388,21 +406,21 @@ describe("image and token-lookup refreshes follow a read's rules", () => {
     await refresh(s, id);
     await s.settle();
     expect((await s.row(id))?.failure).toBeUndefined();
-    // Another path's failure stays through a refused image refresh.
-    const configHash = (await s.row(id))?.configHash as string;
-    await s.inComponent((ctx) =>
-      ctx.runMutation(internal.resources.noteFailure, {
-        rowId: id,
-        configHash,
-        reason: "copy to loc-b: not held after 60 reads; given up",
-      }),
-    );
+  });
+
+  test("an image refresh refused leaves a copy's refusal", async () => {
+    const s = setup(SAME_OBJECT);
+    const id = await image(s);
+    // A transfer to another location is refused: the image's failure.
+    s.fake.fail("images.copy", 1, FAKE_ERRORS.invalid);
+    await s.t.run((ctx) => s.fleet.copy(ctx, { image: id, location: "loc-b" }));
+    await s.settle();
+    const copy = (await s.row(id))?.failure;
+    expect(copy).toMatch(/^copy to loc-b: /);
     s.fake.fail("images.get", 1, FAKE_ERRORS.credentials);
     await refresh(s, id);
     await s.settle();
-    expect((await s.row(id))?.failure).toBe(
-      "copy to loc-b: not held after 60 reads; given up",
-    );
+    expect((await s.row(id))?.failure).toBe(copy);
   });
 
   test("an unknown row's refused lookup leaves its create's failure", async () => {
@@ -417,6 +435,178 @@ describe("image and token-lookup refreshes follow a read's rules", () => {
     await s.settle(10 * SECOND);
     const row = await s.row(id);
     expect(row?.failure).toBe(before?.failure);
+    expect(row?.readFailure).toBeUndefined();
+  });
+});
+
+describe("a refresh's read queued again for a Retry-After", () => {
+  /** A booted server with no provider id and no failure: it called before its create's reply was lost. */
+  async function bootedUnresolved(s: Setup): Promise<string> {
+    let reached = false;
+    let open: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      open = resolve;
+    });
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.create") return;
+      reached = true;
+      await gate;
+    };
+    s.fake.loseResponse("servers.create");
+    // The lookup the boot queues is put off for an hour.
+    s.fake.fail("servers.findByToken", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 3600,
+    });
+    const id = await s.create({ name: "web-1" });
+    for (let i = 0; i < 40 && !reached; i++) {
+      await vi.advanceTimersByTimeAsync(500);
+    }
+    const token = script.bootCalls[0]?.bootToken as string;
+    const res = await s.t.fetch(new URL(BOOT_URL_BASE).pathname, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ token }),
+    });
+    expect(res.status).toBe(204);
+    open();
+    s.fake.onCall = undefined;
+    await s.settle(10 * SECOND);
+    const row = await s.row(id);
+    expect(row?.status).toBe("booted");
+    expect(row?.providerId).toBeUndefined();
+    expect(row?.failure).toBeUndefined();
+    return id;
+  }
+
+  const lookups = (s: Setup) =>
+    s.fake.calls.filter((c) => c.method === "servers.findByToken").length;
+
+  test("a booted row's lookup keeps its stamp, is marked when refused, and cleared when found", async () => {
+    const s = setup();
+    const id = await bootedUnresolved(s);
+    s.fake.fail("servers.findByToken", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 120,
+    });
+    s.fake.fail("servers.findByToken", 1, FAKE_ERRORS.credentials);
+    const before = lookups(s);
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    // Queued again for two minutes on: the stamp moved with it.
+    expect(lookups(s)).toBe(before + 1);
+    expect((await s.row(id))?.refreshQueuedAt).toBeGreaterThan(
+      Date.now() + MINUTE,
+    );
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    expect(lookups(s)).toBe(before + 1);
+    // The requeued lookup is refused: the read's, marked.
+    await s.advance(3 * MINUTE);
+    let row = await s.row(id);
+    expect(lookups(s)).toBe(before + 2);
+    expect(row?.failure).toMatch(/^credentials: /);
+    expect(row?.readFailure).toBe(row?.failure);
+    expect(row?.refreshQueuedAt).toBeUndefined();
+    // A later refresh finds it: the mark goes with the failure.
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    row = await s.row(id);
+    expect(row?.status).toBe("booted");
+    expect(row?.providerId).toBeDefined();
+    expect(row?.failure).toBeUndefined();
+    expect(row?.readFailure).toBeUndefined();
+  });
+
+  test("an image read keeps its stamp, is marked when refused, and cleared when found", async () => {
+    const s = setup();
+    const server = await settled(s);
+    const id = await s.t.run((ctx) =>
+      s.fleet.snapshot(ctx, { server, name: "golden" }),
+    );
+    await s.settle();
+    await s.advance(2 * MINUTE);
+    const gets = () =>
+      s.fake.calls.filter((c) => c.method === "images.get").length;
+    s.fake.fail("images.get", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 120,
+    });
+    s.fake.fail("images.get", 1, FAKE_ERRORS.credentials);
+    const before = gets();
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    expect(gets()).toBe(before + 1);
+    expect((await s.row(id))?.refreshQueuedAt).toBeGreaterThan(
+      Date.now() + MINUTE,
+    );
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    expect(gets()).toBe(before + 1);
+    await s.advance(3 * MINUTE);
+    let row = await s.row(id);
+    expect(gets()).toBe(before + 2);
+    expect(row?.failure).toMatch(/^credentials: /);
+    expect(row?.readFailure).toBe(row?.failure);
+    await refresh(s, id);
+    await s.settle();
+    row = await s.row(id);
+    expect(row?.failure).toBeUndefined();
+    expect(row?.readFailure).toBeUndefined();
+  });
+});
+
+describe("the mark against a row's status", () => {
+  test("retries running out note nothing on a row that started deleting during the last one", async () => {
+    const s = setup();
+    const id = await settled(s);
+    let attempts = 0;
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.get" || ++attempts < 5) return;
+      // A delete starts during the read's last attempt (what `startDelete`
+      // writes; a call can't be made from inside the provider call).
+      await s.inComponent((ctx) => ctx.db.patch(id, { status: "deleting" }));
+    };
+    s.fake.fail("servers.get", 5, FAKE_ERRORS.transient);
+    await refresh(s, id);
+    await s.settle();
+    expect(attempts).toBe(5);
+    const row = await s.row(id);
+    expect(row?.status).toBe("deleting");
+    expect(row?.failure).toBeUndefined();
+    expect(row?.readFailure).toBeUndefined();
+  });
+
+  test("an adopted row a refresh marked FOREIGN drops the mark when its carrier write finds it gone", async () => {
+    const s = setup();
+    const box = s.fake.seed("server", { name: "legacy", carrier: null });
+    // The carrier write's first read is put off (busy).
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.busy);
+    await s.t.run((ctx) =>
+      s.fleet.adopt(ctx, {
+        account: "main",
+        kind: "server",
+        match: { ids: [box.providerId] },
+      }),
+    );
+    await s.settle(SECOND);
+    const row0 = (await s.rows("resources")).find(
+      (r) => r.providerId === box.providerId,
+    );
+    const id = row0?._id as string;
+    expect(row0?.adopted).toBe(true);
+    // Meanwhile a refresh reads it: no carrier yet, so FOREIGN, the read's.
+    await refresh(s, id);
+    await s.settle(500);
+    let row = await s.row(id);
+    expect(row?.failure).toMatch(/^FOREIGN: /);
+    expect(row?.readFailure).toBe(row?.failure);
+    // The server goes before the carrier write's retry reads it.
+    await s.fake.servers.delete({} as never, box.providerId);
+    await s.settle();
+    row = await s.row(id);
+    expect(row?.status).toBe("failed");
+    expect(row?.failure).toMatch(/^gone: /);
     expect(row?.readFailure).toBeUndefined();
   });
 });

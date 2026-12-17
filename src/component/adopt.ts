@@ -1179,7 +1179,12 @@ async function failRow(
   await transition(
     ctx,
     row,
-    { status: "failed", failure: why, nextCheckAt: undefined },
+    {
+      status: "failed",
+      failure: why,
+      readFailure: undefined,
+      nextCheckAt: undefined,
+    },
     await configByHash(ctx, configHash),
   );
 }

@@ -513,6 +513,7 @@ export const missed = internalMutation({
               ? `${Math.round(wait / 3_600_000)} h`
               : (config.sweep?.grace ?? DEFAULT_SWEEP_GRACE)
         } of the create`,
+        readFailure: undefined,
         failedBy: "miss",
         nextCheckAt: undefined,
       },

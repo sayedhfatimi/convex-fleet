@@ -811,6 +811,7 @@ export const failOver = internalMutation({
       {
         status: "failed",
         failure: `${reason}; ${then.note}`,
+        readFailure: undefined,
         failedBy: "refused",
         nextCheckAt: undefined,
       },
@@ -1186,6 +1187,7 @@ export const markFailed = internalMutation({
       {
         status: "failed",
         failure: reason,
+        readFailure: undefined,
         failedBy: "refused",
         nextCheckAt: undefined,
       },
