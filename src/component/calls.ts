@@ -1270,10 +1270,14 @@ export const read = internalAction({
           ctx.runMutation(internal.resources.noteFailure, { ...job, reason }),
       },
       async (actx) => {
+        // Anything recorded on the row after this (a power call's result,
+        // a newer read) is newer than what this read sees.
+        const readAt = Date.now();
         const found = await readOne(adapter, row, providerId, actx);
         await ctx.runMutation(internal.resources.observedRead, {
           ...job,
           providerId,
+          readAt,
           found,
         });
       },
