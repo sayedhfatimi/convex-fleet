@@ -267,6 +267,7 @@ export function toInfo(row: Row): ResourceInfo {
     attemptOf: row.attemptOf,
     serverType: row.serverType,
     image: row.image,
+    keySetNames: row.keySetNames,
     reservedIp: row.reservedIp,
     ip: row.ip,
     expiresAt: row.expiresAt,
