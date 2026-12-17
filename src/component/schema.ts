@@ -187,6 +187,12 @@ export default defineSchema({
      * run saw it, so overlapping runs never mark a listed row missing.
      */
     sweptAt: v.optional(v.number()),
+    /**
+     * When a `refresh` queued a read of this row, until that read ends: a
+     * repeat meanwhile queues nothing. Older than `REFRESH_STALE_MS` (a
+     * lost job), it no longer holds a repeat off. Never read by `tick`.
+     */
+    refreshQueuedAt: v.optional(v.number()),
   })
     .index("by_token", ["token"])
     .index("by_provider_id", ["account", "kind", "providerId"])

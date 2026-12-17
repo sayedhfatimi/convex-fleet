@@ -1,0 +1,335 @@
+/// <reference types="vite/client" />
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
+import { resetScript, script } from "../../test/app/script.js";
+import { MINUTE, NOW, SECOND, setup } from "../../test/harness.js";
+import { createFakeAdapter, FAKE_ERRORS } from "../providers/fake.js";
+import { registerAdapter, resetAdapters } from "../providers/registry.js";
+import { REFRESH_STALE_MS } from "./resources.js";
+
+vi.setConfig({ testTimeout: 30_000 });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(NOW);
+  resetScript();
+});
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  resetAdapters();
+});
+
+type Setup = ReturnType<typeof setup>;
+
+const gets = (s: Setup, method = "servers.get") =>
+  s.fake.calls.filter((c) => c.method === method).length;
+
+const refresh = (s: Setup, id: string) =>
+  s.t.run((ctx) => s.fleet.refresh(ctx, id));
+
+const info = (s: Setup, id: string) => s.t.run((ctx) => s.fleet.get(ctx, id));
+
+/** A created server, past the consistency window. */
+async function settled(s: Setup, name = "web-1") {
+  const id = await s.created({ name });
+  await s.advance(2 * MINUTE);
+  const providerId = (await s.row(id))?.providerId as string;
+  return { id, providerId };
+}
+
+describe("refresh", () => {
+  test("a created server's IP and state follow the provider", async () => {
+    const s = setup();
+    const { id, providerId } = await settled(s);
+    s.fake.update("server", providerId, { state: "off", ipv4: "198.51.100.9" });
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(1);
+    const after = await info(s, id);
+    expect(after).toMatchObject({
+      status: "created",
+      ip: "198.51.100.9",
+      observed: { state: "off", at: expect.any(Number) },
+    });
+    // An instance stopped with no public IPv4: the row's ip goes too.
+    s.fake.update("server", providerId, { ipv4: undefined });
+    await refresh(s, id);
+    await s.settle();
+    expect(await info(s, id)).not.toHaveProperty("ip");
+  });
+
+  test("a found resource clears observed.missing and an earlier failure", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        observed: {
+          state: "missing",
+          at: NOW,
+          missing: true,
+          missingSince: NOW,
+        },
+        failure: "transient: an earlier read failed",
+      }),
+    );
+    await refresh(s, id);
+    await s.settle();
+    const after = await info(s, id);
+    expect(after?.observed).toEqual({
+      state: "running",
+      at: expect.any(Number),
+    });
+    expect(after?.failure).toBeUndefined();
+  });
+
+  test("a miss marks observed.missing, with no status change and no event", async () => {
+    const s = setup();
+    const { id, providerId } = await settled(s);
+    const events = script.events.length;
+    await s.fake.servers.delete({} as never, providerId);
+    await refresh(s, id);
+    await s.settle();
+    const after = await info(s, id);
+    expect(after?.status).toBe("created");
+    expect(after?.observed).toMatchObject({ state: "missing", missing: true });
+    expect(script.events.length).toBe(events);
+  });
+
+  test("a miss just after the create writes nothing", async () => {
+    const s = setup();
+    const id = await s.created();
+    const before = await s.row(id);
+    expect(Date.now() - (before?.madeAt as number)).toBeLessThan(MINUTE);
+    await s.fake.servers.delete({} as never, before?.providerId as string);
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    expect(gets(s)).toBe(1);
+    expect((await s.row(id))?.observed).toEqual(before?.observed);
+  });
+
+  test("a resource carrying another fleet's id notes FOREIGN and writes nothing else", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const other = s.fake.seed("server", {
+      state: "off",
+      ipv4: "203.0.113.50",
+      carrier: { fleetId: "prod", token: "prodtoken0000001" },
+    });
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { providerId: other.providerId }),
+    );
+    const before = await s.row(id);
+    await refresh(s, id);
+    await s.settle();
+    const after = await s.row(id);
+    expect(after?.failure).toMatch(/^FOREIGN: /);
+    expect(after?.ip).toEqual(before?.ip);
+    expect(after?.observed).toEqual(before?.observed);
+  });
+
+  test("an unknown row reaches created as tick would", async () => {
+    const s = setup();
+    s.fake.loseResponse("servers.create");
+    const id = await s.created();
+    expect((await s.row(id))?.status).toBe("unknown");
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    const server = s.fake.resources("server")[0];
+    expect(await info(s, id)).toMatchObject({
+      status: "created",
+      providerId: server?.providerId,
+    });
+    expect(
+      s.fake.calls.filter((c) => c.method === "servers.findByToken"),
+    ).toHaveLength(1);
+  });
+
+  test("a row with nothing to read, or another fleet's, queues nothing", async () => {
+    const s = setup();
+    const requested = await s.create({ name: "web-1" });
+    await refresh(s, requested);
+    expect((await s.row(requested))?.refreshQueuedAt).toBeUndefined();
+    await s.settle();
+    const { id: deleted } = await settled(s, "web-2");
+    await s.t.run((ctx) => s.fleet.delete(ctx, deleted));
+    await s.settle();
+    expect((await s.row(deleted))?.status).toBe("deleted");
+    const { id: imported } = await settled(s, "web-3");
+    await s.inComponent((ctx) => ctx.db.patch(imported, { fleetId: "prod" }));
+    const before = gets(s);
+    await refresh(s, deleted);
+    await refresh(s, imported);
+    await s.settle();
+    expect(gets(s)).toBe(before);
+    expect((await s.row(deleted))?.refreshQueuedAt).toBeUndefined();
+    expect((await s.row(imported))?.refreshQueuedAt).toBeUndefined();
+  });
+
+  test("an id that is no row refuses NOT_FOUND", async () => {
+    const s = setup();
+    await expect(refresh(s, "nope")).rejects.toThrow(/NOT_FOUND|no resource/);
+  });
+
+  test("a region create's id refreshes its latest attempt", async () => {
+    const s = setup({
+      options: {
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+              { account: "main", location: "loc-b", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    const id = await s.t.run((ctx) =>
+      s.fleet.createServer(ctx, {
+        region: "eu",
+        image: { base: "debian" },
+        name: "web-1",
+      }),
+    );
+    await s.settle();
+    await s.advance(2 * MINUTE);
+    const latest = await info(s, id);
+    expect(latest?.id).not.toBe(id);
+    s.fake.update("server", latest?.providerId as string, { state: "off" });
+    await refresh(s, id);
+    await s.settle();
+    const get = s.fake.calls.find((c) => c.method === "servers.get");
+    expect(get?.args[0]).toBe(latest?.providerId);
+    expect((await info(s, latest?.id as string))?.observed?.state).toBe("off");
+  });
+
+  test("a second refresh while one is queued queues nothing; one after it ends does", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    await refresh(s, id);
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(1);
+    expect((await s.row(id))?.refreshQueuedAt).toBeUndefined();
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(2);
+  });
+
+  test("a read queued again for a Retry-After keeps holding off repeats", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    s.fake.fail("servers.get", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 120,
+    });
+    await refresh(s, id);
+    // The first read is refused and queued again for two minutes on.
+    await s.settle(10 * SECOND);
+    expect(gets(s)).toBe(1);
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    expect(gets(s)).toBe(1);
+    await s.advance(3 * MINUTE);
+    expect(gets(s)).toBe(2);
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(3);
+  });
+
+  test("a read whose retries run out is noted, and lets the next refresh through", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    s.fake.fail("servers.get", 10, FAKE_ERRORS.transient);
+    await refresh(s, id);
+    await s.settle();
+    const after = await s.row(id);
+    expect(after?.failure).toMatch(/^the refresh ran out of retries: /);
+    expect(after?.refreshQueuedAt).toBeUndefined();
+    const tried = gets(s);
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBeGreaterThan(tried);
+  });
+
+  test("a stamp left by a lost job holds off repeats only until it is stale", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { refreshQueuedAt: Date.now() - MINUTE }),
+    );
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(0);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        refreshQueuedAt: Date.now() - REFRESH_STALE_MS - SECOND,
+      }),
+    );
+    await refresh(s, id);
+    await s.settle();
+    expect(gets(s)).toBe(1);
+  });
+
+  test("a reserved IP reads attached or unattached, a firewall present", async () => {
+    const s = setup({
+      options: {
+        firewalls: [
+          {
+            name: "web",
+            inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+          },
+        ],
+      },
+    });
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.created({ firewalls: ["web"] });
+    await s.advance(2 * MINUTE);
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    await refresh(s, ipId);
+    await refresh(s, fw?._id as string);
+    await s.settle();
+    expect((await info(s, ipId))?.observed?.state).toBe("unattached");
+    expect((await s.row(fw?._id as string))?.observed).toEqual({
+      state: "present",
+      at: expect.any(Number),
+    });
+  });
+
+  test("a created image is read through the image poll", async () => {
+    const s = setup();
+    const { id: server } = await settled(s);
+    const image = await s.t.run((ctx) =>
+      s.fleet.snapshot(ctx, { server, name: "golden" }),
+    );
+    await s.settle();
+    await s.advance(2 * MINUTE);
+    expect((await s.row(image))?.status).toBe("created");
+    const before = gets(s, "images.get");
+    await refresh(s, image);
+    await s.settle();
+    expect(gets(s, "images.get")).toBe(before + 1);
+    expect((await s.row(image))?.refreshQueuedAt).toBeUndefined();
+  });
+
+  test("a kind its adapter has no group for refuses CAPABILITY, writing nothing", async () => {
+    const s = setup();
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    // An adapter registered later that has no reserved IPs.
+    registerAdapter(
+      "hetzner",
+      createFakeAdapter({
+        provider: "hetzner",
+        capabilities: { reservedIps: false },
+      }),
+    );
+    await expect(refresh(s, ipId)).rejects.toThrow(/reservedIps/);
+    expect((await s.row(ipId))?.refreshQueuedAt).toBeUndefined();
+  });
+});

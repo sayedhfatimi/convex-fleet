@@ -27,6 +27,7 @@ Each method of `Fleet` takes a Convex `ctx` as its first argument, except `boote
 | `copy`             | mutation or action        |
 | `get`              | query, mutation or action |
 | `list`             | query, mutation or action |
+| `refresh`          | mutation or action        |
 | `usage`            | action only               |
 | `usagePage`        | query, mutation or action |
 | `bootedHandler`    | no ctx                    |
@@ -74,7 +75,7 @@ Each entry is a heading with the bare public name, such as `createServer`, `opti
 - [Fleet client](fleet-client.md): the `Fleet` constructor, `component`, `options` and every option, `options.<key>`.
 - [Mounting](mounting.md): `convex.config` and the `ComponentApi` type.
 - [Resources](resources.md): `createServer`, `createReservedIp`, `snapshot`, `copy`, `delete`, `power`, `protect` and `unprotect`.
-- [The register](register.md): `get`, `list`, `usage`, `usagePage` and `mergeUsage`.
+- [The register](register.md): `get`, `list`, `refresh`, `usage`, `usagePage` and `mergeUsage`.
 - [Background work](background.md): `bootedHandler`, `tick`, `sweep` and `sweepReport`.
 - [Adoption](adoption.md): `adopt` and `adoptReport`.
 - [Catalog and availability](catalog.md): `syncCatalog`, `catalog`, `availability`, `accounts` and `capabilities`.

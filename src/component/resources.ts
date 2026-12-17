@@ -4,6 +4,7 @@ import {
   type WithoutSystemFields,
 } from "convex/server";
 import { v } from "convex/values";
+import { kindOps } from "../providers/guard.js";
 import { adapterFor } from "../providers/registry.js";
 import { defined } from "../shared/defined.js";
 import {
@@ -55,7 +56,11 @@ import {
   enqueueCreateResource,
   enqueueDelete,
   enqueuePower,
+  enqueueRead,
+  enqueueRefresh,
+  enqueueResolve,
   firewallsAfterCreate,
+  fresh,
   ipAfterReady,
   vAttachJob,
   vCopyJob,
@@ -1878,6 +1883,160 @@ export const power = mutation({
       rowId: row._id,
       configHash: config.hash,
       action,
+    });
+    return null;
+  },
+});
+
+/**
+ * How long a `refresh`'s stamp (`refreshQueuedAt`) holds a repeat off when
+ * its read never ends (a lost job): well past the read's own retries and
+ * lease waits.
+ */
+export const REFRESH_STALE_MS = 5 * 60_000;
+
+/**
+ * Queues a provider read of one resource, by the id `createServer` (or any
+ * create) returned, for an app's "refresh" button or a resync after a
+ * sleep; returns at once. An `unknown` row (or a `booted` one whose
+ * provider id isn't known yet) is looked up by its token, as `tick` does;
+ * a created image is read as a pending one is polled; any other `created`
+ * or `booted` row is read by its provider id (`calls.read`), which records
+ * what the provider reports (`observedRead`). A row with nothing to read
+ * (`requested`, `creating`, `deleting`, `deleted`, `failed`) or another
+ * fleet's queues nothing, and so does a repeat while a refresh of the row
+ * is queued. `NOT_FOUND` for an id that is no row; `CAPABILITY`, before
+ * anything is written, where the row's adapter has no group for its kind
+ * (never on a built-in adapter).
+ */
+export const refresh = mutation({
+  args: { config: vFleetConfig, id: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { config, id }) => {
+    assertFleetId(config.fleetId);
+    const row = await rowOf(ctx, id);
+    kindOps(adapterFor(row.provider), row.kind);
+    await record(ctx, config);
+    if (row.fleetId !== config.fleetId) return null;
+    const now = Date.now();
+    if (
+      row.refreshQueuedAt !== undefined &&
+      now < row.refreshQueuedAt + REFRESH_STALE_MS
+    ) {
+      return null;
+    }
+    const job = { rowId: row._id, configHash: config.hash };
+    const stamp = { queuedAt: now };
+    if (
+      row.status === "unknown" ||
+      (row.status === "booted" && row.providerId === undefined)
+    ) {
+      await enqueueResolve(ctx, row.provider, job, undefined, stamp);
+    } else if (
+      (row.status === "created" || row.status === "booted") &&
+      row.providerId !== undefined
+    ) {
+      if (row.kind === "image") {
+        await enqueueRefresh(ctx, row.provider, job, undefined, stamp);
+      } else {
+        await enqueueRead(ctx, row.provider, { ...job, ...stamp });
+      }
+    } else {
+      return null;
+    }
+    await ctx.db.patch(row._id, { refreshQueuedAt: now });
+    return null;
+  },
+});
+
+/** A `refresh`'s read ended: its stamp goes, unless a later one replaced it. A read whose retries ran out is noted. */
+export const refreshDone = internalMutation({
+  args: vOnCompleteArgs(
+    v.object({ rowId: v.id("resources"), queuedAt: v.number() }),
+  ),
+  returns: v.null(),
+  handler: async (ctx, { context, result }) => {
+    const row = await ctx.db.get(context.rowId);
+    if (row === null) return null;
+    const patch: Partial<Row> = {};
+    if (row.refreshQueuedAt === context.queuedAt) {
+      patch.refreshQueuedAt = undefined;
+    }
+    if (result.kind === "failed") {
+      patch.failure = `the refresh ran out of retries: ${result.error}`.slice(
+        0,
+        1000,
+      );
+    }
+    if (Object.keys(patch).length > 0) await ctx.db.patch(row._id, patch);
+    return null;
+  },
+});
+
+/** A `refresh`'s read queued itself again: the row's stamp moves to the new job's. */
+export const restampRefresh = internalMutation({
+  args: { rowId: v.id("resources"), from: v.number(), to: v.number() },
+  returns: v.null(),
+  handler: async (ctx, { rowId, from, to }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.refreshQueuedAt !== from) return null;
+    await ctx.db.patch(rowId, { refreshQueuedAt: to });
+    return null;
+  },
+});
+
+/**
+ * What a `refresh`'s read of a live row found, written only if the row is
+ * still `created` (or `booted`) with that provider id, with no status
+ * change and no event. Found, carrying this fleet's id or none: its
+ * `observed` state (dropping `missing`), a server's or reserved IP's `ip`
+ * as the provider reports it (cleared when it reports none), and any
+ * earlier `failure` cleared. Found carrying another fleet's id: only a
+ * `FOREIGN` failure. Not found: `observed` marked missing, unless the
+ * resource was made within `CONSISTENCY_WINDOW_MS` (the provider may not
+ * show it yet).
+ */
+export const observedRead = internalMutation({
+  args: {
+    ...vJob,
+    providerId: v.string(),
+    found: v.union(
+      v.null(),
+      v.object({
+        carrierFleetId: v.union(v.string(), v.null()),
+        state: v.string(),
+        ip: v.optional(v.string()),
+      }),
+    ),
+  },
+  returns: v.null(),
+  handler: async (ctx, { rowId, providerId, found }) => {
+    const row = await ctx.db.get(rowId);
+    if (
+      row === null ||
+      (row.status !== "created" && row.status !== "booted") ||
+      row.providerId !== providerId
+    ) {
+      return null;
+    }
+    const now = Date.now();
+    if (found === null) {
+      if (fresh(row)) return null;
+      await ctx.db.patch(rowId, { observed: missingNow(row.observed, now) });
+      return null;
+    }
+    if (found.carrierFleetId !== null && found.carrierFleetId !== row.fleetId) {
+      await ctx.db.patch(rowId, {
+        failure: `FOREIGN: this ${row.kind} carries another fleet's id; not refreshed`,
+      });
+      return null;
+    }
+    await ctx.db.patch(rowId, {
+      observed: { state: found.state, at: now },
+      failure: undefined,
+      ...(row.kind === "server" || row.kind === "reservedIp"
+        ? { ip: found.ip }
+        : {}),
     });
     return null;
   },

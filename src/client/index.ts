@@ -639,6 +639,28 @@ export class Fleet {
   }
 
   /**
+   * Queues a provider read of one resource (a region create's latest
+   * attempt, for the id `createServer` returned) and returns at once, for a
+   * "refresh" button or a resync after a sleep. An `unknown` row is looked
+   * up by its token, as `tick` does; a `created` or `booted` one is read by
+   * its provider id, and its `observed` state and `ip` (a server's or a
+   * reserved IP's) become what the provider reports, with any earlier
+   * `failure` cleared. A miss marks `observed.missing` and never changes
+   * the status; nothing is written within a minute of the create, when the
+   * provider may not show it yet. No event is raised. A row with nothing
+   * to read (`requested`, `creating`, `deleting`, `deleted`, `failed`) or
+   * another fleet's is left alone, and so is a repeat while one is queued.
+   * Throws `NOT_FOUND` for an unknown id, and `CAPABILITY` where the row's
+   * adapter can't read its kind (never on a built-in adapter).
+   */
+  async refresh(ctx: RunMutationCtx, id: string): Promise<void> {
+    await asMutation(ctx).runMutation(this.component.resources.refresh, {
+      config: await this.config(),
+      id,
+    });
+  }
+
+  /**
    * Registers a reserved IP and queues its create; returns its id. Deleting
    * the server it is attached to never deletes it, so it can be bound to a
    * new server later (`createServer({ reservedIp })`). Throws `CAPABILITY`

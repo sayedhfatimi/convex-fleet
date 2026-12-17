@@ -48,6 +48,7 @@ interface FleetMethods {
   copy(ctx: MutationCtx | ActionCtx, input: { image: string; location: string }): Promise<string>;
   get(ctx: QueryCtx | MutationCtx | ActionCtx, id: string): Promise<ResourceInfo | null>;
   list(ctx: QueryCtx | MutationCtx | ActionCtx, input: ListInput): Promise<ListResult>;
+  refresh(ctx: MutationCtx | ActionCtx, id: string): Promise<void>;
   usage(ctx: ActionCtx, input: UsageQuery): Promise<UsageReport>;
   usagePage(ctx: QueryCtx | MutationCtx | ActionCtx, input: UsageQuery & { cursor?: UsageCursor }): Promise<UsagePage>;
   bootedHandler(): PublicHttpAction;
