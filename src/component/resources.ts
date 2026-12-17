@@ -2159,14 +2159,22 @@ export const setObserved = internalMutation({
  * and writes it only over no failure or its own.
  */
 export const noteFailure = internalMutation({
-  args: { ...vJob, reason: v.string(), read: v.optional(v.boolean()) },
+  args: {
+    ...vJob,
+    reason: v.string(),
+    /** A `refresh`'s read: its stamp, which a newer refresh's replaces. */
+    readQueuedAt: v.optional(v.number()),
+  },
   returns: v.null(),
-  handler: async (ctx, { rowId, reason, read }) => {
+  handler: async (ctx, { rowId, reason, readQueuedAt }) => {
     const row = await ctx.db.get(rowId);
     if (row === null) return null;
-    if (read === true) {
-      // A read's refusal never replaces another path's failure.
-      if (!readMayWrite(row)) return null;
+    if (readQueuedAt !== undefined) {
+      // A read's refusal never replaces another path's failure, nor
+      // stands once a newer refresh replaced its stamp.
+      if (row.refreshQueuedAt !== readQueuedAt || !readMayWrite(row)) {
+        return null;
+      }
       await ctx.db.patch(rowId, { failure: reason, readFailure: reason });
     } else {
       await ctx.db.patch(rowId, { failure: reason, readFailure: undefined });

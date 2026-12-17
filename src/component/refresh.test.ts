@@ -405,6 +405,27 @@ describe("refresh", () => {
     expect(after?.observed).toMatchObject({ state: "running" });
   });
 
+  test("a refusal of a read a newer refresh replaced writes nothing", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const newer = "credentials: the newer read was refused";
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.get") return;
+      vi.advanceTimersByTime(SECOND);
+      await s.inComponent((ctx) =>
+        ctx.db.patch(id, {
+          refreshQueuedAt: Date.now(),
+          failure: newer,
+          readFailure: newer,
+        }),
+      );
+    };
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.invalid);
+    await refresh(s, id);
+    await s.settle(10 * SECOND);
+    expect((await s.row(id))?.failure).toBe(newer);
+  });
+
   test("an adopted row whose resource never carried a fleet id is read", async () => {
     const s = setup();
     const { id } = await settled(s);
