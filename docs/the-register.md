@@ -45,10 +45,9 @@ The sweep is the other half: it lists what each account holds and compares it wi
 
 [`refresh`](reference/register.md#refresh) reads one resource now, for a "refresh" button or a resync after your backend slept, between `tick` (which reads only `unknown` rows and pending images) and the daily sweep. It queues the read and returns at once:
 
-- an `unknown` row (or a `booted` one whose provider id isn't known yet) is looked up by its token, as `tick` does;
-- a `created` or `booted` row is read by its provider id: `observed` becomes what the provider reports (`state` and `at`, dropping `missing`), a server's or reserved IP's `ip` too (removed when the provider reports none, as for a stopped AWS instance with no Elastic IP), and an earlier `failure` is cleared;
-- a resource the provider no longer shows gets `observed.missing`, as the sweep marks it, but the row's status never changes and no event is raised; within a minute of the create nothing is written, since the provider may not show it yet;
-- a resource carrying another fleet's id gets a `FOREIGN` `failure` and nothing else.
+- an `unknown` row (or a `booted` one whose provider id isn't known yet) is looked up by its token, as `tick` does, with [reconciliation](#reconciliation)'s outcomes and events: found, it becomes `created`; not found past the grace, `failed`;
+- a `created` image is read as `tick` polls a pending one;
+- any other `created` or `booted` row (a server, reserved IP, firewall or key) is read by its provider id: `observed` becomes what the provider reports (`state` and `at`, dropping `missing`), a server's or reserved IP's `ip` too (removed when the provider reports none, as for a stopped AWS instance with no Elastic IP), and an earlier `failure` is cleared. A resource the provider no longer shows gets `observed.missing`, as the sweep marks it, and one carrying another fleet's id only a `FOREIGN` `failure`; either way the status never changes and no event is raised. Within a minute of the create a miss writes nothing, since the provider may not show it yet.
 
 A row with nothing to read (`requested`, `creating`, `deleting`, `deleted`, `failed`) or another fleet's is left alone, and a repeat while a refresh of the row is queued does nothing. This is how an app with no booted signal ([Without a callback](boot-scripts.md#without-a-callback)) learns a server is up: its `observed.state` becomes `running`.
 

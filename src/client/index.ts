@@ -642,12 +642,14 @@ export class Fleet {
    * Queues a provider read of one resource (a region create's latest
    * attempt, for the id `createServer` returned) and returns at once, for a
    * "refresh" button or a resync after a sleep. An `unknown` row is looked
-   * up by its token, as `tick` does; a `created` or `booted` one is read by
-   * its provider id, and its `observed` state and `ip` (a server's or a
-   * reserved IP's) become what the provider reports, with any earlier
-   * `failure` cleared. A miss marks `observed.missing` and never changes
-   * the status; nothing is written within a minute of the create, when the
-   * provider may not show it yet. No event is raised. A row with nothing
+   * up by its token, as `tick` does, with its outcomes and events; a
+   * created image is read as `tick` polls a pending one; any other
+   * `created` or `booted` row is read by its provider id, and its `observed`
+   * state and `ip` (a server's or a reserved IP's) become what the provider
+   * reports, with any earlier `failure` cleared. Such a read's miss marks
+   * `observed.missing` and never changes the status (nothing is written
+   * within a minute of the create, when the provider may not show it yet),
+   * and it raises no event. A row with nothing
    * to read (`requested`, `creating`, `deleting`, `deleted`, `failed`) or
    * another fleet's is left alone, and so is a repeat while one is queued.
    * Throws `NOT_FOUND` for an unknown id, and `CAPABILITY` where the row's
