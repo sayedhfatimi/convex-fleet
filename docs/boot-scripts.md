@@ -1,6 +1,6 @@
 # Boot scripts
 
-This page covers the boot script your app renders for each server, how each provider takes it, the booted URL a server calls once it is up with its single-use token, and the deadline after which a silent server raises `bootMissed`.
+This page covers the boot script your app renders for each server, how each provider takes it, the booted URL a server calls once it is up with its single-use token, the deadline after which a silent server raises `bootMissed`, and running without a callback.
 
 ## The handle
 
@@ -103,4 +103,61 @@ export default http;
 
 The deadline counts from when the row became `created`, not from the create call, so time spent waiting for an account slot or a lost reply doesn't use it up. It is `bootDeadline`, `"15m"` unless you set another duration (`"30m"`, `"1h"`). A server that hasn't called by then raises `bootMissed`, once, and its token is dead. The row stays `created`: what to do with a server that never booted (delete it, look at it) is your app's call.
 
-Without a `bootScript` handle, no URL reaches a server, so there is no deadline and no `bootMissed`.
+Without a `bootScript` handle, no URL reaches a server, so there is no deadline and no `bootMissed`; nor without a `bootUrlBase` ([below](#without-a-callback)).
+
+## Without a callback
+
+When your servers can't reach your backend (a local or self-hosted backend with no tunnel), leave [`bootUrlBase`](reference/fleet-client.md#optionsbooturlbase) out. Then:
+
+- no booted token is made: the `bootScript` handle, if you declare one, is still called, with `bootedUrl` and `bootToken` both `null`;
+- no deadline is set and `bootMissed` never fires; servers stay `created`, never `booted`;
+- the booted route has nothing to answer, so there is no need to mount it (one still mounted answers `404` to any token but those of servers made while a base was declared).
+
+A handle written for both cases reports in only when there is somewhere to report to:
+
+```ts
+/**
+ * A boot script for a fleet that may declare no `bootUrlBase` (servers that
+ * can't reach the app's backend): `bootedUrl` and `bootToken` are then
+ * `null`, so the server reports nothing, and the app learns it is up with
+ * `fleet.refresh`. With a base, the last step reports in as usual.
+ */
+export const renderWithoutCallback = internalQuery({
+  args: bootScriptArgs,
+  returns: v.string(),
+  handler: async (_ctx, { id, bootedUrl, bootToken }): Promise<string> => {
+    const lines = [
+      "#cloud-config",
+      "write_files:",
+      "  - path: /etc/fleet/server",
+      `    content: ${JSON.stringify(`id=${id}\n`)}`,
+    ];
+    if (bootedUrl !== null && bootToken !== null) {
+      lines.push(
+        "runcmd:",
+        `  - [curl, -fsS, -X, POST, --retry, "10", -H, "content-type: application/json", -d, ${JSON.stringify(JSON.stringify({ token: bootToken }))}, ${JSON.stringify(bootedUrl)}]`,
+      );
+    }
+    return [...lines, ""].join("\n");
+  },
+});
+```
+
+Declare its `args` as [`bootScriptArgs`](reference/hooks.md#bootscriptargs), whose two fields accept `null`. A handle with its own `v.string()` validators for them rejects the `null`s, and every create then fails with `bootScript: the boot script callback failed`.
+
+Without the booted signal, read the server's state instead: [`refresh`](reference/register.md#refresh) queues a provider read, and `observed.state` shows `running` once the provider reports it ([Refreshing a row](the-register.md#refreshing-a-row)):
+
+```ts
+/** A server's state as the provider reports it now: for an app with no booted signal. */
+export const checkServer = internalMutation({
+  args: { id: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id }): Promise<null> => {
+    // Queued: `fleet.get` (reactive) shows `observed.state` once it lands.
+    await fleet.refresh(ctx, id);
+    return null;
+  },
+});
+```
+
+Dropping the base on a live deployment leaves servers made while it was declared as they were: each keeps its token and deadline, and can still boot through the route while it stays mounted. Remove the route as well and their calls get `404`, so each raises `bootMissed` once, as a server that never booted would.

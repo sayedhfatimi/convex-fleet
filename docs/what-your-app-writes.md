@@ -234,7 +234,7 @@ The id an event is about is always the row it concerns. For a region create's la
 
 ## The booted route
 
-The server calls its booted URL once its boot script has run. Mount the handler at the path of `bootUrlBase`, for `POST`:
+The server calls its booted URL once its boot script has run. Mount the handler at the path of `bootUrlBase`, for `POST` (an app whose servers can't reach its backend omits `bootUrlBase` and skips this: [Without a callback](boot-scripts.md#without-a-callback)):
 
 ```ts
 import { httpRouter } from "convex/server";

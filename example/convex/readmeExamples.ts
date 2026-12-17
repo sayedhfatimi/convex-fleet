@@ -13,6 +13,7 @@ import {
   type AccountStatus,
   type AdoptReport,
   type Availability,
+  bootScriptArgs,
   type CredentialPurpose,
   credentialsArgs,
   Fleet,
@@ -411,6 +412,45 @@ export const cheapest = query({
       }
     }
     return best;
+  },
+});
+
+// --- Boot scripts ------------------------------------------------------------------
+
+/**
+ * A boot script for a fleet that may declare no `bootUrlBase` (servers that
+ * can't reach the app's backend): `bootedUrl` and `bootToken` are then
+ * `null`, so the server reports nothing, and the app learns it is up with
+ * `fleet.refresh`. With a base, the last step reports in as usual.
+ */
+export const renderWithoutCallback = internalQuery({
+  args: bootScriptArgs,
+  returns: v.string(),
+  handler: async (_ctx, { id, bootedUrl, bootToken }): Promise<string> => {
+    const lines = [
+      "#cloud-config",
+      "write_files:",
+      "  - path: /etc/fleet/server",
+      `    content: ${JSON.stringify(`id=${id}\n`)}`,
+    ];
+    if (bootedUrl !== null && bootToken !== null) {
+      lines.push(
+        "runcmd:",
+        `  - [curl, -fsS, -X, POST, --retry, "10", -H, "content-type: application/json", -d, ${JSON.stringify(JSON.stringify({ token: bootToken }))}, ${JSON.stringify(bootedUrl)}]`,
+      );
+    }
+    return [...lines, ""].join("\n");
+  },
+});
+
+/** A server's state as the provider reports it now: for an app with no booted signal. */
+export const checkServer = internalMutation({
+  args: { id: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id }): Promise<null> => {
+    // Queued: `fleet.get` (reactive) shows `observed.state` once it lands.
+    await fleet.refresh(ctx, id);
+    return null;
   },
 });
 
