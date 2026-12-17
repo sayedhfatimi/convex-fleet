@@ -599,6 +599,39 @@ const WEB: FirewallDecl = {
 };
 
 describe("adoption, review fixes", () => {
+  test("a page job whose retries ran out after the run moved past its page leaves the listing going", async () => {
+    const s = setup();
+    const box = s.fake.seed("server", { name: "legacy" });
+    const runId = await s.t.run((ctx) =>
+      s.fleet.adopt(ctx, {
+        account: "main",
+        kind: "server",
+        match: { ids: [box.providerId] },
+      }),
+    );
+    const configHash = (await s.rows("config"))[0]?.hash as string;
+    const ranOut = (key: string) =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.adopt.pageDone, {
+          workId: "work-1",
+          context: { runId, configHash, key },
+          result: { kind: "failed", error: "transient: unavailable" },
+        }),
+      );
+    // The run has read its first page (`0:0`) and is at the second.
+    await s.inComponent((ctx) => ctx.db.patch(runId, { pages: 1 }));
+    const open = await s.row(runId);
+    await ranOut("0:0");
+    expect(await s.row(runId)).toEqual(open);
+    // Retries of the page it is at running out stop the listing.
+    await ranOut("0:1");
+    const stopped = await s.row(runId);
+    expect(stopped?.listedAt).toBeGreaterThanOrEqual(NOW);
+    expect(stopped?.failure).toBe(
+      "the listing ran out of retries: transient: unavailable",
+    );
+  });
+
   test("a refusal for a page the run has moved past leaves the listing going", async () => {
     const s = setup();
     const box = s.fake.seed("server", { name: "legacy" });
