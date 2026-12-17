@@ -193,6 +193,11 @@ export default defineSchema({
      * lost job), it no longer holds a repeat off. Never read by `tick`.
      */
     refreshQueuedAt: v.optional(v.number()),
+    /**
+     * The `failure` a `refresh`'s read wrote (refused, retries run out,
+     * `FOREIGN`): only that one does a later found read clear.
+     */
+    readFailure: v.optional(v.string()),
   })
     .index("by_token", ["token"])
     .index("by_provider_id", ["account", "kind", "providerId"])

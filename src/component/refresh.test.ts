@@ -81,7 +81,7 @@ describe("refresh", () => {
     expect(after?.refreshQueuedAt).toBeUndefined();
   });
 
-  test("a found resource clears observed.missing and an earlier failure", async () => {
+  test("a found resource clears observed.missing and a failure an earlier read wrote", async () => {
     const s = setup();
     const { id } = await settled(s);
     await s.inComponent((ctx) =>
@@ -92,9 +92,14 @@ describe("refresh", () => {
           missing: true,
           missingSince: NOW,
         },
-        failure: "transient: an earlier read failed",
       }),
     );
+    // An earlier refresh's read is refused.
+    s.fake.fail("servers.get", 1, FAKE_ERRORS.credentials);
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.failure).toMatch(/^credentials: /);
+    await s.advance(MINUTE);
     await refresh(s, id);
     await s.settle();
     const after = await info(s, id);
@@ -221,13 +226,75 @@ describe("refresh", () => {
       failure: refused,
       observed: { state: "present" },
     });
-    // A failure a read wrote goes.
-    await s.inComponent((ctx) =>
-      ctx.db.patch(fwId, { failure: "transient: an earlier read failed" }),
-    );
-    await refresh(s, fwId);
+  });
+
+  test("a found read keeps a failure another path wrote", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    // An attach refused, say: not a read's.
+    const refused = "unauthorized: the reserved IP's attach was refused";
+    await s.inComponent((ctx) => ctx.db.patch(id, { failure: refused }));
+    await refresh(s, id);
     await s.settle();
-    expect((await s.row(fwId))?.failure).toBeUndefined();
+    expect(await s.row(id)).toMatchObject({
+      failure: refused,
+      observed: { state: "running" },
+    });
+  });
+
+  test("a power refusal noted while the read is out stays", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const refused = "busy: the power call was refused";
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.get") return;
+      vi.advanceTimersByTime(SECOND);
+      // `noteFailure`'s write: the reason only, no observation.
+      await s.inComponent((ctx) => ctx.db.patch(id, { failure: refused }));
+    };
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(refused);
+  });
+
+  test("a power refusal noted while the read is out isn't overwritten by FOREIGN", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const other = s.fake.seed("server", {
+      carrier: { fleetId: "prod", token: "prodtoken0000002" },
+    });
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { providerId: other.providerId }),
+    );
+    const refused = "busy: the power call was refused";
+    s.fake.onCall = async (call) => {
+      if (call.method !== "servers.get") return;
+      await s.inComponent((ctx) => ctx.db.patch(id, { failure: refused }));
+    };
+    await refresh(s, id);
+    await s.settle();
+    expect((await s.row(id))?.failure).toBe(refused);
+  });
+
+  test("an adopted row whose resource never carried a fleet id is read", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    const bare = s.fake.seed("server", {
+      state: "off",
+      ipv4: "203.0.113.52",
+      carrier: null,
+    });
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { providerId: bare.providerId, adopted: true }),
+    );
+    await refresh(s, id);
+    await s.settle();
+    const after = await s.row(id);
+    expect(after?.failure).toBeUndefined();
+    expect(after).toMatchObject({
+      ip: "203.0.113.52",
+      observed: { state: "off" },
+    });
   });
 
   test("an unknown row reaches created as tick would", async () => {
