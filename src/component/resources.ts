@@ -1970,12 +1970,11 @@ export const refreshDone = internalMutation({
     await ctx.db.patch(row._id, {
       refreshQueuedAt: undefined,
       ...(result.kind === "failed" && live
-        ? {
-            failure: `the refresh ran out of retries: ${result.error}`.slice(
-              0,
-              1000,
-            ),
-          }
+        ? (() => {
+            const failure =
+              `the refresh ran out of retries: ${result.error}`.slice(0, 1000);
+            return { failure, readFailure: failure };
+          })()
         : {}),
     });
     return null;
@@ -2007,21 +2006,22 @@ export const requeueRead = internalMutation({
  * still `created` (or `booted`) with that provider id and nothing was
  * observed on it since the read began (`readAt`: a power call's result, a
  * newer read), with no status change and no event. Found and this
- * fleet's (`assertOwned`, as `power` and `delete` judge it): its
- * `observed` state (dropping `missing`), a server's or reserved IP's `ip`
- * as the provider reports it (cleared when it reports none), and an
- * earlier `failure` cleared, unless it is a firewall update's refusal
- * (`updateFailure`), which may still be backing off. Found but not
- * provably this fleet's (another fleet's id, or none where the kind
- * carries one): only a `FOREIGN` failure. Not found: `observed` marked missing, unless the
- * resource was made within `CONSISTENCY_WINDOW_MS` (the provider may not
- * show it yet).
+ * fleet's (`notOwned`): its `observed` state (dropping `missing`), a
+ * server's or reserved IP's `ip` as the provider reports it (cleared when
+ * it reports none), and a `failure` an earlier read wrote (`readFailure`)
+ * cleared; any other stays. Found but not provably this fleet's: only a
+ * `FOREIGN` failure. A failure written while the read was out
+ * (`failureSeen` differs) is neither cleared nor overwritten. Not found:
+ * `observed` marked missing, unless the resource was made within
+ * `CONSISTENCY_WINDOW_MS` (the provider may not show it yet).
  */
 export const observedRead = internalMutation({
   args: {
     ...vJob,
     providerId: v.string(),
     readAt: v.number(),
+    /** The row's `failure` when the read began. */
+    failureSeen: v.optional(v.string()),
     found: v.union(
       v.null(),
       v.object({ foreign: v.string() }),
@@ -2029,7 +2029,7 @@ export const observedRead = internalMutation({
     ),
   },
   returns: v.null(),
-  handler: async (ctx, { rowId, providerId, readAt, found }) => {
+  handler: async (ctx, { rowId, providerId, readAt, failureSeen, found }) => {
     const row = await ctx.db.get(rowId);
     if (
       row === null ||
@@ -2045,16 +2045,28 @@ export const observedRead = internalMutation({
       await ctx.db.patch(rowId, { observed: missingNow(row.observed, now) });
       return null;
     }
+    // A failure written while the read was out (a power call's refusal,
+    // say) is newer than anything this read can say about it.
+    const failureMoved = row.failure !== failureSeen;
     if ("foreign" in found) {
-      await ctx.db.patch(rowId, { failure: found.foreign });
+      if (!failureMoved) {
+        await ctx.db.patch(rowId, {
+          failure: found.foreign,
+          readFailure: found.foreign,
+        });
+      }
       return null;
     }
-    // A firewall update's refusal stays: it may still be backing off.
-    const updates =
-      row.failure !== undefined && row.failure === row.updateFailure;
+    // Only a failure a read wrote goes (not a firewall update's refusal,
+    // which may still be backing off, nor an attach's or a power call's).
+    const clears =
+      !failureMoved &&
+      row.failure !== undefined &&
+      row.failure === row.readFailure;
     await ctx.db.patch(rowId, {
       observed: { state: found.state, at: now },
-      ...(updates ? {} : { failure: undefined }),
+      ...(clears ? { failure: undefined } : {}),
+      ...(failureMoved ? {} : { readFailure: undefined }),
       ...(row.kind === "server" || row.kind === "reservedIp"
         ? { ip: found.ip }
         : {}),
@@ -2122,14 +2134,20 @@ export const setObserved = internalMutation({
   },
 });
 
-/** Why a call on a row failed, without changing its status. */
+/**
+ * Why a call on a row failed, without changing its status. A `refresh`'s
+ * read marks it its own (`readFailure`), so a later found read clears it.
+ */
 export const noteFailure = internalMutation({
-  args: { ...vJob, reason: v.string() },
+  args: { ...vJob, reason: v.string(), read: v.optional(v.boolean()) },
   returns: v.null(),
-  handler: async (ctx, { rowId, reason }) => {
+  handler: async (ctx, { rowId, reason, read }) => {
     const row = await ctx.db.get(rowId);
     if (row === null) return null;
-    await ctx.db.patch(rowId, { failure: reason });
+    await ctx.db.patch(rowId, {
+      failure: reason,
+      ...(read === true ? { readFailure: reason } : {}),
+    });
     return null;
   },
 });

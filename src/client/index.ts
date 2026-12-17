@@ -646,10 +646,11 @@ export class Fleet {
    * created image is read as `tick` polls a pending one; any other
    * `created` or `booted` row is read by its provider id, and its `observed`
    * state and `ip` (a server's or a reserved IP's) become what the provider
-   * reports, with any earlier `failure` cleared (but a firewall update's
-   * refusal, which may still be backing off). A resource not provably this
-   * fleet's, as `power` and `delete` judge it, only gets a `FOREIGN`
-   * failure, and a read never overwrites a newer observation. Such a read's miss marks
+   * reports, clearing a `failure` an earlier refresh's read wrote (any
+   * other stays). A resource not provably this fleet's, as `power` and
+   * `delete` judge it (an adopted row with no carrier is the row's), only
+   * gets a `FOREIGN` failure, and a read never overwrites what was
+   * recorded on the row after it began. Such a read's miss marks
    * `observed.missing` and never changes the status (nothing is written
    * within a minute of the create, when the provider may not show it yet),
    * and it raises no event. A row with nothing
