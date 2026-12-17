@@ -15,6 +15,7 @@ import {
   type Availability,
   type CredentialPurpose,
   credentialsArgs,
+  Fleet,
   type FleetEvent,
   type FleetOptions,
   type ListResult,
@@ -35,6 +36,7 @@ import {
   vUsagePage,
   vUsageReport,
 } from "../../src/client/index.js";
+import { components, internal } from "./_generated/api";
 import {
   internalAction,
   internalMutation,
@@ -486,6 +488,59 @@ export const demoAccounts: AccountDecl[] = [
 export const ciEndpoints: FleetOptions["testEndpoints"] = {
   "hetzner-main": "http://hetzner-mock:4010",
 };
+
+// --- Settings a user enters ------------------------------------------------------
+
+/** What the app's user entered: the declarations an app with fixed accounts writes in code. */
+type FleetSettings = Pick<
+  FleetOptions,
+  "accounts" | "regions" | "firewalls" | "keySets"
+>;
+
+/**
+ * The fleet as the user last saved it, built on each call. The keys they
+ * entered are in the app's secret store, by account id. Each call records
+ * its config by hash, so an edit applies from the next call on; build the
+ * fleet this way in every function that calls it, the crons' wrappers
+ * included. The constructor checks every declaration, so a bad setting
+ * throws here, in the call that uses it.
+ */
+export async function savedFleet(ctx: Pick<QueryCtx, "db">): Promise<Fleet> {
+  const saved = await ctx.db.query("fleetSettings").first();
+  const settings: FleetSettings = saved?.declarations ?? { accounts: [] };
+  return new Fleet(components.fleet, {
+    ...settings,
+    fleetId: process.env.FLEET_ID ?? "",
+    credentials: { action: internal.readmeExamples.vaultCredentials },
+    bootScript: { query: internal.bootScript.render },
+    onEvent: internal.fleet.onEvent,
+    bootUrlBase: `${process.env.CONVEX_SITE_URL}/fleet/booted`,
+  });
+}
+
+/** Every minute (from `crons.ts`, in place of `fleet.tick`), under the saved settings. */
+export const savedTick = internalMutation({
+  args: {},
+  returns: v.null(),
+  handler: async (ctx): Promise<null> => {
+    await (await savedFleet(ctx)).tick(ctx);
+    return null;
+  },
+});
+
+/** A server in the region the user declared, under the saved settings. */
+export const launchSaved = internalMutation({
+  args: { name: v.string(), region: v.string(), firewall: v.string() },
+  returns: v.string(),
+  handler: async (ctx, { name, region, firewall }): Promise<string> => {
+    const fleet = await savedFleet(ctx);
+    return await fleet.createServer(ctx, {
+      region,
+      name,
+      firewalls: [firewall],
+    });
+  },
+});
 
 // --- Events ------------------------------------------------------------------------
 

@@ -356,6 +356,85 @@ describe("the docs' samples against the fake", () => {
     }
   });
 
+  test("a fleet built per call from saved settings applies each edit from the next call on", async () => {
+    const { t, hetzner, settle } = deploy();
+    const saved = { ...process.env };
+    vi.stubGlobal("fetch", async () => Response.json({ token: "user-token" }));
+    try {
+      Object.assign(process.env, {
+        SECRETS_URL: "https://secrets.example",
+        SECRETS_TOKEN: "store-token",
+      });
+      const declarations = (location: string, sources: string[]) => ({
+        accounts: [{ id: "user-hetzner", provider: "hetzner" }],
+        regions: [
+          {
+            name: "home",
+            candidates: [
+              {
+                account: "user-hetzner",
+                location,
+                serverType: "cx22",
+                image: "ubuntu-24.04",
+              },
+            ],
+          },
+        ],
+        firewalls: [
+          {
+            name: "ssh",
+            inbound: [{ protocol: "tcp", ports: "22", sources }],
+          },
+        ],
+      });
+      const settings = await t.run((ctx) =>
+        ctx.db.insert("fleetSettings", {
+          declarations: declarations("fsn1", ["198.51.100.7/32"]),
+        }),
+      );
+      const launch = (name: string) =>
+        t.mutation(internal.readmeExamples.launchSaved, {
+          name,
+          region: "home",
+          firewall: "ssh",
+        });
+      const first = await launch("box-1");
+      await settle();
+      expect(await t.query(internal.fleet.server, { id: first })).toMatchObject(
+        { status: "created", account: "user-hetzner", location: "fsn1" },
+      );
+      // The user edits the firewall's sources and the region's location.
+      await t.run((ctx) =>
+        ctx.db.patch(settings, {
+          declarations: declarations("nbg1", ["198.51.100.8/32"]),
+        }),
+      );
+      await t.mutation(internal.readmeExamples.savedTick, {});
+      await settle();
+      const updates = hetzner.calls.filter(
+        (c) => c.method === "firewalls.update",
+      );
+      expect(updates).toHaveLength(1);
+      expect(updates[0]?.args[1]).toMatchObject({
+        inbound: [
+          { protocol: "tcp", ports: "22", sources: ["198.51.100.8/32"] },
+        ],
+      });
+      const second = await launch("box-2");
+      await settle();
+      expect(
+        await t.query(internal.fleet.server, { id: second }),
+      ).toMatchObject({ status: "created", location: "nbg1" });
+      // The first server stays where it was made.
+      expect(await t.query(internal.fleet.server, { id: first })).toMatchObject(
+        { status: "created", location: "fsn1" },
+      );
+    } finally {
+      vi.unstubAllGlobals();
+      Object.assign(process.env, saved);
+    }
+  });
+
   test("the vault sample: the store's answer, null only when it says none, a throw for any failure", async () => {
     const t = convexTest(schema, modules);
     const saved = { ...process.env };

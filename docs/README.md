@@ -5,7 +5,7 @@ These are the pages of the convex-fleet documentation, in reading order. They ar
 ## Get started
 
 - [Get started](get-started/README.md): install, mount, the fleet and its `credentials` query, events, a boot script, the booted route, the crons and a first server.
-- [What your app writes](what-your-app-writes.md): the `Fleet` client, its declarations, the three handles and the three crons.
+- [What your app writes](what-your-app-writes.md): the `Fleet` client, its declarations (or a user's, built per call), the three handles and the three crons.
 - [Accounts and credentials](accounts-and-credentials.md): declared accounts, the `credentials` handle and its purposes, simulated accounts and test endpoints.
 
 ## Use the component
