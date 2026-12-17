@@ -44,8 +44,8 @@ It receives [`BootScriptArgs`](reference/types.md#bootscriptargs):
 
 - `id`: the server's row id (on a region create, this attempt's);
 - `tenant`: the row's tenant, or `null`;
-- `bootedUrl`: the URL the server `POST`s to once booted (`bootUrlBase`, with no query);
-- `bootToken`: the server's single-use token, which it sends there in the request's body or `Authorization` header, never in the URL;
+- `bootedUrl`: the URL the server `POST`s to once booted (`bootUrlBase`, with no query), or `null` when no `bootUrlBase` is declared;
+- `bootToken`: the server's single-use token, which it sends there in the request's body or `Authorization` header, never in the URL; `null`, with no token made, when no `bootUrlBase` is declared;
 - `params`: the create's `bootParams`, plain data stored on the row.
 
 It returns the script as a string: cloud-init, or anything else the provider's image runs from its user data (on GCP, a shell script: see [below](#provider-limits)). The adapter encodes it for the provider and checks its size. The script is never stored, logged or put in an event, and it is scrubbed from any provider error text kept on the row. Each attempt of a region create renders its own, with its own token.
