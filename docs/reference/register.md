@@ -128,7 +128,7 @@ Queues a provider read of one resource and returns at once: a "refresh" button, 
 - A repeat while a refresh of the row is queued queues nothing. A refresh whose read never ended stops holding repeats off after five minutes.
 - A read the provider refuses notes its reason on the row's `failure`; one whose retries run out does too, unless a later refresh has been queued since.
 
-**See also:** [The register](../the-register.md#reconciliation).
+**See also:** [The register](../the-register.md#refreshing-a-row), [Boot scripts](../boot-scripts.md#without-a-callback).
 
 ## `usage`
 

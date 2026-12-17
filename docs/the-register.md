@@ -23,6 +23,7 @@ So a resource whose create reply was lost can be found again by its token wherev
 - `protected` and `adopted`;
 - `group`: a declared firewall's or key set's name, or for images the first image's row id;
 - `region`, `attempt` and `attemptOf` on a region create's rows;
+- `keySetNames` on a server: the declared key sets its create named, absent when it named none;
 - `costAtCreation`, `createdAt`, `startedAt`, `bootedAt`, `deletedAt` and `expiresAt`;
 - `failure`: why a row failed, or what is going wrong with it;
 - `observed`: what the provider last reported (`state`), when (`at`), and `missing` with `missingSince` once the sweep found it gone.
@@ -39,6 +40,17 @@ A create whose reply was lost (a timeout, a dropped connection, a provider error
 A row stuck `creating` for 15 minutes (its action died) becomes `unknown` and is looked up the same way. A kind that carries no fleet id can't be found by token, so its ambiguous create is `failed` as `unverifiable` at once. `tick` also retries stuck deletes, reads pending images, brings made firewalls to their declared rules, and is the backstop for boot deadlines.
 
 The sweep is the other half: it lists what each account holds and compares it with the rows ([The sweep](the-sweep.md)).
+
+## Refreshing a row
+
+[`refresh`](reference/register.md#refresh) reads one resource now, for a "refresh" button or a resync after your backend slept, between `tick` (which reads only `unknown` rows and pending images) and the daily sweep. It queues the read and returns at once:
+
+- an `unknown` row (or a `booted` one whose provider id isn't known yet) is looked up by its token, as `tick` does;
+- a `created` or `booted` row is read by its provider id: `observed` becomes what the provider reports (`state` and `at`, dropping `missing`), a server's or reserved IP's `ip` too (removed when the provider reports none, as for a stopped AWS instance with no Elastic IP), and an earlier `failure` is cleared;
+- a resource the provider no longer shows gets `observed.missing`, as the sweep marks it, but the row's status never changes and no event is raised; within a minute of the create nothing is written, since the provider may not show it yet;
+- a resource carrying another fleet's id gets a `FOREIGN` `failure` and nothing else.
+
+A row with nothing to read (`requested`, `creating`, `deleting`, `deleted`, `failed`) or another fleet's is left alone, and a repeat while a refresh of the row is queued does nothing. This is how an app with no booted signal ([Without a callback](boot-scripts.md#without-a-callback)) learns a server is up: its `observed.state` becomes `running`.
 
 ## Retention
 

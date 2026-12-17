@@ -435,6 +435,41 @@ describe("the docs' samples against the fake", () => {
     }
   });
 
+  test("the boot script without a callback reports in only with a base", async () => {
+    const t = convexTest(schema, modules);
+    const render = (bootedUrl: string | null, bootToken: string | null) =>
+      t.query(internal.readmeExamples.renderWithoutCallback, {
+        id: "row-1",
+        tenant: null,
+        bootedUrl,
+        bootToken,
+        params: {},
+      });
+    const offline = await render(null, null);
+    expect(offline).toContain("id=row-1");
+    expect(offline).not.toContain("curl");
+    expect(
+      await render("https://example.convex.site/fleet/booted", "tok"),
+    ).toContain("https://example.convex.site/fleet/booted");
+  });
+
+  test("checkServer refreshes the server's observed state", async () => {
+    const { t, hetzner, settle, advance } = deploy();
+    const id = await t.mutation(internal.fleet.launch, {
+      name: "web-1",
+      role: "web",
+    });
+    await settle();
+    await advance(2 * 60_000);
+    const server = await t.query(internal.fleet.server, { id });
+    hetzner.update("server", server?.providerId as string, { state: "off" });
+    await t.mutation(internal.readmeExamples.checkServer, { id });
+    await settle();
+    expect(
+      (await t.query(internal.fleet.server, { id }))?.observed?.state,
+    ).toBe("off");
+  });
+
   test("the vault sample: the store's answer, null only when it says none, a throw for any failure", async () => {
     const t = convexTest(schema, modules);
     const saved = { ...process.env };
