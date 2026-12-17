@@ -72,6 +72,38 @@ const callsOf = (fake: { calls: { method: string }[] }, method: string) =>
   fake.calls.filter((c) => c.method === method);
 
 describe("create", () => {
+  test("get and list return a server's key set names, absent when its create named none", async () => {
+    const s = setup({
+      options: {
+        keySets: [
+          {
+            name: "ops",
+            publicKeys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeyA ops@a"],
+          },
+          {
+            name: "ci",
+            publicKeys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeyB ci@b"],
+          },
+        ],
+      },
+    });
+    const withKeys = await s.created({ keySets: ["ops", "ci"] });
+    const without = await s.created({ name: "web-2" });
+    const got = await s.t.run((ctx) => s.fleet.get(ctx, withKeys));
+    expect(got?.keySetNames).toEqual(["ops", "ci"]);
+    const bare = await s.t.run((ctx) => s.fleet.get(ctx, without));
+    expect(bare).not.toHaveProperty("keySetNames");
+    const listed = await s.t.run((ctx) =>
+      s.fleet.list(ctx, {
+        kind: "server",
+        paginationOpts: { numItems: 10, cursor: null },
+      }),
+    );
+    expect(
+      Object.fromEntries(listed.page.map((r) => [r.id, r.keySetNames])),
+    ).toEqual({ [withKeys]: ["ops", "ci"], [without]: undefined });
+  });
+
   test("create writes the row before the provider call", async () => {
     const { fake, inComponent, create, settle, row, fleet, t } = setup();
     const seen: Record<string, unknown>[] = [];

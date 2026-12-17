@@ -147,6 +147,33 @@ describe("failover", () => {
     ]);
   });
 
+  test("a later attempt carries the first's key set names", async () => {
+    const s = twoProviders(
+      [
+        { account: "main", location: "loc-a", serverType: "small" },
+        { account: "alt", location: "loc-b", serverType: "large" },
+      ],
+      {
+        options: {
+          keySets: [
+            {
+              name: "ops",
+              publicKeys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeyA ops@a"],
+            },
+          ],
+        },
+      },
+    );
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    const id = await inRegion(s, { keySets: ["ops"] });
+    await s.settle();
+    const [, second] = await servers(s);
+    expect(second?.status).toBe("created");
+    // `get` on the first id follows the chain to the later attempt.
+    const got = await get(s, id);
+    expect(got).toMatchObject({ id: second?._id, keySetNames: ["ops"] });
+  });
+
   test("capacity on candidate 1 moves to candidate 2", async () => {
     const s = twoProviders([
       { account: "main", location: "loc-a", serverType: "small" },
