@@ -3,6 +3,7 @@
 ## 0.5.0 (unreleased)
 
 - **A sweep run is no longer stopped by a refusal of a page it has moved past.** A page job whose listing was refused, or that found the run couldn't go on, stopped the run whatever page the job was for, though a job for a page the run had moved past otherwise does nothing. A late copy of a page job (a retry racing the run's own next page) could so end a run partway, with its `failure` set and missing rows not looked for. Such a refusal is now ignored, as the rest of a stale job is; a refusal of the page the run is at still stops it. Internal only: the client's types and validators are unchanged.
+- **Development: `bun run test:integration` is gone.** No provider integration test was ever written, so the script ran only the type tests (and, after a build, their `dist/` copies). The script and `vitest.integration.config.ts` are removed; the live tests stay in `test/live`.
 
 ## 0.4.0 (2026-12-12)
 

@@ -273,7 +273,6 @@ The documentation is at [convex-fleet.dev](https://convex-fleet.dev), built from
 
 - `bun install`
 - `bun run check` runs Biome, `tsc --noEmit` for `src`, `example/convex` and `example/scripts`, and the vitest suite (`vitest run --typecheck`). The suite includes the example app against the fake provider, and checks that every code sample in these docs is copied from a type-checked file, that every public name has a reference entry, and that the providers page's capability matrix equals the adapters' declarations, with one row per declared capability in each provider's table.
-- `bun run test:integration` runs the provider integration tests against real accounts; none exists yet.
 - `bun run build` emits `dist`.
 - `bun run build:codegen` regenerates `src/component/_generated`, then builds. It needs a Convex deployment: run it against a local one after you change a component function. `bunx convex codegen` does the same for the example app's `example/convex/_generated`. The generated files are committed, and CI relies on them. `scripts/convex-up.sh` starts a self-hosted backend for this.
 - The example app is in `example/convex`.

@@ -7,9 +7,8 @@ offline against what a provider really sends.
 
 Every fixture is a real reply, from one of three sources:
 
-- **Recorded**: captured from the provider's live API by the integration
-  run (`bun run test:integration`, with `FLEET_TEST_ACCOUNTS` set), by a
-  live test, or by a recording run (for GCP, each call made once with
+- **Recorded**: captured from the provider's live API by a live test
+  (`test/live`), or by a recording run (for GCP, each call made once with
   `gcloud … --log-http` against a throwaway project, then redacted).
 - **Documented**: copied from the provider's own documented example for the
   operation, and extended only with elements the same reply documents
