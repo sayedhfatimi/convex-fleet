@@ -11,12 +11,7 @@ const execArgv = process.allowedNodeEnvironmentFlags.has(NO_WEBSTORAGE)
 
 export default defineConfig({
   test: {
-    // Provider integration tests run only through vitest.integration.config.ts.
-    exclude: [
-      ...configDefaults.exclude,
-      ".claude/**",
-      "**/*.integration.test.ts",
-    ],
+    exclude: [...configDefaults.exclude, ".claude/**"],
     environment: "edge-runtime",
     execArgv,
     server: { deps: { inline: ["convex-test"] } },
