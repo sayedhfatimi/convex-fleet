@@ -1230,10 +1230,7 @@ async function readOne(
  * Why a found resource isn't provably this row's (`FOREIGN`, scrubbed), by
  * the rule `power` and `delete` apply (`assertOwned`): its carrier must
  * name the row's fleet, unless its kind carries none here, when the row's
- * own fleet id decides. An adopted row's resource with no carrier at all
- * (its carrier write was refused) is the row's too: adoption is the only
- * way a row of a kind that carries one comes to have none. `null` when it
- * is.
+ * own fleet id decides, adopted rows included. `null` when it is.
  */
 function notOwned(
   adapter: FleetAdapter,
@@ -1242,7 +1239,6 @@ function notOwned(
   carrier: Carrier | null,
   secrets: string[],
 ): string | null {
-  if (row.adopted && carrier === null) return null;
   try {
     assertOwned(
       adapter,

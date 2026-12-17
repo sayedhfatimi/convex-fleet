@@ -426,7 +426,7 @@ describe("refresh", () => {
     expect((await s.row(id))?.failure).toBe(newer);
   });
 
-  test("an adopted row whose resource never carried a fleet id is read", async () => {
+  test("an adopted row whose resource never carried a fleet id notes FOREIGN and writes nothing else", async () => {
     const s = setup();
     const { id } = await settled(s);
     const bare = s.fake.seed("server", {
@@ -437,14 +437,13 @@ describe("refresh", () => {
     await s.inComponent((ctx) =>
       ctx.db.patch(id, { providerId: bare.providerId, adopted: true }),
     );
+    const before = await s.row(id);
     await refresh(s, id);
     await s.settle();
     const after = await s.row(id);
-    expect(after?.failure).toBeUndefined();
-    expect(after).toMatchObject({
-      ip: "203.0.113.52",
-      observed: { state: "off" },
-    });
+    expect(after?.failure).toMatch(/^FOREIGN: /);
+    expect(after?.ip).toEqual(before?.ip);
+    expect(after?.observed).toEqual(before?.observed);
   });
 
   test("an unknown row reaches created as tick would", async () => {

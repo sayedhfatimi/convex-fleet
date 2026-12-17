@@ -648,7 +648,7 @@ export class Fleet {
    * state and `ip` (a server's or a reserved IP's) become what the provider
    * reports, clearing a `failure` an earlier refresh's read wrote (any
    * other stays). A resource not provably this fleet's, as `power` and
-   * `delete` judge it (an adopted row with no carrier is the row's), only
+   * `delete` judge it (adopted rows included), only
    * gets a `FOREIGN` failure, and a read never overwrites what was
    * recorded on the row after it began. Such a read's miss marks
    * `observed.missing` and never changes the status (nothing is written
