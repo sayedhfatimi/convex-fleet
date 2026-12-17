@@ -599,6 +599,38 @@ const WEB: FirewallDecl = {
 };
 
 describe("adoption, review fixes", () => {
+  test("a refusal for a page the run has moved past leaves the listing going", async () => {
+    const s = setup();
+    const box = s.fake.seed("server", { name: "legacy" });
+    const runId = await s.t.run((ctx) =>
+      s.fleet.adopt(ctx, {
+        account: "main",
+        kind: "server",
+        match: { ids: [box.providerId] },
+      }),
+    );
+    const configHash = (await s.rows("config"))[0]?.hash as string;
+    const fail = (key: string) =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.adopt.fail, {
+          runId,
+          configHash,
+          key,
+          reason: "refused: a page already read",
+        }),
+      );
+    // The run has read its first page (`0:0`) and is at the second.
+    await s.inComponent((ctx) => ctx.db.patch(runId, { pages: 1 }));
+    const open = await s.row(runId);
+    await fail("0:0");
+    expect(await s.row(runId)).toEqual(open);
+    // A refusal of the page it is at stops the listing.
+    await fail("0:1");
+    const stopped = await s.row(runId);
+    expect(stopped?.listedAt).toBeGreaterThanOrEqual(NOW);
+    expect(stopped?.failure).toBe("refused: a page already read");
+  });
+
   test("a group naming a declared firewall or key set is refused", async () => {
     const s = setup({
       options: {
