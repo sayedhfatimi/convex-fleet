@@ -1296,7 +1296,7 @@ export const read = internalAction({
           ctx.runMutation(internal.resources.noteFailure, {
             ...job,
             reason,
-            read: true,
+            readQueuedAt: queuedAt,
           }),
       },
       async (actx, secrets) => {
