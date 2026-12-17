@@ -150,6 +150,86 @@ describe("refresh", () => {
     expect(after?.observed).toEqual(before?.observed);
   });
 
+  test("a resource with no fleet id on a row that should carry one notes FOREIGN and writes nothing else", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    // Its labels stripped, or the id now names someone else's server.
+    const bare = s.fake.seed("server", {
+      state: "off",
+      ipv4: "203.0.113.51",
+      carrier: null,
+    });
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { providerId: bare.providerId }),
+    );
+    const before = await s.row(id);
+    await refresh(s, id);
+    await s.settle();
+    const after = await s.row(id);
+    expect(after?.failure).toMatch(/^FOREIGN: /);
+    expect(after?.ip).toEqual(before?.ip);
+    expect(after?.observed).toEqual(before?.observed);
+  });
+
+  test("a resource of a kind that carries no fleet id is read on its row's own fleet id", async () => {
+    const s = setup({
+      capabilities: {
+        carriers: { reservedIp: "none" },
+      },
+    });
+    const ipId = await s.t.run((ctx) =>
+      s.fleet.createReservedIp(ctx, { account: "main", location: "loc-a" }),
+    );
+    await s.settle();
+    await s.advance(2 * MINUTE);
+    await refresh(s, ipId);
+    await s.settle();
+    const after = await s.row(ipId);
+    expect(after?.failure).toBeUndefined();
+    expect(after?.observed).toMatchObject({ state: "unattached" });
+  });
+
+  test("a found read keeps a firewall update's refusal, and clears a read's", async () => {
+    const s = setup({
+      options: {
+        firewalls: [
+          {
+            name: "web",
+            inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
+          },
+        ],
+      },
+    });
+    await s.created({ firewalls: ["web"] });
+    await s.advance(2 * MINUTE);
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const fwId = fw?._id as string;
+    const refused = "unauthorized: the token is invalid";
+    await s.inComponent((ctx) =>
+      ctx.db.patch(fwId, {
+        failure: refused,
+        updateFailure: refused,
+        updateFailures: 1,
+        updateFailedAt: Date.now(),
+        // Backing off: the next send is due in five minutes.
+        nextCheckAt: Date.now() + 5 * MINUTE,
+      }),
+    );
+    await refresh(s, fwId);
+    await s.settle();
+    expect(await s.row(fwId)).toMatchObject({
+      failure: refused,
+      observed: { state: "present" },
+    });
+    // A failure a read wrote goes.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(fwId, { failure: "transient: an earlier read failed" }),
+    );
+    await refresh(s, fwId);
+    await s.settle();
+    expect((await s.row(fwId))?.failure).toBeUndefined();
+  });
+
   test("an unknown row reaches created as tick would", async () => {
     const s = setup();
     s.fake.loseResponse("servers.create");

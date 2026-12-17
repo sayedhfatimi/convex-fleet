@@ -2006,11 +2006,14 @@ export const requeueRead = internalMutation({
  * What a `refresh`'s read of a live row found, written only if the row is
  * still `created` (or `booted`) with that provider id and nothing was
  * observed on it since the read began (`readAt`: a power call's result, a
- * newer read), with no status change and no event. Found, carrying this fleet's id or none: its
+ * newer read), with no status change and no event. Found and this
+ * fleet's (`assertOwned`, as `power` and `delete` judge it): its
  * `observed` state (dropping `missing`), a server's or reserved IP's `ip`
- * as the provider reports it (cleared when it reports none), and any
- * earlier `failure` cleared. Found carrying another fleet's id: only a
- * `FOREIGN` failure. Not found: `observed` marked missing, unless the
+ * as the provider reports it (cleared when it reports none), and an
+ * earlier `failure` cleared, unless it is a firewall update's refusal
+ * (`updateFailure`), which may still be backing off. Found but not
+ * provably this fleet's (another fleet's id, or none where the kind
+ * carries one): only a `FOREIGN` failure. Not found: `observed` marked missing, unless the
  * resource was made within `CONSISTENCY_WINDOW_MS` (the provider may not
  * show it yet).
  */
@@ -2021,11 +2024,8 @@ export const observedRead = internalMutation({
     readAt: v.number(),
     found: v.union(
       v.null(),
-      v.object({
-        carrierFleetId: v.union(v.string(), v.null()),
-        state: v.string(),
-        ip: v.optional(v.string()),
-      }),
+      v.object({ foreign: v.string() }),
+      v.object({ state: v.string(), ip: v.optional(v.string()) }),
     ),
   },
   returns: v.null(),
@@ -2045,15 +2045,16 @@ export const observedRead = internalMutation({
       await ctx.db.patch(rowId, { observed: missingNow(row.observed, now) });
       return null;
     }
-    if (found.carrierFleetId !== null && found.carrierFleetId !== row.fleetId) {
-      await ctx.db.patch(rowId, {
-        failure: `FOREIGN: this ${row.kind} carries another fleet's id; not refreshed`,
-      });
+    if ("foreign" in found) {
+      await ctx.db.patch(rowId, { failure: found.foreign });
       return null;
     }
+    // A firewall update's refusal stays: it may still be backing off.
+    const updates =
+      row.failure !== undefined && row.failure === row.updateFailure;
     await ctx.db.patch(rowId, {
       observed: { state: found.state, at: now },
-      failure: undefined,
+      ...(updates ? {} : { failure: undefined }),
       ...(row.kind === "server" || row.kind === "reservedIp"
         ? { ip: found.ip }
         : {}),
