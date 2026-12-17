@@ -45,7 +45,7 @@ The sweep is the other half: it lists what each account holds and compares it wi
 
 [`refresh`](reference/register.md#refresh) reads one resource now, for a "refresh" button or a resync after your backend slept, between `tick` (which reads only `unknown` rows and pending images) and the daily sweep. It queues the read and returns at once:
 
-- an `unknown` row (or a `booted` one whose provider id isn't known yet) is looked up by its token, as `tick` does, with [reconciliation](#reconciliation)'s outcomes and events: found, it becomes `created`; not found past the grace, `failed`;
+- an `unknown` row (or a `booted` one whose provider id isn't known yet) is looked up by its token, as `tick` does, with [reconciliation](#reconciliation)'s outcomes and events: an `unknown` row found becomes `created`, and one not found past the grace `failed`; a `booted` row stays `booted`, gaining its provider id when found, with a note on `failure` when not;
 - a `created` image is read as `tick` polls a pending one;
 - any other `created` or `booted` row (a server, reserved IP, firewall or key) is read by its provider id: `observed` becomes what the provider reports (`state` and `at`, dropping `missing`), a server's or reserved IP's `ip` too (removed when the provider reports none, as for a stopped AWS instance with no Elastic IP), and an earlier `failure` is cleared. A resource the provider no longer shows gets `observed.missing`, as the sweep marks it, and one carrying another fleet's id only a `FOREIGN` `failure`; either way the status never changes and no event is raised. Within a minute of the create a miss writes nothing, since the provider may not show it yet.
 
