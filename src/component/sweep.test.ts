@@ -549,6 +549,31 @@ describe("the sweep, beyond its branches", () => {
     expect(report.notConfigured).toBeUndefined();
     expect(s.fake.calls).toEqual([]);
   });
+
+  test("a refusal for a page the run has moved past leaves the run going", async () => {
+    const s = setup();
+    const [id] = await s.t.run((ctx) => s.fleet.sweep(ctx));
+    const configHash = (await s.rows("config"))[0]?.hash as string;
+    const fail = (key: string) =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.sweep.fail, {
+          runId: id as string,
+          configHash,
+          key,
+          reason: "refused: a page already read",
+        }),
+      );
+    // The run has read its first page (`0:0`) and is at the second.
+    await s.inComponent((ctx) => ctx.db.patch(id as string, { pages: 1 }));
+    const open = await s.row(id as string);
+    await fail("0:0");
+    expect(await s.row(id as string)).toEqual(open);
+    // A refusal of the page it is at stops it.
+    await fail("0:1");
+    const stopped = await s.row(id as string);
+    expect(stopped?.finishedAt).toBeGreaterThanOrEqual(NOW);
+    expect(stopped?.failure).toBe("refused: a page already read");
+  });
 });
 
 describe("an account with no credentials", () => {

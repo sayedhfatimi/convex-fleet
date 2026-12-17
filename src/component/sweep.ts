@@ -373,7 +373,7 @@ export const page = internalAction({
   returns: v.null(),
   handler: async (ctx, { key, ...job }) => {
     const stopRun = (reason: string) =>
-      ctx.runMutation(internal.sweep.fail, { ...job, reason });
+      ctx.runMutation(internal.sweep.fail, { ...job, key, reason });
     const loaded = await ctx.runQuery(internal.sweep.loadRun, job);
     if (loaded === null) {
       await stopRun("the run or the config it was started under is gone");
@@ -444,13 +444,17 @@ export const pageDone = internalMutation({
   },
 });
 
-/** The listing was refused, or can't go on (scrubbed reason): the run stops. */
+/**
+ * The listing was refused, or can't go on (scrubbed reason): the run
+ * stops. A job for a page the run has moved past does nothing.
+ */
 export const fail = internalMutation({
-  args: { ...vRunJob, reason: v.string() },
+  args: { ...vPageJob, reason: v.string() },
   returns: v.null(),
-  handler: async (ctx, { runId, reason }) => {
+  handler: async (ctx, { runId, key, reason }) => {
     const run = await ctx.db.get(runId);
     if (run === null || run.finishedAt !== undefined) return null;
+    if (pageKey(run) !== key) return null;
     await stop(ctx, run, reason);
     return null;
   },
