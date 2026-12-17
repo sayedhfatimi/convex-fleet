@@ -169,6 +169,10 @@ describe("Fleet options", () => {
     }
   });
 
+  test("the booted URL base may be omitted", () => {
+    expect(() => build({ bootUrlBase: undefined })).not.toThrow();
+  });
+
   test("durations parse", () => {
     expect(() => build({ sweep: { grace: "soon" } })).toThrow(/sweep.grace/);
     expect(() => build({ bootDeadline: "later" })).toThrow(/bootDeadline/);

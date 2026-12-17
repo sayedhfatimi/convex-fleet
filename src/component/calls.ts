@@ -666,12 +666,14 @@ async function create(
   }
   const caps = adapter.capabilities;
 
-  // The booted token: only its hash leaves this action.
-  const boot = await newBootToken();
-  secrets.push(boot.token);
+  // The booted token: only its hash leaves this action. None without a
+  // `bootUrlBase`: the server has nowhere to send it, so no deadline either.
+  const boot =
+    config.bootUrlBase === undefined ? undefined : await newBootToken();
+  if (boot !== undefined) secrets.push(boot.token);
   const started = await ctx.runMutation(internal.resources.markCreating, {
     ...job,
-    tokenHash: boot.tokenHash,
+    ...(boot === undefined ? {} : { tokenHash: boot.tokenHash }),
     firewalls: prepared.firewallRows,
     keyRows: prepared.keyRows,
     // A base image's resolved id goes on the row.
@@ -687,7 +689,7 @@ async function create(
         id: row._id,
         tenant: row.tenant ?? null,
         bootedUrl: config.bootUrlBase ?? null,
-        bootToken: boot.token,
+        bootToken: boot?.token ?? null,
         params: row.bootParams ?? {},
       });
     } catch {
