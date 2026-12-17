@@ -18,6 +18,7 @@ The HTTP action a server calls once it has booted: a `POST` to the booted URL it
 - It is never read from the URL: a request with any query string, `?t=` included, is refused, because access logs record URLs.
 - A live token answers `204` once: the server's row moves to `booted`, `bootedAt` is set, and `status` and `booted` events are raised. A boot that arrives while the row is still `creating` or `unknown` is accepted.
 - Anything else, a spent, wrong or expired token, a token in the query string, or another method, gets the same `404` with no body.
+- Without a [`bootUrlBase`](fleet-client.md#optionsbooturlbase), servers get no token, so only those made while one was declared can be answered `204`; there is no need to mount it.
 - The events go to the `onEvent` of the fleet's options as they are when the server calls.
 
 **Example:**

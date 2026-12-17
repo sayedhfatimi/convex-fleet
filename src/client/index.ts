@@ -479,21 +479,24 @@ function validateOptions(o: FleetOptions): void {
     "key set",
     (o.keySets ?? []).map((k) => k.name),
   );
-  let url: URL | undefined;
-  try {
-    url = o.bootUrlBase === undefined ? undefined : new URL(o.bootUrlBase);
-  } catch {
-    url = undefined;
-  }
-  if (
-    url === undefined ||
-    (url.protocol !== "https:" && url.protocol !== "http:") ||
-    url.search !== "" ||
-    url.hash !== ""
-  ) {
-    invalid(
-      "bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler",
-    );
+  // Optional: without it, servers get no booted token and no deadline.
+  if (o.bootUrlBase !== undefined) {
+    let url: URL | undefined;
+    try {
+      url = new URL(o.bootUrlBase);
+    } catch {
+      url = undefined;
+    }
+    if (
+      url === undefined ||
+      (url.protocol !== "https:" && url.protocol !== "http:") ||
+      url.search !== "" ||
+      url.hash !== ""
+    ) {
+      invalid(
+        "bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler",
+      );
+    }
   }
   const duration = (what: string, value: string | undefined) => {
     if (value === undefined) return;
@@ -775,7 +778,8 @@ export class Fleet {
    * token, a token in the query string, or anything else gets the same
    * bodiless `404`. Only the token's SHA-256 leaves this handler. The
    * events go to the `onEvent` of this fleet's options as they are when the
-   * server calls.
+   * server calls. Without a `bootUrlBase`, servers get no token, so only
+   * those made while one was declared can still be answered `204`.
    */
   bootedHandler(): PublicHttpAction {
     return httpActionGeneric(async (ctx, request) => {

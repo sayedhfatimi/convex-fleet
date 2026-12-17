@@ -33,7 +33,7 @@ Construct one `Fleet` per mount of the component, at module level in a file of y
 - `must be http:// (to a private IP or a single-label host)`: a test endpoint uses another scheme.
 - `must name a private IP or a single-label host, not "`: a test endpoint names a public host.
 - `names undeclared account`: a region candidate names an account not declared.
-- `bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler`: `bootUrlBase` isn't one.
+- `bootUrlBase must be an http(s) URL without a query, where the app mounts the booted handler`: a given `bootUrlBase` isn't one.
 - `invalid duration: "`: `sweep.grace`, `bootDeadline`, `retention.rows` or `retention.sweep` isn't a duration.
 - `retention.rows must be at least `: `retention.rows` is shorter than a day (`"1d"`).
 - `retention.sweep must be at least `: `retention.sweep` is shorter than a day (`"1d"`).
@@ -245,7 +245,7 @@ What [`tick`](background.md#tick) purges, and after how long. Optional: without 
 bootDeadline?: string;
 ```
 
-How long after a server becomes `created` it has to call its booted URL before `bootMissed` is raised. Optional; defaults to `"15m"` ([`DEFAULT_BOOT_DEADLINE`](types.md#default_boot_deadline)). Only servers created while a `bootScript` handle is declared have a deadline.
+How long after a server becomes `created` it has to call its booted URL before `bootMissed` is raised. Optional; defaults to `"15m"` ([`DEFAULT_BOOT_DEADLINE`](types.md#default_boot_deadline)). Only servers created while a `bootScript` handle and a `bootUrlBase` are declared have a deadline.
 
 **See also:** [Boot scripts](../boot-scripts.md#the-deadline).
 
@@ -255,7 +255,9 @@ How long after a server becomes `created` it has to call its booted URL before `
 bootUrlBase?: string;
 ```
 
-The URL your app mounts [`bootedHandler`](background.md#bootedhandler) at, such as `` `${process.env.CONVEX_SITE_URL}/fleet/booted` ``. Required: an `http` or `https` URL without a query or fragment. Each server's boot script gets this URL as `bootedUrl`, and POSTs its single-use token to it in the body or the `Authorization` header, never the URL.
+The URL your app mounts [`bootedHandler`](background.md#bootedhandler) at, such as `` `${process.env.CONVEX_SITE_URL}/fleet/booted` ``. Optional; when given, an `http` or `https` URL without a query or fragment. Each server's boot script gets this URL as `bootedUrl`, and POSTs its single-use token to it in the body or the `Authorization` header, never the URL.
+
+Omit it when your servers can't reach your backend (a local or self-hosted one with no tunnel): no booted token is made, the `bootScript` handle gets `bootedUrl` and `bootToken` as `null`, servers stay `created` (never `booted`), and no deadline is set, so `bootMissed` never fires. Servers made while a base was declared keep their token and deadline. A handle that declares its own `v.string()` args instead of [`bootScriptArgs`](hooks.md#bootscriptargs) rejects the `null`s, and every create then fails.
 
 **See also:** [Boot scripts](../boot-scripts.md#the-booted-url).
 

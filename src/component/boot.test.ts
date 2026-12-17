@@ -709,6 +709,94 @@ describe("boot", () => {
   }, 60_000);
 });
 
+describe("a fleet without bootUrlBase", () => {
+  /** A well-formed boot token no create was given. */
+  const ANY_TOKEN = "A".repeat(43);
+
+  test("its servers get a boot script with no URL or token, no hash and no deadline, and stay created", async () => {
+    const { t, fleet, fake, created, row, settle, advance } = setup({
+      options: { bootUrlBase: undefined },
+    });
+    const id = await created({ bootParams: { role: "web" } });
+    expect(script.bootCalls).toEqual([
+      {
+        id,
+        tenant: null,
+        bootedUrl: null,
+        bootToken: null,
+        params: { role: "web" },
+      },
+    ]);
+    // The script still reaches the provider.
+    expect(callsOf(fake, "servers.create")).toHaveLength(1);
+    const made = await row(id);
+    expect(made).toMatchObject({ status: "created" });
+    expect(tokenHashOf(made)).toBeUndefined();
+    expect(deadlineOf(made)).toBeUndefined();
+    expect(made?.nextCheckAt).toBeUndefined();
+    for (let i = 0; i < 6; i++) {
+      await advance(10 * MINUTE);
+      await t.run((ctx) => fleet.tick(ctx));
+      await settle();
+    }
+    expect(eventsOf("bootMissed")).toEqual([]);
+    expect(await row(id)).toMatchObject({ status: "created" });
+  });
+
+  test("a rate-limited create's retry stores no hash either", async () => {
+    const { fake, created, row } = setup({
+      options: { bootUrlBase: undefined },
+    });
+    fake.fail("servers.create", 1, FAKE_ERRORS.rateLimited);
+    const id = await created();
+    expect(callsOf(fake, "servers.create")).toHaveLength(2);
+    const made = await row(id);
+    expect(made).toMatchObject({ status: "created" });
+    expect(tokenHashOf(made)).toBeUndefined();
+    expect(script.bootCalls.map((c) => c.bootToken)).toEqual([null, null]);
+  });
+
+  test("the booted route answers 404 for any well-formed token", async () => {
+    const { t, created, row, settle } = setup({
+      options: { bootUrlBase: undefined },
+    });
+    mounted.options = { ...MOUNTED_OPTIONS, bootUrlBase: undefined };
+    const id = await created();
+    expect((await post(t, ANY_TOKEN)).status).toBe(404);
+    expect((await post(t, ANY_TOKEN, "bearer")).status).toBe(404);
+    await settle();
+    expect(await row(id)).toMatchObject({ status: "created" });
+    expect(eventsOf("booted")).toEqual([]);
+  });
+
+  test("servers made while it had one keep their deadline and can still boot once it is dropped", async () => {
+    const { t, fake, created, row, until, settle, makeFleet } = setup();
+    fake.loseResponse("servers.create");
+    const booting = await created();
+    const silent = await created({ name: "web-2" });
+    expect(await row(booting)).toMatchObject({ status: "unknown" });
+    // The app drops the base; its booted route stays mounted.
+    const now = makeFleet({ bootUrlBase: undefined });
+    mounted.options = { ...MOUNTED_OPTIONS, bootUrlBase: undefined };
+    await until((await row(booting))?.nextCheckAt as number);
+    await t.run((ctx) => now.tick(ctx));
+    await settle();
+    const found = await row(booting);
+    expect(found).toMatchObject({ status: "created" });
+    expect(deadlineOf(found)).toBe((found?.madeAt as number) + 15 * MINUTE);
+    expect((await post(t, tokenOf(0))).status).toBe(204);
+    await settle();
+    expect(await row(booting)).toMatchObject({ status: "booted" });
+    // The other never calls: its deadline still raises bootMissed, once.
+    await until(deadlineOf(await row(silent)) as number);
+    await t.run((ctx) => now.tick(ctx));
+    await settle();
+    expect(eventsOf("bootMissed")).toEqual([
+      { type: "bootMissed", id: silent },
+    ]);
+  });
+});
+
 describe("boot events from a failover chain", () => {
   /** A region `eu` over `loc-a` then `loc-b`; `loc-a` refuses on capacity. */
   async function failedOver() {
