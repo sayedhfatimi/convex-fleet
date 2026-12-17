@@ -4,6 +4,7 @@ import { assertOwned, deleteOwned, kindOps } from "../providers/guard.js";
 import { adapterFor } from "../providers/registry.js";
 import type {
   AdapterContext,
+  Carrier,
   FleetAdapter,
   ProviderReservedIp,
 } from "../providers/types.js";
@@ -18,6 +19,7 @@ import {
   retryPolicy,
   settle,
 } from "../shared/classify.js";
+import { defined } from "../shared/defined.js";
 import { base64url } from "../shared/hash.js";
 import { newBootToken } from "../shared/tokens.js";
 import {
@@ -1184,11 +1186,7 @@ export const refreshImage = internalAction({
 });
 
 /** What a by-id read found of a live resource, whatever its kind. */
-type Read = {
-  carrierFleetId: string | null;
-  state: string;
-  ip?: string;
-};
+type Read = { carrier: Carrier | null; state: string; ip?: string };
 
 /** A live row's resource, read by its provider id through the kind's own group. */
 async function readOne(
@@ -1198,13 +1196,12 @@ async function readOne(
   actx: AdapterContext,
 ): Promise<Read | null> {
   const at = row.location;
-  const carrierOf = (c: { fleetId: string } | null) => c?.fleetId ?? null;
   if (row.kind === "server") {
     const s = await adapter.servers.get(actx, providerId, at);
     return s === null
       ? null
       : {
-          carrierFleetId: carrierOf(s.carrier),
+          carrier: s.carrier,
           state: s.state,
           ...(s.ipv4 === undefined ? {} : { ip: s.ipv4 }),
         };
@@ -1214,7 +1211,7 @@ async function readOne(
     return ip === null
       ? null
       : {
-          carrierFleetId: carrierOf(ip.carrier),
+          carrier: ip.carrier,
           state: ip.serverId === undefined ? "unattached" : "attached",
           ip: ip.ip,
         };
@@ -1223,12 +1220,37 @@ async function readOne(
     const image = await adapter.images.get(actx, providerId, at);
     return image === null
       ? null
-      : { carrierFleetId: carrierOf(image.carrier), state: image.state };
+      : { carrier: image.carrier, state: image.state };
   }
   const other = await kindOps(adapter, row.kind).get(actx, providerId, at);
-  return other === null
-    ? null
-    : { carrierFleetId: carrierOf(other.carrier), state: "present" };
+  return other === null ? null : { carrier: other.carrier, state: "present" };
+}
+
+/**
+ * Why a found resource isn't provably this row's (`FOREIGN`, scrubbed), by
+ * the rule `power` and `delete` apply (`assertOwned`): its carrier must
+ * name the row's fleet, unless its kind carries none here, when the row's
+ * own fleet id decides. `null` when it is.
+ */
+function notOwned(
+  adapter: FleetAdapter,
+  row: Doc<"resources">,
+  providerId: string,
+  carrier: Carrier | null,
+  secrets: string[],
+): string | null {
+  try {
+    assertOwned(
+      adapter,
+      row.kind,
+      { providerId, carrier },
+      { fleetId: row.fleetId, rowFleetId: row.fleetId },
+      "refreshed",
+    );
+    return null;
+  } catch (e) {
+    return describeError(e, secrets);
+  }
 }
 
 /**
@@ -1269,16 +1291,25 @@ export const read = internalAction({
         onFailure: (reason) =>
           ctx.runMutation(internal.resources.noteFailure, { ...job, reason }),
       },
-      async (actx) => {
+      async (actx, secrets) => {
         // Anything recorded on the row after this (a power call's result,
         // a newer read) is newer than what this read sees.
         const readAt = Date.now();
-        const found = await readOne(adapter, row, providerId, actx);
+        const read = await readOne(adapter, row, providerId, actx);
+        const foreign =
+          read === null
+            ? null
+            : notOwned(adapter, row, providerId, read.carrier, secrets);
         await ctx.runMutation(internal.resources.observedRead, {
           ...job,
           providerId,
           readAt,
-          found,
+          found:
+            read === null
+              ? null
+              : foreign !== null
+                ? { foreign }
+                : defined({ state: read.state, ip: read.ip }),
         });
       },
     );
