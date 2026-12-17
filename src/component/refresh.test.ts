@@ -267,6 +267,23 @@ describe("refresh", () => {
     expect(after?.refreshQueuedAt).toBe(later);
   });
 
+  test("a read whose stamp was replaced isn't queued again", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    s.fake.fail("servers.get", 1, {
+      ...FAKE_ERRORS.rateLimited,
+      retryAfter: 120,
+    });
+    await refresh(s, id);
+    // A later refresh's read stands for the row now.
+    const later = Date.now() + MINUTE;
+    await s.inComponent((ctx) => ctx.db.patch(id, { refreshQueuedAt: later }));
+    await s.settle(10 * SECOND);
+    await s.advance(3 * MINUTE);
+    expect(gets(s)).toBe(1);
+    expect((await s.row(id))?.refreshQueuedAt).toBe(later);
+  });
+
   test("a stamp left by a lost job holds off repeats only until it is stale", async () => {
     const s = setup();
     const { id } = await settled(s);

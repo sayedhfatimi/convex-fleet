@@ -1985,19 +1985,18 @@ export const refreshDone = internalMutation({
 /**
  * A `refresh`'s read queues itself again (`runAfter` on), in one
  * transaction with moving the row's stamp to the new job's, so the stamp
- * never names a job that wasn't queued. A stamp a later refresh replaced
- * stays; the new job is queued all the same.
+ * never names a job that wasn't queued. Only while the stamp is still the
+ * job's own: otherwise a later refresh's read stands for the row (or this
+ * job already queued itself, and is being retried), so nothing is queued.
  */
 export const requeueRead = internalMutation({
   args: { ...vJob, queuedAt: v.number(), runAfter: v.number() },
   returns: v.null(),
   handler: async (ctx, { queuedAt, runAfter, ...job }) => {
     const row = await ctx.db.get(job.rowId);
-    if (row === null) return null;
+    if (row === null || row.refreshQueuedAt !== queuedAt) return null;
     const next = Date.now() + runAfter;
-    if (row.refreshQueuedAt === queuedAt) {
-      await ctx.db.patch(row._id, { refreshQueuedAt: next });
-    }
+    await ctx.db.patch(row._id, { refreshQueuedAt: next });
     await enqueueRead(ctx, row.provider, { ...job, queuedAt: next }, runAfter);
     return null;
   },
