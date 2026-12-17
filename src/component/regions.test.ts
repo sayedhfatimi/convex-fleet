@@ -98,6 +98,55 @@ const get = (s: Setup, id: string) =>
   s.t.query(s.component.resources.get, { id });
 
 describe("failover", () => {
+  test("a create started before its region was redeclared fails over through the candidates it started under", async () => {
+    const s = twoProviders([
+      { account: "main", location: "loc-a", serverType: "small" },
+      { account: "alt", location: "loc-b", serverType: "large" },
+    ]);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    const id = await inRegion(s);
+    // Queued, not yet run, when the app declares the region anew (and
+    // pushes that config, as any call does).
+    const redeclared = s.makeFleet({
+      regions: [
+        {
+          name: "eu",
+          candidates: [
+            { account: "main", location: "loc-a", serverType: "small" },
+            { account: "main", location: "loc-c", serverType: "small" },
+          ],
+        },
+      ],
+    });
+    await s.t.run((ctx) => redeclared.tick(ctx));
+    await s.settle();
+    const [first, second, ...rest] = await servers(s);
+    expect(rest).toEqual([]);
+    expect(first?._id).toBe(id);
+    expect(second).toMatchObject({
+      status: "created",
+      account: "alt",
+      location: "loc-b",
+      configHash: first?.configHash,
+    });
+    expect(createdAt(s.fake)).toEqual(["loc-a/small"]);
+    // The next create takes the new candidates.
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    await s.t.run((ctx) =>
+      redeclared.createServer(ctx, {
+        region: "eu",
+        image: { base: "debian" },
+        name: "web-2",
+      }),
+    );
+    await s.settle();
+    expect(createdAt(s.fake)).toEqual([
+      "loc-a/small",
+      "loc-a/small",
+      "loc-c/small",
+    ]);
+  });
+
   test("capacity on candidate 1 moves to candidate 2", async () => {
     const s = twoProviders([
       { account: "main", location: "loc-a", serverType: "small" },
