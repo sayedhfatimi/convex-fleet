@@ -30,7 +30,7 @@ A GCP server is created with no service account, so nothing on it can fetch Goog
 
 ## The boot token is single use
 
-Each server gets a fresh random boot token (32 bytes, base64url), which it `POST`s to the booted URL in the request's body or `Authorization` header. The component keeps only its SHA-256. The token never travels in the URL, because access logs record URLs with their query strings (a self-hosted backend's does), and the handler refuses any request with a query string, so a token in a logged URL can't be replayed. The token works once: the first `POST` moves the server to `booted`, and every later call, any other method, a wrong token, a token in the query string, and any call after the boot deadline get the same bodiless `404`. A token that leaked, from the metadata service, can at most mark that one server booted, once, before the server does.
+With a `bootUrlBase` declared, each server gets a fresh random boot token (32 bytes, base64url); without one, no token is made and there is nothing to send. The server `POST`s its token to the booted URL in the request's body or `Authorization` header. The component keeps only its SHA-256. The token never travels in the URL, because access logs record URLs with their query strings (a self-hosted backend's does), and the handler refuses any request with a query string, so a token in a logged URL can't be replayed. The token works once: the first `POST` moves the server to `booted`, and every later call, any other method, a wrong token, a token in the query string, and any call after the boot deadline get the same bodiless `404`. A token that leaked, from the metadata service, can at most mark that one server booted, once, before the server does.
 
 ## A fleet id per deployment
 

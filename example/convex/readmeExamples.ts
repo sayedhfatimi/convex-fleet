@@ -538,16 +538,13 @@ type FleetSettings = Pick<
 >;
 
 /**
- * The fleet as the user last saved it, built on each call. The keys they
- * entered are in the app's secret store, by account id. Each call records
- * its config by hash, so an edit applies from the next call on; build the
- * fleet this way in every function that calls it, the crons' wrappers
- * included. The constructor checks every declaration, so a bad setting
- * throws here, in the call that uses it.
+ * The fleet for the settings the user saved, built on each call. The keys
+ * they entered are in the app's secret store, by account id. Each call
+ * records its config by hash, so an edit applies from the next call on.
+ * The constructor checks every declaration, so a bad setting throws here,
+ * in the call that uses it.
  */
-export async function savedFleet(ctx: Pick<QueryCtx, "db">): Promise<Fleet> {
-  const saved = await ctx.db.query("fleetSettings").first();
-  const settings: FleetSettings = saved?.declarations ?? { accounts: [] };
+function fleetFrom(settings: FleetSettings): Fleet {
   return new Fleet(components.fleet, {
     ...settings,
     fleetId: process.env.FLEET_ID ?? "",
@@ -558,12 +555,46 @@ export async function savedFleet(ctx: Pick<QueryCtx, "db">): Promise<Fleet> {
   });
 }
 
+/** The settings the user last saved (none yet: no accounts). */
+async function savedSettings(
+  ctx: Pick<QueryCtx, "db">,
+): Promise<FleetSettings> {
+  const saved = await ctx.db.query("fleetSettings").first();
+  return saved?.declarations ?? { accounts: [] };
+}
+
+/** The fleet as the user last saved it, in a query or a mutation (the crons' wrappers included). */
+export async function savedFleet(ctx: Pick<QueryCtx, "db">): Promise<Fleet> {
+  return fleetFrom(await savedSettings(ctx));
+}
+
+/** The saved settings, for an action, which has no `ctx.db`. */
+export const fleetSettings = internalQuery({
+  args: {},
+  returns: v.any(),
+  handler: (ctx): Promise<FleetSettings> => savedSettings(ctx),
+});
+
 /** Every minute (from `crons.ts`, in place of `fleet.tick`), under the saved settings. */
 export const savedTick = internalMutation({
   args: {},
   returns: v.null(),
   handler: async (ctx): Promise<null> => {
     await (await savedFleet(ctx)).tick(ctx);
+    return null;
+  },
+});
+
+/** From an action: the settings come through a query first. */
+export const refreshSaved = internalAction({
+  args: { id: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { id }): Promise<null> => {
+    const settings: FleetSettings = await ctx.runQuery(
+      internal.readmeExamples.fleetSettings,
+      {},
+    );
+    await fleetFrom(settings).refresh(ctx, id);
     return null;
   },
 });

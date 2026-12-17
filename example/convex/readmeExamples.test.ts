@@ -425,6 +425,12 @@ describe("the docs' samples against the fake", () => {
       expect(
         await t.query(internal.fleet.server, { id: second }),
       ).toMatchObject({ status: "created", location: "nbg1" });
+      // From an action, through the settings query.
+      await t.action(internal.readmeExamples.refreshSaved, { id: second });
+      await settle();
+      expect(
+        hetzner.calls.filter((c) => c.method === "servers.get"),
+      ).toHaveLength(1);
       // The first server stays where it was made.
       expect(await t.query(internal.fleet.server, { id: first })).toMatchObject(
         { status: "created", location: "fsn1" },

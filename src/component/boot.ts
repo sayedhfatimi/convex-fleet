@@ -21,7 +21,8 @@ import { emit } from "./events.js";
 // every function when the sweep was the first module loaded.)
 import { backoffRecheckMs, chainOf, transition } from "./resources.js";
 
-// The booted signal. Each server create makes a single-use token
+// The booted signal. With a `bootUrlBase` declared (none: no token, no
+// deadline), each server create makes a single-use token
 // (`newBootToken`, in `shared/tokens.ts`), stores only its SHA-256 on the
 // row (as it becomes `creating`), and hands `bootUrlBase` and the token to
 // the app's `bootScript` handle, in the create action only. Once booted,
