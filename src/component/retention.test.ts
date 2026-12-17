@@ -988,6 +988,8 @@ describe("retention", () => {
       ctx.runMutation(internal.adopt.fail, {
         runId,
         configHash,
+        // The run's first page, the one it is at.
+        key: "0:0",
         reason: "the listing ran out of retries",
       }),
     );
