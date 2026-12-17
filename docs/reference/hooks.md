@@ -64,8 +64,8 @@ Your handle that renders a server's boot script, inside the create action just b
 
 - `id` (`string`), required. The server's row id (a region create's attempt's).
 - `tenant` (`string | null`), required. The row's tenant, or `null`.
-- `bootedUrl` (`string`), required. The URL the server `POST`s to once booted (`bootUrlBase`, no query).
-- `bootToken` (`string`), required. The server's single-use token, sent in the request's JSON body (`{"token": "…"}`) or as `Authorization: Bearer`, never in the URL.
+- `bootedUrl` (`string | null`), required. The URL the server `POST`s to once booted (`bootUrlBase`, no query); `null` when the config declares no `bootUrlBase`.
+- `bootToken` (`string | null`), required. The server's single-use token, sent in the request's JSON body (`{"token": "…"}`) or as `Authorization: Bearer`, never in the URL; `null` when the config declares no `bootUrlBase`.
 - `params` (`Record<string, Value>`), required. The create's `bootParams`, or `{}`.
 
 **Returns:** the handle returns the script, a `string`. The adapter encodes it and checks its size; it is never stored.
@@ -230,8 +230,8 @@ The argument validator of the `credentials` handle: `internalQuery({ args: crede
 export const bootScriptArgs = {
   id: v.string(),
   tenant: v.union(v.string(), v.null()),
-  bootedUrl: v.string(),
-  bootToken: v.string(),
+  bootedUrl: v.union(v.string(), v.null()),
+  bootToken: v.union(v.string(), v.null()),
   params: vBootParams,
 };
 ```

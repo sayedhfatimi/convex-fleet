@@ -89,7 +89,9 @@ function post(
 
 /** The boot token the `bootScript` handle got for the `n`th create. */
 function tokenOf(n = 0): string {
-  return (script.bootCalls[n] as BootCall).bootToken;
+  const token = (script.bootCalls[n] as BootCall).bootToken;
+  if (token === null) throw new Error(`create ${n} got no boot token`);
+  return token;
 }
 
 const randomToken = () => base64url(crypto.getRandomValues(new Uint8Array(32)));
@@ -743,7 +745,7 @@ describe("boot events from a failover chain", () => {
   test("booted from a later attempt carries attemptOf", async () => {
     const { t, id, laterId, settle } = await failedOver();
     const call = script.bootCalls.find((c) => c.id === laterId) as BootCall;
-    expect((await post(t, call.bootToken)).status).toBe(204);
+    expect((await post(t, call.bootToken ?? "")).status).toBe(204);
     await settle();
     // The event's id stays the row it is about.
     expect(eventsOf("booted")).toEqual([

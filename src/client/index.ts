@@ -481,7 +481,7 @@ function validateOptions(o: FleetOptions): void {
   );
   let url: URL | undefined;
   try {
-    url = new URL(o.bootUrlBase);
+    url = o.bootUrlBase === undefined ? undefined : new URL(o.bootUrlBase);
   } catch {
     url = undefined;
   }

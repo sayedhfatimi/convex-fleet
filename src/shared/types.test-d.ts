@@ -197,7 +197,8 @@ describe("FleetOptions", () => {
     args: bootScriptArgs,
     handler: async (_ctx, args): Promise<string> => {
       expectTypeOf(args.tenant).toEqualTypeOf<string | null>();
-      expectTypeOf(args.bootToken).toEqualTypeOf<string>();
+      expectTypeOf(args.bootToken).toEqualTypeOf<string | null>();
+      expectTypeOf(args.bootedUrl).toEqualTypeOf<string | null>();
       return `#!/bin/sh\ncurl -X POST -d '{"token":"${args.bootToken}"}' ${args.bootedUrl}\n`;
     },
   });

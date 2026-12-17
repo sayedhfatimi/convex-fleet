@@ -22,6 +22,10 @@ export const render = internalQuery({
   args: bootScriptArgs,
   returns: v.string(),
   handler: async (_ctx, { bootedUrl, bootToken, params }): Promise<string> => {
+    // The live test's fleet always declares `bootUrlBase`.
+    if (bootedUrl === null || bootToken === null) {
+      throw new Error("the live test needs bootUrlBase");
+    }
     const body = JSON.stringify({ token: bootToken });
     if (params.shell === true) {
       const http =

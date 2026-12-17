@@ -686,7 +686,7 @@ async function create(
       rendered = await renderBootScript(ctx, config, {
         id: row._id,
         tenant: row.tenant ?? null,
-        bootedUrl: config.bootUrlBase,
+        bootedUrl: config.bootUrlBase ?? null,
         bootToken: boot.token,
         params: row.bootParams ?? {},
       });

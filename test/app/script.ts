@@ -20,8 +20,8 @@ export type CredentialsCall = {
 export type BootCall = {
   id: string;
   tenant: string | null;
-  bootedUrl: string;
-  bootToken: string;
+  bootedUrl: string | null;
+  bootToken: string | null;
   params: Record<string, Value>;
 };
 
