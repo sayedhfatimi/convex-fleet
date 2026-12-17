@@ -425,7 +425,11 @@ export const page = internalAction({
   },
 });
 
-/** The pool's verdict on a page: retries that ran out (or a cancel) stop the run. */
+/**
+ * The pool's verdict on a page: retries that ran out (or a cancel) stop
+ * the run, unless it has moved past the job's page (another copy of the
+ * job advanced it).
+ */
 export const pageDone = internalMutation({
   args: vOnCompleteArgs(v.object(vPageJob)),
   returns: v.null(),
@@ -433,6 +437,7 @@ export const pageDone = internalMutation({
     if (result.kind === "success") return null;
     const run = await ctx.db.get(context.runId);
     if (run === null || run.finishedAt !== undefined) return null;
+    if (pageKey(run) !== context.key) return null;
     await stop(
       ctx,
       run,
