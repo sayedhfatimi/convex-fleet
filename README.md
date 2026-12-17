@@ -257,6 +257,10 @@ export const onEvent = internalMutation({
 
 The boot script, the `fleetEvents` table and the cron wrappers are in [Get started](https://convex-fleet.dev/get-started/).
 
+## Built on convex-fleet
+
+[FleetDeck](https://github.com/sayedhfatimi/fleetdeck) is an open-source (Apache-2.0) desktop control plane for servers on several clouds, built with Tauri v2, where users bring their own provider keys. It bundles a self-hosted Convex backend that runs this component, and each release ships builds for every platform: convex-fleet in a shipped product, outside a hosted deployment.
+
 ## Documentation
 
 The documentation is at [convex-fleet.dev](https://convex-fleet.dev), built from [`docs/`](https://github.com/sayedhfatimi/convex-fleet/tree/main/docs) at each release.

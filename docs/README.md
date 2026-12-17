@@ -45,3 +45,7 @@ These are the pages of the convex-fleet documentation, in reading order. They ar
 - [Hooks](reference/hooks.md): the `credentials`, `bootScript` and `onEvent` options, `envCredentials` and the argument validators.
 - [Types](reference/types.md): every exported type, `FleetError`, the return validators and the constants.
 - [Testing](reference/testing.md): the `@sayedhfatimi/convex-fleet/test` helper and the fake provider.
+
+## Built on convex-fleet
+
+- [FleetDeck](https://github.com/sayedhfatimi/fleetdeck): an open-source (Apache-2.0) desktop control plane for servers on several clouds, built with Tauri v2, where users bring their own provider keys. It bundles a self-hosted Convex backend that runs this component, and each release ships builds for every platform.
