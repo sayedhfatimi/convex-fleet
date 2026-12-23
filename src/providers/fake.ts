@@ -751,7 +751,8 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
         }
         const firewalls = i.firewallIds.map((id) => {
           const fw = store.firewall.get(id);
-          if (!fw) throw refuse(FAKE_ERRORS.invalid, `no firewall ${id}`);
+          // As Hetzner, AWS and DigitalOcean answer a dead id: not found.
+          if (!fw) throw refuse(FAKE_ERRORS.notFound, `no firewall ${id}`);
           if (fw.location !== undefined && fw.location !== i.location) {
             throw refuse(
               FAKE_ERRORS.invalid,
@@ -762,7 +763,7 @@ export function createFakeAdapter(opts: FakeAdapterOptions = {}): FakeAdapter {
         });
         for (const id of i.sshKeys.providerIds) {
           if (!store.sshKey.has(id)) {
-            throw refuse(FAKE_ERRORS.invalid, `no SSH key ${id}`);
+            throw refuse(FAKE_ERRORS.notFound, `no SSH key ${id}`);
           }
         }
         r.providerId = nextId(PREFIX.server);
