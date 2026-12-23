@@ -893,7 +893,7 @@ describe("servers", () => {
           region: "eu-west-1",
           reply: {
             status: 400,
-            body: "<Response><Errors><Error><Code>UnsupportedOperation</Code><Message>You can't launch instances with IMDSv1 because httpTokensEnforced is enabled for this account.</Message></Error></Errors></Response>",
+            body: "<Response><Errors><Error><Code>UnsupportedOperation</Code><Message>You can't launch instances with IMDSv1 because httpTokensEnforced is enabled for this account. Either launch the instance with httpTokens=required or contact your account owner to disable httpTokensEnforced using the ModifyInstanceMetadataDefaults API or the account settings in the EC2 console.</Message></Error></Errors></Response>",
           },
         },
       ]);

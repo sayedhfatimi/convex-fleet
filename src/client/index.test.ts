@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { runInNewContext } from "node:vm";
 import { convexTest } from "convex-test";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import appSchema from "../../test/app/schema.js";
@@ -252,9 +253,22 @@ describe("Fleet options", () => {
     expect(() => aws({ metadata: { tokens: () => "required" } })).toThrow(
       'account "a": aws.metadata.tokens a function must be "required" or "optional"',
     );
-    // Only plain objects: anything else would pass here and fail later, at
-    // the component's first call.
-    for (const value of [new Date(0), new Map(), Object.create({})]) {
+    // A value JSON can't show (a nested bigint, a cycle) is named by its
+    // type, never a formatting crash.
+    expect(() => aws({ metadata: { hopLimit: { a: 1n } } })).toThrow(
+      'account "a": aws.metadata.hopLimit an object must be an integer from 1 to 64',
+    );
+    const cycle: Record<string, unknown> = {};
+    cycle.self = cycle;
+    expect(() => aws({ metadata: { hopLimit: cycle } })).toThrow(
+      'account "a": aws.metadata.hopLimit an object must be an integer from 1 to 64',
+    );
+    expect(() => aws({ metadata: { tokens: [1n] } })).toThrow(
+      'account "a": aws.metadata.tokens an array must be "required" or "optional"',
+    );
+    // Only what Convex takes as a plain object: a Date or a Map would pass
+    // here and fail later, at the component's first call.
+    for (const value of [new Date(0), new Map()]) {
       expect(() => aws(value)).toThrow(
         'account "a": aws options are { metadata? }',
       );
@@ -264,6 +278,25 @@ describe("Fleet options", () => {
     }
     const bare = Object.assign(Object.create(null), { hopLimit: 2 });
     expect(() => aws({ metadata: bare })).not.toThrow();
+    // An object from another realm (node:vm) is plain to Convex too.
+    expect(() =>
+      aws(runInNewContext("({ metadata: { hopLimit: 2 } })")),
+    ).not.toThrow();
+    expect(() =>
+      aws(runInNewContext("({ metadata: { hopLimit: 0 } })")),
+    ).toThrow(
+      'account "a": aws.metadata.hopLimit 0 must be an integer from 1 to 64',
+    );
+    // So is one with an object prototype; what it inherits is neither
+    // checked nor stored (the stored config keeps own keys only), so an
+    // inherited `metadata` changes nothing.
+    expect(() => aws(Object.create({}))).not.toThrow();
+    expect(() =>
+      aws(Object.create({ metadata: { hopLimit: 0 } })),
+    ).not.toThrow();
+    expect(() =>
+      aws({ metadata: Object.create({ hopLimit: 0 }) }),
+    ).not.toThrow();
   });
 
   test("the booted URL base is an http(s) URL without a query", () => {

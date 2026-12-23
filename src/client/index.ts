@@ -413,13 +413,22 @@ function validateAws(
   if (a.provider !== "aws") {
     invalid(`account "${a.id}": aws options are only for an AWS account`);
   }
-  // A plain object only: a Date or a Map would pass here and be refused
+  // A plain object as Convex takes one (its `isSimpleObject`, another
+  // realm's included): a Date or a Map would pass here and be refused
   // later, at the component's first call.
   const plain = (x: unknown) => {
     if (typeof x !== "object" || x === null) return false;
     const proto = Object.getPrototypeOf(x);
-    return proto === Object.prototype || proto === null;
+    return (
+      proto === null ||
+      proto === Object.prototype ||
+      proto?.constructor?.name === "Object"
+    );
   };
+  // Own keys only, as the stored config keeps them: an inherited one is
+  // dropped there, so it is neither checked nor used.
+  const own = (x: object, key: string): unknown =>
+    Object.hasOwn(x, key) ? (x as Record<string, unknown>)[key] : undefined;
   const onlyKeys = (x: object, where: string, keys: string[]) => {
     for (const key of Object.keys(x)) {
       if (!keys.includes(key)) {
@@ -427,34 +436,32 @@ function validateAws(
       }
     }
   };
-  // A value as the message shows it: JSON where it shows the value
-  // faithfully, as written otherwise (a bigint, NaN, a symbol).
-  const shown = (x: unknown) => {
+  // A value as the message shows it, never throwing: a primitive as
+  // written (JSON for a string), anything else by its type.
+  const shown = (x: unknown): string => {
+    if (typeof x === "string") return JSON.stringify(x);
     if (typeof x === "bigint") return `${x}n`;
     if (typeof x === "function") return "a function";
-    if (typeof x === "number" && !Number.isFinite(x)) return String(x);
-    if (typeof x === "symbol") return String(x);
-    return JSON.stringify(x);
+    if (Array.isArray(x)) return "an array";
+    if (typeof x === "object" && x !== null) return "an object";
+    return String(x);
   };
   if (!plain(aws)) invalid(`account "${a.id}": aws options are { metadata? }`);
   onlyKeys(aws, "aws", ["metadata"]);
-  const metadata: unknown = aws.metadata;
+  const metadata = own(aws, "metadata");
   if (metadata === undefined) return;
   if (!plain(metadata)) {
     invalid(`account "${a.id}": aws.metadata is { tokens?, hopLimit? }`);
   }
-  const m = metadata as Record<string, unknown>;
+  const m = metadata as object;
   onlyKeys(m, "aws.metadata", ["tokens", "hopLimit"]);
-  if (
-    m.tokens !== undefined &&
-    m.tokens !== "required" &&
-    m.tokens !== "optional"
-  ) {
+  const tokens = own(m, "tokens");
+  if (tokens !== undefined && tokens !== "required" && tokens !== "optional") {
     invalid(
-      `account "${a.id}": aws.metadata.tokens ${shown(m.tokens)} must be "required" or "optional"`,
+      `account "${a.id}": aws.metadata.tokens ${shown(tokens)} must be "required" or "optional"`,
     );
   }
-  const hop = m.hopLimit;
+  const hop = own(m, "hopLimit");
   if (
     hop !== undefined &&
     !(typeof hop === "number" && Number.isInteger(hop) && hop >= 1 && hop <= 64)
