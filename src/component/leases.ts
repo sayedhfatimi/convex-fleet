@@ -32,7 +32,7 @@ export const acquire = internalMutation({
     let held = 0;
     for (const lease of await ctx.db
       .query("leases")
-      .withIndex("by_account", (q) => q.eq("account", account))
+      .withIndex("by_account_holder", (q) => q.eq("account", account))
       .collect()) {
       if (lease.until <= now) {
         await ctx.db.delete(lease._id);
@@ -48,16 +48,24 @@ export const acquire = internalMutation({
   },
 });
 
-/** Gives a holder's slot back. */
+/**
+ * Gives a holder's slot back. It reads only the holder's own leases, so no
+ * other holder's `acquire` or `release` on the account conflicts with it:
+ * one that read the whole account failed now and then under load (Convex
+ * gives up on a mutation whose reads keep changing), which threw out of the
+ * action that had made its call and left the slot held until `until`.
+ */
 export const release = internalMutation({
   args: { account: v.string(), holder: v.string() },
   returns: v.null(),
   handler: async (ctx, { account, holder }) => {
     for (const lease of await ctx.db
       .query("leases")
-      .withIndex("by_account", (q) => q.eq("account", account))
+      .withIndex("by_account_holder", (q) =>
+        q.eq("account", account).eq("holder", holder),
+      )
       .collect()) {
-      if (lease.holder === holder) await ctx.db.delete(lease._id);
+      await ctx.db.delete(lease._id);
     }
     return null;
   },

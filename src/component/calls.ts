@@ -413,8 +413,9 @@ export type SlotHolder = {
 
 /**
  * Runs `run` holding one of the row's account slots, released after. With
- * every slot held, it calls `requeue` instead (the job queues itself again,
- * carrying only its row id and config hash) and returns.
+ * every slot held, or the slot's `acquire` given up on as a write conflict,
+ * it calls `requeue` instead (the job queues itself again, carrying only
+ * its row id and config hash) and returns.
  */
 export async function withLease(
   ctx: ActionCtx,
@@ -425,10 +426,19 @@ export async function withLease(
 ): Promise<void> {
   const holder = `${row._id}:${base64url(crypto.getRandomValues(new Uint8Array(9)))}`;
   const lease = { account: row.account, holder };
-  const got = await ctx.runMutation(internal.leases.acquire, {
-    ...lease,
-    cap: capOf(config, row.account),
-  });
+  let got: boolean;
+  try {
+    got = await ctx.runMutation(internal.leases.acquire, {
+      ...lease,
+      cap: capOf(config, row.account),
+    });
+  } catch (e) {
+    // `acquire` counts the account's leases, so every other slot taken or
+    // given back on the account meanwhile conflicts with it; one Convex
+    // gave up on is a busy slot, not a failed job.
+    if (!isWriteConflict(e)) throw e;
+    got = false;
+  }
   if (!got) {
     await requeue();
     return;
@@ -438,6 +448,20 @@ export async function withLease(
   } finally {
     await ctx.runMutation(internal.leases.release, lease);
   }
+}
+
+/**
+ * Whether `e` is Convex giving up on a mutation whose reads another
+ * mutation kept changing (an optimistic concurrency conflict on every
+ * retry: https://docs.convex.dev/error#1).
+ */
+export function isWriteConflict(e: unknown): boolean {
+  return (
+    e instanceof Error &&
+    /changed while this mutation was being run and on every subsequent retry/.test(
+      e.message,
+    )
+  );
 }
 
 /** A provider error with its message scrubbed of `secrets`. */
