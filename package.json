@@ -40,6 +40,9 @@
   "files": [
     "dist",
     "src",
+    "CHANGELOG.md",
+    "docs",
+    "!docs/brand",
     "!dist/**/*.test.*",
     "!dist/**/*.test-d.*",
     "!src/**/*.test.ts",
