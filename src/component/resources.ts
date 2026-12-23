@@ -1062,7 +1062,9 @@ export const markAttached = internalMutation({
       return null;
     }
     await observeIp(ctx, reservedIp, "attached");
-    if (row.failure?.startsWith("attach: ")) {
+    // A failure of the firewalls attached after create (the IP's step
+    // follows theirs, even when theirs failed) stays.
+    if (row.failure?.startsWith("attach: ") && !firewallsAfterCreate(row)) {
       await ctx.db.patch(rowId, { failure: undefined, readFailure: undefined });
     }
     return null;
@@ -1108,9 +1110,36 @@ export const attachFailed = internalMutation({
       reservedIp,
       reason,
     );
+    await ipAfterFailedFirewalls(ctx, row, configHash, step);
     return null;
   },
 });
+
+/**
+ * After a server's `firewalls` step failed (refused, out of retries or
+ * canceled), its `afterReady` reserved IP step is still queued, as the
+ * step queues it when it succeeds: the IP doesn't wait on the firewalls.
+ * Only while the server is live; never after a re-made firewall's step
+ * (`firewall`), which comes after the IP's own.
+ */
+async function ipAfterFailedFirewalls(
+  ctx: MutationCtx,
+  row: Row,
+  configHash: string,
+  step: AttachStep | undefined,
+): Promise<void> {
+  if (
+    step === "firewalls" &&
+    (row.status === "created" || row.status === "booted") &&
+    ipAfterReady(row)
+  ) {
+    await enqueueAttach(ctx, row.provider, {
+      rowId: row._id,
+      configHash,
+      step: "reservedIp",
+    });
+  }
+}
 
 /**
  * Whether a `firewall` step's failure still means something for a server:
@@ -1195,6 +1224,7 @@ export const attachDone = internalMutation({
       row.reservedIp,
       reason,
     );
+    await ipAfterFailedFirewalls(ctx, row, context.configHash, context.step);
     return null;
   },
 });

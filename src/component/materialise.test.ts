@@ -422,8 +422,11 @@ describe("reserved IPs", () => {
         reason: expect.stringMatching(/^the attach ran out of retries: /),
       },
     ]);
-    // The IP step never ran: it follows the firewall step.
-    expect(callsOf(s.fake, "reservedIps.attach")).toEqual([]);
+    // The IP step still ran once, after the firewall step gave up.
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    expect(s.fake.resources("reservedIp")[0]?.serverId).toBe(
+      s.fake.resources("server")[0]?.providerId,
+    );
 
     const t = setup({ options: { firewalls: [WEB] } });
     const ip2 = await reservedIp(t);
@@ -440,6 +443,126 @@ describe("reserved IPs", () => {
     expect(
       script.events.filter((e) => e.type === "firewallAttachFailed"),
     ).toHaveLength(1);
+  });
+
+  test("a refused afterCreate firewall step still queues the reserved IP step, once, and keeps its failure", async () => {
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: { firewalls: [WEB] },
+    });
+    const ipId = await reservedIp(s);
+    s.fake.fail("firewalls.attach", 1, FAKE_ERRORS.invalid);
+    const gets = callsOf(s.fake, "reservedIps.get").length;
+    const id = await s.created({ firewalls: ["web"], reservedIp: ipId });
+    await s.advance(10 * MINUTE);
+    // One IP step: one read of the IP, one attach.
+    expect(callsOf(s.fake, "reservedIps.get")).toHaveLength(gets + 1);
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    expect(s.fake.resources("reservedIp")[0]?.serverId).toBe(
+      s.fake.resources("server")[0]?.providerId,
+    );
+    expect(await s.row(ipId)).toMatchObject({
+      observed: { state: "attached" },
+    });
+    // The firewall's failure stays on the server, and only its event.
+    const row = await s.row(id);
+    expect(row?.status).toBe("created");
+    expect(row?.failure).toMatch(/^attach: validation: /);
+    expect(
+      script.events
+        .filter(
+          (e) => e.type === "firewallAttachFailed" || e.type === "attachFailed",
+        )
+        .map((e) => e.type),
+    ).toEqual(["firewallAttachFailed"]);
+  });
+
+  test("an IP step queued after a failed firewall step that fails raises attachFailed", async () => {
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: { firewalls: [WEB] },
+    });
+    const ipId = await reservedIp(s);
+    s.fake.fail("firewalls.attach", 1, FAKE_ERRORS.invalid);
+    s.fake.fail("reservedIps.attach", 1, FAKE_ERRORS.invalid);
+    const id = await s.created({ firewalls: ["web"], reservedIp: ipId });
+    await s.advance(MINUTE);
+    expect(
+      script.events
+        .filter(
+          (e) => e.type === "firewallAttachFailed" || e.type === "attachFailed",
+        )
+        .map((e) => e.type),
+    ).toEqual(["firewallAttachFailed", "attachFailed"]);
+    expect(script.events).toContainEqual(
+      expect.objectContaining({ type: "attachFailed", id, reservedIp: ipId }),
+    );
+  });
+
+  test("a canceled afterCreate firewall step still queues the reserved IP step", async () => {
+    for (const level of ["log", "info", "warn", "error"] as const) {
+      vi.spyOn(console, level).mockImplementation(() => {});
+    }
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: { firewalls: [WEB] },
+    });
+    const ipId = await reservedIp(s);
+    // The firewall step is still being retried: no IP step yet.
+    s.fake.fail("firewalls.attach", 50, FAKE_ERRORS.busy);
+    const id = await s.created({ firewalls: ["web"], reservedIp: ipId });
+    expect(callsOf(s.fake, "reservedIps.attach")).toEqual([]);
+    const configHash = (await s.row(id))?.configHash as string;
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.attachDone, {
+        workId: "w" as never,
+        context: { rowId: id, configHash, step: "firewalls" },
+        result: { kind: "canceled" },
+      }),
+    );
+    await s.settle();
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    expect(await s.row(ipId)).toMatchObject({
+      observed: { state: "attached" },
+    });
+  });
+
+  test("only a live server's failed firewalls step queues the IP step; a re-made firewall's step never does", async () => {
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: { firewalls: [WEB] },
+    });
+    const ipId = await reservedIp(s);
+    // The server's own IP step is refused, so its IP stays unattached.
+    s.fake.fail("reservedIps.attach", 1, FAKE_ERRORS.invalid);
+    const id = await s.created({ firewalls: ["web"], reservedIp: ipId });
+    await s.advance(MINUTE);
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    const configHash = (await s.row(id))?.configHash as string;
+    const failed = (step: "firewall" | "firewalls") =>
+      s.inComponent((ctx) =>
+        ctx.runMutation(internal.resources.attachFailed, {
+          rowId: id,
+          configHash,
+          reason: "refused",
+          step,
+        }),
+      );
+    // The re-make's step: nothing queued.
+    await failed("firewall");
+    await s.settle();
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    // The server no longer live: nothing queued (it is made live again
+    // before the queue runs, so a step queued would attach).
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "deleting" }));
+    await failed("firewalls");
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "created" }));
+    await s.settle();
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(1);
+    // Live: the firewalls step's failure queues it.
+    await failed("firewalls");
+    await s.settle();
+    expect(callsOf(s.fake, "reservedIps.attach")).toHaveLength(2);
   });
 
   test("a firewall attach the provider refuses raises firewallAttachFailed once, and no attachFailed", async () => {
