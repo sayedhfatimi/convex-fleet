@@ -1,4 +1,5 @@
 /// <reference types="vite/client" />
+import { setImmediate as realImmediate } from "node:timers";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
 import { MINUTE, NOW, setup } from "../../test/harness.js";
@@ -430,3 +431,430 @@ describe("a create refused because a declared firewall or key is gone", () => {
     expect((await s.row(m.firewall))?.status).toBe("created");
   });
 });
+
+describe("servers re-attached to a firewall made again", () => {
+  const attachedTo = (s: Setup, firewallId: unknown) =>
+    s.fake.resources("firewall").find((f) => f.providerId === firewallId)
+      ?.serverIds ?? [];
+  const fwEvents = () =>
+    script.events.filter((e) => e.type === "firewallAttachFailed");
+  /** The firewall rows now live (created) in the register. */
+  const liveFirewalls = async (s: Setup) =>
+    (await s.rows("resources")).filter(
+      (r) => r.kind === "firewall" && r.status === "created",
+    );
+
+  test("every live server listing it gets the new firewall, and lists the new row", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const second = await s.created({ name: "web-2", firewalls: ["web"] });
+    await s.inComponent((ctx) => ctx.db.patch(second, { status: "booted" }));
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    await sweep(s);
+    const fresh = await liveFirewalls(s);
+    expect(fresh).toHaveLength(1);
+    const newRow = fresh[0];
+    expect(newRow?._id).not.toBe(m.firewall);
+    for (const id of [m.server, second]) {
+      const server = await s.row(id);
+      expect(server?.firewalls).toEqual([newRow?._id]);
+      expect(attachedTo(s, newRow?.providerId)).toContain(server?.providerId);
+    }
+    expect(fwEvents()).toEqual([]);
+    // Nothing more to do on the next sweep.
+    const creates = callsOf(s, "firewalls.create").length;
+    await sweep(s);
+    expect(callsOf(s, "firewalls.create")).toHaveLength(creates);
+  });
+
+  test("a create refused for it also re-attaches the servers that list it", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    await s.created({ name: "web-2", firewalls: ["web"] });
+    await s.settle();
+    const newRow = (await liveFirewalls(s))[0];
+    expect((await s.row(m.server))?.firewalls).toEqual([newRow?._id]);
+  });
+
+  test("nothing is made again when no live server lists it", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.t.run((ctx) => s.fleet.delete(ctx, m.server));
+    await s.settle();
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    const creates = callsOf(s, "firewalls.create").length;
+    await sweep(s);
+    expect((await s.row(m.firewall))?.status).toBe("deleted");
+    expect(callsOf(s, "firewalls.create")).toHaveLength(creates);
+  });
+
+  test("a refused attach raises firewallAttachFailed, and the server keeps the old row", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    s.fake.fail("firewalls.attach", 1, FAKE_ERRORS.invalid);
+    await sweep(s);
+    const server = await s.row(m.server);
+    expect(server?.firewalls).toEqual([m.firewall]);
+    expect(server?.failure).toMatch(/^attach: validation: /);
+    expect(fwEvents()).toEqual([
+      {
+        type: "firewallAttachFailed",
+        id: m.server,
+        reason: String(server?.failure).slice("attach: ".length),
+      },
+    ]);
+  });
+
+  test("a re-make that fails raises firewallAttachFailed on each server", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    s.fake.fail("firewalls.create", 1, FAKE_ERRORS.invalid);
+    await sweep(s);
+    const server = await s.row(m.server);
+    expect(server?.firewalls).toEqual([m.firewall]);
+    expect(server?.failure).toMatch(
+      /^attach: the firewall could not be made again: /,
+    );
+    expect(fwEvents()).toEqual([
+      {
+        type: "firewallAttachFailed",
+        id: m.server,
+        reason: expect.stringMatching(
+          /^the firewall could not be made again: /,
+        ),
+      },
+    ]);
+    // The app's next create makes it afresh.
+    const next = await s.created({ name: "web-2", firewalls: ["web"] });
+    expect((await s.row(next))?.status).toBe("created");
+  });
+
+  test("a re-make waits for a create making the same firewall, then attaches it", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    // Another create is making the firewall when the re-make runs.
+    const old = await s.row(m.firewall);
+    const token = "remake0000000001";
+    const making = await s.inComponent((ctx) =>
+      ctx.db.insert("resources", {
+        ...(stripped(old) as object),
+        status: "creating",
+        token,
+        providerId: undefined,
+        observed: undefined,
+        createdAt: Date.now(),
+        madeAt: Date.now(),
+      }),
+    );
+    await sweep(s);
+    expect((await s.row(m.firewall))?.status).toBe("deleted");
+    expect((await s.row(m.server))?.firewalls).toEqual([m.firewall]);
+    // That create lands.
+    const made2 = s.fake.seed("firewall", {
+      name: "web",
+      carrier: { fleetId: "dev", token },
+    });
+    await s.inComponent((ctx) =>
+      ctx.db.patch(making, {
+        status: "created",
+        providerId: made2.providerId,
+      }),
+    );
+    await s.advance(MINUTE);
+    expect((await s.row(m.server))?.firewalls).toEqual([making]);
+    expect(attachedTo(s, made2.providerId)).toContain(
+      (await s.row(m.server))?.providerId,
+    );
+    expect(fwEvents()).toEqual([]);
+  });
+
+  test("a server deleted before its attach lands is left alone", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    s.fake.onCall = async (call) => {
+      if (call.method === "firewalls.create") {
+        await s.inComponent((ctx) =>
+          ctx.db.patch(m.server, { status: "deleting" }),
+        );
+      }
+    };
+    await sweep(s);
+    expect((await s.row(m.server))?.firewalls).toEqual([m.firewall]);
+    expect(callsOf(s, "firewalls.attach")).toEqual([]);
+    expect(fwEvents()).toEqual([]);
+  });
+
+  test("an attach retried after its reply was lost lands once, with no event", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    s.fake.loseResponse("firewalls.attach");
+    await sweep(s);
+    const newRow = (await liveFirewalls(s))[0];
+    expect((await s.row(m.server))?.firewalls).toEqual([newRow?._id]);
+    expect(callsOf(s, "firewalls.attach")).toHaveLength(2);
+    expect(fwEvents()).toEqual([]);
+  });
+
+  test("a successful re-attach clears the attach failure an earlier try left", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(m.server, {
+        failure: "attach: the firewall could not be made again: earlier",
+      }),
+    );
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    await sweep(s);
+    const server = await s.row(m.server);
+    expect(server?.firewalls).not.toEqual([m.firewall]);
+    expect(server?.failure).toBeUndefined();
+  });
+
+  test("a re-make that fails passes over a server no longer live", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const second = await s.created({ name: "web-2", firewalls: ["web"] });
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    s.fake.fail("firewalls.create", 1, FAKE_ERRORS.invalid);
+    s.fake.onCall = async (call) => {
+      if (call.method === "firewalls.create") {
+        await s.inComponent((ctx) =>
+          ctx.db.patch(second, { status: "deleting" }),
+        );
+      }
+    };
+    await sweep(s);
+    expect(fwEvents().map((e) => e.id)).toEqual([m.server]);
+    expect((await s.row(second))?.failure).toBeUndefined();
+  });
+
+  test("a re-make whose retries run out raises firewallAttachFailed on each server", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const fw = await s.row(m.firewall);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(m.firewall, {
+        status: "deleted",
+        observed: { state: "missing", at: Date.now(), missing: true },
+      }),
+    );
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.calls.remakeDone, {
+        workId: "w" as never,
+        context: { rowId: m.firewall, configHash: fw?.configHash as string },
+        result: { kind: "failed", error: "boom" },
+      }),
+    );
+    await s.settle();
+    expect(fwEvents()).toEqual([
+      {
+        type: "firewallAttachFailed",
+        id: m.server,
+        reason:
+          "the firewall could not be made again: the job ran out of retries: boom",
+      },
+    ]);
+    expect((await s.row(m.server))?.failure).toBe(
+      "attach: the firewall could not be made again: the job ran out of retries: boom",
+    );
+  });
+
+  test("a refusal of an attach another job already landed is no failure", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const server = await s.row(m.server);
+    // Another job swapped the server to the new row already.
+    const old = await s.row(m.firewall);
+    const fresh = await s.inComponent((ctx) =>
+      ctx.db.insert("resources", {
+        ...(stripped(old) as object),
+        token: "remake0000000002",
+      } as never),
+    );
+    await s.inComponent((ctx) =>
+      ctx.db.patch(m.server, { firewalls: [fresh] }),
+    );
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.attachFailed, {
+        rowId: m.server,
+        configHash: server?.configHash as string,
+        reason: "validation: already attached",
+        step: "firewall",
+        firewall: fresh,
+      }),
+    );
+    await s.settle();
+    expect((await s.row(m.server))?.failure).toBeUndefined();
+    expect(fwEvents()).toEqual([]);
+  });
+
+  test("a server that becomes created re-attaches only itself", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const first = await s.row(m.server);
+    // The firewall went missing (no re-make ran yet), and a second server
+    // listing it is being created.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(m.firewall, {
+        status: "deleted",
+        observed: { state: "missing", at: Date.now(), missing: true },
+      }),
+    );
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    const second = await s.inComponent((ctx) =>
+      ctx.db.insert("resources", {
+        ...(stripped(first) as object),
+        name: "web-2",
+        token: "second0000000001",
+        status: "creating",
+        providerId: undefined,
+      } as never),
+    );
+    const seeded = s.fake.seed("server", {
+      name: "web-2",
+      carrier: { fleetId: "dev", token: "second0000000001" },
+    });
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.markCreated, {
+        rowId: second,
+        configHash: first?.configHash as string,
+        providerId: seeded.providerId,
+        state: "running",
+      }),
+    );
+    await s.settle();
+    expect(callsOf(s, "firewalls.attach").map((c) => c.args[1])).toEqual([
+      seeded.providerId,
+    ]);
+    expect((await s.row(m.server))?.firewalls).toEqual([m.firewall]);
+    expect((await s.row(second))?.firewalls).not.toEqual([m.firewall]);
+  });
+
+  test("a re-attach clears only a failed re-make's failure, not another attach's", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(m.server, { failure: "attach: validation: the IP" }),
+    );
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    await sweep(s);
+    const server = await s.row(m.server);
+    expect(server?.firewalls).not.toEqual([m.firewall]);
+    expect(server?.failure).toBe("attach: validation: the IP");
+  });
+
+  test("a failed re-make passes over a server another job already re-attached", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const server = await s.row(m.server);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(m.server, { firewalls: [m.key as never] }),
+    );
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.attachFailed, {
+        rowId: m.server,
+        configHash: server?.configHash as string,
+        reason: "the firewall could not be made again: gave up waiting",
+        step: "firewall",
+        replaces: m.firewall as never,
+      }),
+    );
+    await s.settle();
+    expect((await s.row(m.server))?.failure).toBeUndefined();
+    expect(fwEvents()).toEqual([]);
+  });
+
+  test("an afterCreate firewalls step passes over a row forgotten as missing", async () => {
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: DECLARED,
+    });
+    const m = await made(s);
+    const fwRow = await s.row(m.firewall);
+    const group = s.fake.servers;
+    const create = group.create;
+    let held = false;
+    group.create = async (ctx, input) => {
+      const out = await create(ctx, input);
+      if (!held) {
+        held = true;
+        await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+        await s.inComponent((c) =>
+          c.runMutation(internal.resources.forgetMissing, {
+            rowId: m.firewall,
+            configHash: fwRow?.configHash as string,
+            providerId: m.firewallId,
+            reason: MISSING,
+          }),
+        );
+      }
+      return out;
+    };
+    const second = await s.created({ name: "web-2", firewalls: ["web"] });
+    await s.settle();
+    const row = await s.row(second);
+    expect(row?.firewalls).not.toEqual([m.firewall]);
+    expect(row?.failure).toBeUndefined();
+    expect(fwEvents()).toEqual([]);
+  });
+
+  test("a server whose create was in flight when the row went is re-attached once created", async () => {
+    // As on GCP, where a create names the firewall by tag and isn't refused.
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const fwRow = await s.row(m.firewall);
+    const group = s.fake.servers;
+    const create = group.create;
+    let held = false;
+    group.create = async (ctx, input) => {
+      const out = await create(ctx, input);
+      if (!held) {
+        held = true;
+        // After the create took the old firewall, it goes, and the sweep
+        // forgets it, before the create is recorded.
+        await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+        await s.inComponent((c) =>
+          c.runMutation(internal.resources.forgetMissing, {
+            rowId: m.firewall,
+            configHash: fwRow?.configHash as string,
+            providerId: m.firewallId,
+            reason: MISSING,
+          }),
+        );
+        // The re-make runs, and re-attaches the first server, before this
+        // create is recorded: it can't see this server yet.
+        for (let i = 0; i < 400; i++) {
+          const first = await s.row(m.server);
+          if ((first?.firewalls as string[] | undefined)?.[0] !== m.firewall) {
+            break;
+          }
+          vi.advanceTimersByTime(100);
+          await new Promise((r) => realImmediate(r));
+        }
+        expect((await s.row(m.server))?.firewalls).not.toEqual([m.firewall]);
+      }
+      return out;
+    };
+    const second = await s.created({ name: "web-2", firewalls: ["web"] });
+    await s.settle();
+    const newRow = (await liveFirewalls(s))[0];
+    for (const id of [m.server, second]) {
+      const server = await s.row(id);
+      expect(server?.status).toBe("created");
+      expect(server?.firewalls).toEqual([newRow?._id]);
+      expect(attachedTo(s, newRow?.providerId)).toContain(server?.providerId);
+    }
+  });
+});
+
+/** A row without its system fields, to copy it. */
+function stripped(row: Record<string, unknown> | null) {
+  const { _id, _creationTime, ...rest } = row ?? {};
+  return rest as Record<string, unknown>;
+}

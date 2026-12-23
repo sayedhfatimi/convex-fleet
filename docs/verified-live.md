@@ -34,6 +34,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - the reserved IP and image carriers (`carriers.reservedIp`, `carriers.image`), not checked live;
   - `423 locked` on a delete, retried;
   - `422 resource_in_use` for a firewall still applied;
+  - `422 firewall_already_applied` on an attach taken as attached (an attach retried after its reply was lost), from Hetzner's API reference;
   - a server's `ipv6` as its `/64` network;
   - user data only for servers from system images (no capability expresses it);
   - a create naming a primary IP before its last server's delete has released it.
@@ -169,6 +170,7 @@ The failover rows show the adapter's flags: `yes` fails over on that class, `no`
 | A second key with the same public key refused      |            | proven live      | Hetzner refused it                                                                                         |
 | `423 locked` on a delete retried                   |            | unit-tested only | no `423` was seen                                                                                          |
 | `422 resource_in_use` for a firewall still applied |            | unit-tested only | not provoked                                                                                               |
+| `422 firewall_already_applied` taken as attached   |            | unit-tested only | from Hetzner's API reference (Apply to Resources); not provoked live                                       |
 | A server's `ipv6` as its `/64` network             |            | unit-tested only | not checked                                                                                                |
 | The booted URL called by a real server             |            | proven live      | the boot script ran and the row moved to `booted`                                                          |
 | A lost create reply reconciled by token            |            | proven live      | an `unknown` row found its server by token on the next `tick`, then was deleted                            |

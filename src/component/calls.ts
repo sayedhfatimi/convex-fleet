@@ -1,4 +1,4 @@
-import { Workpool } from "@convex-dev/workpool";
+import { vOnCompleteArgs, Workpool } from "@convex-dev/workpool";
 import { v } from "convex/values";
 import { assertOwned, deleteOwned, kindOps } from "../providers/guard.js";
 import { adapterFor } from "../providers/registry.js";
@@ -33,6 +33,7 @@ import type { Doc, Id } from "./_generated/dataModel.js";
 import {
   type ActionCtx,
   internalAction,
+  internalMutation,
   type MutationCtx,
 } from "./_generated/server.js";
 import {
@@ -241,16 +242,34 @@ export async function enqueueCreateResource(
   );
 }
 
-/** Which step after a server's create an attach job runs. */
+/**
+ * Which step an attach job runs: after a server's create, its
+ * `afterCreate` firewalls or its `afterReady` reserved IP; or one declared
+ * firewall made again after the one it listed went missing (`firewall`).
+ */
 export const vAttachStep = v.union(
   v.literal("firewalls"),
   v.literal("reservedIp"),
+  v.literal("firewall"),
 );
-export type AttachStep = "firewalls" | "reservedIp";
+export type AttachStep = "firewalls" | "reservedIp" | "firewall";
 
-/** An attach job: which step after a server's create it runs. */
-export const vAttachJob = { ...vJob, step: vAttachStep };
-export type AttachJob = Job & { step: AttachStep };
+/**
+ * An attach job: its step and, for the `firewall` step, the new firewall
+ * row and the row it replaces in the server's `firewalls` (optional, as
+ * jobs queued by 0.5.0 carry neither; this is also `attachDone`'s context).
+ */
+export const vAttachJob = {
+  ...vJob,
+  step: vAttachStep,
+  firewall: v.optional(v.id("resources")),
+  replaces: v.optional(v.id("resources")),
+};
+export type AttachJob = Job & {
+  step: AttachStep;
+  firewall?: Id<"resources">;
+  replaces?: Id<"resources">;
+};
 
 /**
  * What follows a server's create: its `afterCreate` firewalls, then its
@@ -1591,11 +1610,12 @@ export function firewallsAfterCreate(
 export const attach = internalAction({
   args: vAttachJob,
   returns: v.null(),
-  handler: async (ctx, { step, ...job }) => {
+  handler: async (ctx, { step, firewall, replaces, ...job }) => {
     const loaded = await ctx.runQuery(internal.resources.load, job);
     if (loaded === null) return null;
     const { row, config } = loaded;
     const serverId = row.providerId;
+    const swap = defined({ firewall, replaces });
     if (
       row.kind !== "server" ||
       (row.status !== "created" && row.status !== "booted") ||
@@ -1612,24 +1632,31 @@ export const attach = internalAction({
         purpose: "create",
         op: "delete",
         requeue: (runAfter) =>
-          enqueueAttach(ctx, row.provider, { ...job, step }, runAfter),
+          enqueueAttach(ctx, row.provider, { ...job, step, ...swap }, runAfter),
         onFailure: (reason) =>
           ctx.runMutation(internal.resources.attachFailed, {
             ...job,
             reason,
             step,
+            ...swap,
             ...(step === "reservedIp" && row.reservedIp !== undefined
               ? { reservedIp: row.reservedIp }
               : {}),
           }),
       },
       async (actx) => {
+        if (step === "firewall") {
+          await reattach(ctx, config, adapter, actx, row, serverId, swap);
+          return;
+        }
         if (step === "firewalls") {
           const firewalls = adapter.firewalls;
           if (firewalls && firewallsAfterCreate(row)) {
             for (const id of row.firewalls ?? []) {
               const fw = await ctx.runQuery(internal.resources.loadRow, { id });
               if (fw?.providerId === undefined) continue;
+              // Forgotten as missing: its re-make attaches the new one.
+              if (fw.status === "deleted" && fw.observed?.missing) continue;
               const found = await firewalls.get(
                 actx,
                 fw.providerId,
@@ -1695,6 +1722,276 @@ export const attach = internalAction({
           reservedIp: ip._id,
         });
       },
+    );
+    return null;
+  },
+});
+
+/**
+ * The `firewall` step: attaches the firewall made again (`firewall`, its
+ * new row) to a server that listed the missing one (`replaces`), after
+ * checking it is this fleet's, then swaps the row in the server's
+ * `firewalls` (`firewallReattached`). A server that already lists the new
+ * row (an earlier try landed) has nothing to do. It never queues the
+ * reserved IP's step.
+ */
+async function reattach(
+  ctx: ActionCtx,
+  config: FleetConfig,
+  adapter: FleetAdapter,
+  actx: AdapterContext,
+  row: Doc<"resources">,
+  serverId: string,
+  swap: { firewall?: Id<"resources">; replaces?: Id<"resources"> },
+): Promise<void> {
+  const group = adapter.firewalls;
+  const { firewall, replaces } = swap;
+  if (!group || firewall === undefined || replaces === undefined) return;
+  if (!(row.firewalls ?? []).includes(replaces)) return;
+  const fw = await ctx.runQuery(internal.resources.loadRow, { id: firewall });
+  if (fw?.status !== "created" || fw.providerId === undefined) {
+    throw new FleetError("NOT_FOUND", "the firewall made again is gone");
+  }
+  const found = await group.get(actx, fw.providerId, fw.location);
+  // A miss just after the firewall was made is retried (thrown).
+  if (found === null) throw missing(fw, `firewall ${fw._id}`);
+  assertOwned(
+    adapter,
+    "firewall",
+    found,
+    { fleetId: config.fleetId, rowFleetId: fw.fleetId },
+    "attached",
+  );
+  await group.attach(actx, fw.providerId, serverId, fw.location);
+  await ctx.runMutation(internal.resources.firewallReattached, {
+    rowId: row._id,
+    firewall,
+    replaces,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Firewalls made again
+// ---------------------------------------------------------------------------
+
+/**
+ * A firewall made again's job: the missing row, under the config that
+ * forgot it; `server` when only that server is to be re-attached (one that
+ * became `created` after the row went).
+ */
+export const vRemakeJob = {
+  ...vJob,
+  waits: v.optional(v.number()),
+  server: v.optional(v.id("resources")),
+};
+type RemakeJob = Job & { waits?: number; server?: Id<"resources"> };
+const vRemakeContext = v.object({
+  ...vJob,
+  server: v.optional(v.id("resources")),
+});
+
+/**
+ * Queues the job that makes a declared firewall again for the servers that
+ * list its missing row (`remakeFirewall`), retried as a read; retries that
+ * run out are taken as a failed re-make (`remakeDone`).
+ */
+export async function enqueueRemake(
+  ctx: EnqueueCtx,
+  provider: ProviderName,
+  job: RemakeJob,
+  runAfter?: number,
+): Promise<void> {
+  const { waits: _, ...context } = job;
+  await poolFor(provider).enqueueAction(
+    ctx,
+    internal.calls.remakeFirewall,
+    job,
+    {
+      retry: RETRY_BEHAVIOR.read,
+      onComplete: internal.calls.remakeDone,
+      context,
+      ...(runAfter === undefined ? {} : { runAfter }),
+    },
+  );
+}
+
+/**
+ * The live servers (`created`, then `booted`) that list the missing
+ * firewall row `old`; only `server`, when given and it does.
+ */
+async function listingServers(
+  ctx: ActionCtx,
+  old: Doc<"resources">,
+  server: Id<"resources"> | undefined,
+): Promise<Id<"resources">[]> {
+  const servers: Id<"resources">[] = [];
+  for (const status of ["created", "booted"] as const) {
+    let cursor: string | null = null;
+    for (;;) {
+      const page: {
+        ids: Id<"resources">[];
+        isDone: boolean;
+        continueCursor: string;
+      } = await ctx.runQuery(internal.resources.serversListing, {
+        account: old.account,
+        firewall: old._id,
+        status,
+        cursor,
+      });
+      servers.push(
+        ...page.ids.filter((id) => server === undefined || id === server),
+      );
+      if (page.isDone) break;
+      cursor = page.continueCursor;
+    }
+  }
+  return servers;
+}
+
+/** How a firewall re-make that failed starts its reason (the server's `failure` is `attach: ` and that). */
+export const REMAKE_FAILED = "the firewall could not be made again: ";
+
+/**
+ * A re-make that failed: `firewallAttachFailed` on each server, through
+ * `attachFailed` (which passes over a server no longer live).
+ */
+async function remakeFailed(
+  ctx: ActionCtx,
+  servers: Id<"resources">[],
+  a: { configHash: string; replaces: Id<"resources"> },
+  reason: string,
+): Promise<void> {
+  for (const rowId of servers) {
+    await ctx.runMutation(internal.resources.attachFailed, {
+      rowId,
+      configHash: a.configHash,
+      reason: `${REMAKE_FAILED}${reason}`,
+      step: "firewall",
+      replaces: a.replaces,
+    });
+  }
+}
+
+/**
+ * A declared firewall row forgotten as missing (`forgetMissing`): if live
+ * servers (`created` or `booted`) still list it, the firewall is made
+ * again at once (`ensure`, under the job's config) and attached to each,
+ * one `firewall` attach job per server. While another create is making it
+ * (or its outcome is unknown) the job waits, as a create does, up to
+ * `MAX_WAITS` times. A re-make that fails, waits too long or runs out of
+ * retries raises `firewallAttachFailed` on each of those servers (their
+ * `failure` reads `attach: the firewall could not be made again: …`); they
+ * keep the old row, and the app's next create makes the firewall afresh.
+ */
+export const remakeFirewall = internalAction({
+  args: vRemakeJob,
+  returns: v.null(),
+  handler: async (ctx, { waits = 0, server, ...job }) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null) return null;
+    const { row: old, config } = loaded;
+    const name = old.group;
+    if (old.kind !== "firewall" || old.status !== "deleted" || !name) {
+      return null;
+    }
+    const servers = await listingServers(ctx, old, server);
+    if (servers.length === 0) return null;
+    const failAll = (reason: string) =>
+      remakeFailed(
+        ctx,
+        servers,
+        { configHash: job.configHash, replaces: old._id },
+        reason,
+      );
+    const only = server === undefined ? {} : { server };
+    const adapter = adapterFor(old.provider);
+    await runOwned(
+      ctx,
+      config,
+      old,
+      {
+        purpose: "create",
+        op: "read",
+        requeue: (runAfter) =>
+          enqueueRemake(
+            ctx,
+            old.provider,
+            { ...job, ...only, waits },
+            runAfter,
+          ),
+        onFailure: failAll,
+      },
+      async (actx, secrets) => {
+        const got = await ensure(
+          { ctx, config, adapter, actx, secrets },
+          "firewall",
+          name,
+          old.account,
+          old.location ?? "",
+        );
+        if (got.kind === "failed") {
+          await failAll(got.reason);
+        } else if (got.kind === "wait") {
+          if (waits + 1 >= MAX_WAITS) {
+            await failAll(`gave up waiting: ${got.reason}`);
+          } else {
+            await enqueueRemake(
+              ctx,
+              old.provider,
+              { ...job, ...only, waits: waits + 1 },
+              waitDelay(),
+            );
+          }
+        } else {
+          const firewall = got.rows[0];
+          if (firewall === undefined) return;
+          for (const rowId of servers) {
+            await enqueueAttach(ctx, old.provider, {
+              rowId,
+              configHash: job.configHash,
+              step: "firewall",
+              firewall,
+              replaces: old._id,
+            });
+          }
+        }
+      },
+    );
+    return null;
+  },
+});
+
+/** The pool's verdict on a re-make: retries that ran out (or a cancel) fail it (`remakeGaveUp`). */
+export const remakeDone = internalMutation({
+  args: vOnCompleteArgs(vRemakeContext),
+  returns: v.null(),
+  handler: async (ctx, { context, result }) => {
+    if (result.kind === "success") return null;
+    const reason =
+      result.kind === "failed"
+        ? `the job ran out of retries: ${result.error}`.slice(0, 1000)
+        : "the job was canceled";
+    await ctx.scheduler.runAfter(0, internal.calls.remakeGaveUp, {
+      ...context,
+      reason,
+    });
+    return null;
+  },
+});
+
+/** A re-make given up on: `firewallAttachFailed` on each server still listing the row. */
+export const remakeGaveUp = internalAction({
+  args: { ...vRemakeContext.fields, reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { reason, server, ...job }) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null || loaded.row.status !== "deleted") return null;
+    const servers = await listingServers(ctx, loaded.row, server);
+    await remakeFailed(
+      ctx,
+      servers,
+      { configHash: job.configHash, replaces: loaded.row._id },
+      reason,
     );
     return null;
   },

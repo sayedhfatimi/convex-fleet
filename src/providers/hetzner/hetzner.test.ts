@@ -1032,6 +1032,39 @@ describe("firewalls", () => {
     expect(left()).toBe(0);
   });
 
+  test("attach takes the documented firewall_already_applied as done; any other refusal throws", async () => {
+    // Hetzner Cloud API reference, Firewall Actions, "Apply to Resources",
+    // operation specific errors: 422 `firewall_already_applied`, "Firewall
+    // is already applied to resource". Unverified live.
+    const apply = {
+      method: "POST",
+      path: "/firewalls/38/actions/apply_to_resources",
+      body: { apply_to: [{ type: "server", server: { id: 42 } }] },
+      status: 422,
+    };
+    const { ctx, left } = stub([
+      {
+        ...apply,
+        reply: errorBody(
+          "firewall_already_applied",
+          "Firewall is already applied to resource",
+        ),
+      },
+      {
+        ...apply,
+        reply: errorBody(
+          "incompatible_network_type",
+          "The network type of the resource is not supported by Firewalls",
+        ),
+      },
+    ]);
+    await firewalls.attach(ctx, "38", "42");
+    const e = await thrown(firewalls.attach(ctx, "38", "42"));
+    expect(e).toBeInstanceOf(ProviderCallError);
+    expect((e as ProviderCallError).code).toBe("incompatible_network_type");
+    expect(left()).toBe(0);
+  });
+
   test("findByToken, delete, and FOREIGN", async () => {
     const { ctx, left } = stub([
       {
