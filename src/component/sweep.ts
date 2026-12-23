@@ -1432,7 +1432,7 @@ export const missing = internalMutation({
       if (
         config !== null &&
         !run.dryRun &&
-        reusedDeclared(row, config.fleetId)
+        (await reusedDeclared(row, config))
       ) {
         await enqueueConfirmMissing(ctx, row, configHash, reason);
       }

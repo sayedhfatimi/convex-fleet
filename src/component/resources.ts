@@ -1521,7 +1521,7 @@ export const forgetMissing = internalMutation({
     if (
       row === null ||
       config === null ||
-      !reusedDeclared(row, config.fleetId) ||
+      !(await reusedDeclared(row, config)) ||
       row.providerId !== providerId ||
       fresh(row)
     ) {
