@@ -158,6 +158,8 @@ Live test: eu-central-1, `t4g.nano`, with eu-west-1 for image copies.
 | `CreateImage`, then `DeregisterImage` with its snapshots |              | proven live      |
 | The catalog sync, with its us-east-1 reads allowed       |              | proven live      |
 | The booted URL called by a real server                   |              | proven live      |
+| The instance metadata defaults (0.7.0)                   |              | proven live      |
+| The boot script under them                               |              | proven live      |
 | A lost create reply reconciled by token                  |              | proven live      |
 | The sweep keeps to its own fleet                         |              | proven live      |
 | Adoption                                                 |              | unit-tested only |
