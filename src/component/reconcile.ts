@@ -42,7 +42,11 @@ import {
   fleetErrorData,
   forAccount,
 } from "./credentials.js";
-import { recheckFirewall, record } from "./materialise.js";
+import {
+  clearExpiredUpdateLeases,
+  recheckFirewall,
+  record,
+} from "./materialise.js";
 import {
   backoffRecheckMs,
   becomeAmbiguous,
@@ -86,6 +90,8 @@ const DUE: readonly ResourceStatus[] = [
  * it is left, with a warning, and no longer taken on.
  * Each taken row's `nextCheckAt` moves on first, so a step never takes a
  * row twice; past `TICK_BATCH` rows the rest go to a scheduled next step.
+ * Firewall update leases past their `until` (an update's action died) are
+ * cleared, a bounded batch per tick (`clearExpiredUpdateLeases`).
  * Then, with `retention` set, schedules one bounded batch of retention
  * (`purge`), in its own transaction, so nothing in it can undo the tick.
  */
@@ -96,6 +102,7 @@ export const tick = mutation({
     assertFleetId(config.fleetId);
     await record(ctx, config);
     await runTick(ctx, config);
+    await clearExpiredUpdateLeases(ctx, Date.now());
     if (config.retention !== undefined) {
       await ctx.scheduler.runAfter(0, internal.reconcile.purge, {
         configHash: config.hash,

@@ -16,6 +16,7 @@ import { internal } from "./_generated/api.js";
 import { LEASE_MS } from "./leases.js";
 import {
   busyWait,
+  EXPIRED_LEASE_BATCH,
   firewallHash,
   UPDATE_BACKOFF_MAX_MS,
   UPDATE_BUSY_WAIT_MS,
@@ -2201,5 +2202,99 @@ describe("tick on created rows", () => {
     expect(warns.some((w) => w.includes(id) && w.includes("server"))).toBe(
       true,
     );
+  });
+});
+
+describe("tick on expired firewall update leases", () => {
+  /** A `created` firewall `web` (rules already as declared) and its row id. */
+  async function firewallRow(s: Setup) {
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    return fw?._id as string;
+  }
+
+  test("an expired lease no update reaches is cleared by the next tick", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const id = await firewallRow(s);
+    // An update whose action died left its lease; the rules already
+    // match, so no later update of this firewall ever comes.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        updateLease: { holder: "dead", until: Date.now() - SECOND },
+      }),
+    );
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.updateLease).toBeUndefined();
+    expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
+  });
+
+  test("an expired lease on a row no longer created, or no longer declared, is cleared", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const id = await firewallRow(s);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        status: "deleted",
+        updateLease: { holder: "dead", until: Date.now() - SECOND },
+      }),
+    );
+    await s.t.run((ctx) => s.makeFleet({ firewalls: [] }).tick(ctx));
+    await s.settle();
+    expect((await s.row(id))?.updateLease).toBeUndefined();
+  });
+
+  test("a live lease is left to the update that holds it", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const id = await firewallRow(s);
+    const until = Date.now() + 10 * SECOND;
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { updateLease: { holder: "live", until } }),
+    );
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle(5 * SECOND);
+    expect((await s.row(id))?.updateLease).toEqual({ holder: "live", until });
+    // Its own update still records its rules and gives it back.
+    const configHash = (await s.row(id))?.configHash as string;
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.materialise.setDeclHash, {
+        rowId: id,
+        configHash,
+        declHash: "its-own",
+        holder: "live",
+      }),
+    );
+    expect(await s.row(id)).toMatchObject({ declHash: "its-own" });
+    expect((await s.row(id))?.updateLease).toBeUndefined();
+  });
+
+  test("one tick clears at most EXPIRED_LEASE_BATCH leases; the next tick the rest", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const id = await firewallRow(s);
+    const fw = await s.row(id);
+    const { _id, _creationTime, ...fields } = fw as Record<string, unknown>;
+    void _id;
+    void _creationTime;
+    const until = Date.now() - SECOND;
+    await s.inComponent(async (ctx) => {
+      await ctx.db.patch(id, { updateLease: { holder: "dead", until } });
+      for (let i = 0; i < EXPIRED_LEASE_BATCH; i++) {
+        await ctx.db.insert("resources", {
+          ...fields,
+          token: `copy-${i}`,
+          status: "deleted",
+          updateLease: { holder: `dead-${i}`, until },
+        });
+      }
+    });
+    const leased = async () =>
+      (await s.rows("resources")).filter((r) => r.updateLease !== undefined)
+        .length;
+    expect(await leased()).toBe(EXPIRED_LEASE_BATCH + 1);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect(await leased()).toBe(1);
+    await s.t.run((ctx) => s.fleet.tick(ctx));
+    await s.settle();
+    expect(await leased()).toBe(0);
   });
 });
