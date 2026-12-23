@@ -752,24 +752,43 @@ export async function recheckFirewall(
   await ctx.db.patch(row._id, { nextCheckAt: undefined });
 }
 
+/** The longest an update waiting on another's hold waits before looking again. */
+export const UPDATE_BUSY_WAIT_MS = 30_000;
+
+/**
+ * How long an update waits on a hold until `until`: what is left of it,
+ * at least `requeueDelay()` and at most `UPDATE_BUSY_WAIT_MS` (a live
+ * holder lets go within seconds, a dead one only at `until`).
+ */
+function busyWait(until: number): number {
+  return Math.min(
+    UPDATE_BUSY_WAIT_MS,
+    Math.max(requeueDelay(), until - Date.now()),
+  );
+}
+
 /**
  * Takes a firewall row for one rules update's call (`updateLease`), so no
  * other update's call is in flight beside it: two in flight could land at
  * the provider in one order and be recorded in the other, leaving the row
- * naming rules the provider doesn't hold. `busy` while another update
- * holds it (the job queues itself again), `gone` once the row isn't
+ * naming rules the provider doesn't hold. `busyUntil` while another
+ * update holds it (the job queues itself again), `gone` once the row isn't
  * `created`. A lease past its `until` (its action died) is taken over.
  */
 export const beginUpdate = internalMutation({
   args: { ...vJob, holder: v.string() },
-  returns: v.union(v.literal("held"), v.literal("busy"), v.literal("gone")),
+  returns: v.union(
+    v.literal("held"),
+    v.literal("gone"),
+    v.object({ busyUntil: v.number() }),
+  ),
   handler: async (ctx, { rowId, holder }) => {
     const row = await ctx.db.get(rowId);
     if (row?.status !== "created") return "gone";
     const now = Date.now();
     const lease = row.updateLease;
     if (lease !== undefined && lease.holder !== holder && lease.until > now) {
-      return "busy";
+      return { busyUntil: lease.until };
     }
     await ctx.db.patch(rowId, {
       updateLease: { holder, until: now + LEASE_MS },
@@ -924,37 +943,39 @@ export const update = internalAction({
           }),
       },
       async (actx) => {
-        const found = await group.get(actx, providerId, row.location);
-        if (found === null) {
-          // Within the consistency window this is only early; either way
-          // `tick` tries again.
-          throw new FleetError(
-            "NOT_FOUND",
-            fresh(row)
-              ? "the provider does not list the firewall yet, just after making it"
-              : "the firewall is gone at the provider",
-          );
-        }
-        assertOwned(
-          adapter,
-          "firewall",
-          found,
-          { fleetId: config.fleetId, rowFleetId: row.fleetId },
-          "updated",
-        );
-        // One update's call at a time per firewall: what lands last is
-        // what is recorded last.
+        // One update at a time per firewall, its read and its call: what
+        // lands last is what is recorded last. Taken before any provider
+        // call, so an update waiting on another (or on a dead action's
+        // hold) calls the provider nothing while it waits.
         const holder = `${row._id}:${base64url(crypto.getRandomValues(new Uint8Array(9)))}`;
         const begun = await ctx.runMutation(internal.materialise.beginUpdate, {
           ...job,
           holder,
         });
-        if (begun === "busy") {
-          await requeue(requeueDelay());
+        if (begun === "gone") return;
+        if (begun !== "held") {
+          await requeue(busyWait(begun.busyUntil));
           return;
         }
-        if (begun === "gone") return;
         try {
+          const found = await group.get(actx, providerId, row.location);
+          if (found === null) {
+            // Within the consistency window this is only early; either way
+            // `tick` tries again.
+            throw new FleetError(
+              "NOT_FOUND",
+              fresh(row)
+                ? "the provider does not list the firewall yet, just after making it"
+                : "the firewall is gone at the provider",
+            );
+          }
+          assertOwned(
+            adapter,
+            "firewall",
+            found,
+            { fleetId: config.fleetId, rowFleetId: row.fleetId },
+            "updated",
+          );
           await group.update(actx, providerId, rulesOf(decl), row.location);
         } catch (e) {
           await ctx.runMutation(internal.materialise.endUpdate, {

@@ -715,6 +715,26 @@ describe("declared firewalls and key sets", () => {
     expect(after?.updateLease).toBeUndefined();
   });
 
+  test("an update waiting on a dead action's hold calls the provider nothing, and lands once the hold is past", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        updateLease: { holder: "dead", until: Date.now() + LEASE_MS },
+      }),
+    );
+    const gets = callsOf(s.fake, "firewalls.get").length;
+    await s.t.run((ctx) => s.makeFleet({ firewalls: [SSH_AS_WEB] }).tick(ctx));
+    await s.advance(5 * MINUTE);
+    expect(callsOf(s.fake, "firewalls.get")).toHaveLength(gets);
+    expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
+    await s.advance(LEASE_MS);
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
+    expect((await s.row(id))?.declHash).toEqual(await firewallHash(SSH_AS_WEB));
+  });
+
   test("an update whose hold was taken over records nothing; one refused gives the firewall back", async () => {
     const s = setup({ options: { firewalls: [WEB] } });
     await s.created({ firewalls: ["web"] });
