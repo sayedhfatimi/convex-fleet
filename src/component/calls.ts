@@ -241,12 +241,16 @@ export async function enqueueCreateResource(
   );
 }
 
+/** Which step after a server's create an attach job runs. */
+export const vAttachStep = v.union(
+  v.literal("firewalls"),
+  v.literal("reservedIp"),
+);
+export type AttachStep = "firewalls" | "reservedIp";
+
 /** An attach job: which step after a server's create it runs. */
-export const vAttachJob = {
-  ...vJob,
-  step: v.union(v.literal("firewalls"), v.literal("reservedIp")),
-};
-export type AttachJob = Job & { step: "firewalls" | "reservedIp" };
+export const vAttachJob = { ...vJob, step: vAttachStep };
+export type AttachJob = Job & { step: AttachStep };
 
 /**
  * What follows a server's create: its `afterCreate` firewalls, then its
@@ -1396,8 +1400,9 @@ export function firewallsAfterCreate(
  * (attaching another fleet's IP would move it). An IP the provider already
  * shows on this server (an earlier attach whose reply was lost) is marked
  * attached without a call. A refusal leaves the
- * server `created`, with the reason on its `failure`; only the reserved
- * IP's raises `attachFailed`. A busy or failing provider is retried by the
+ * server `created`, with the reason on its `failure`, and raises the
+ * step's event: `firewallAttachFailed`, or the reserved IP's
+ * `attachFailed`. A busy or failing provider is retried by the
  * pool (`attachDone` takes over when retries run out).
  */
 export const attach = internalAction({
@@ -1429,6 +1434,7 @@ export const attach = internalAction({
           ctx.runMutation(internal.resources.attachFailed, {
             ...job,
             reason,
+            step,
             ...(step === "reservedIp" && row.reservedIp !== undefined
               ? { reservedIp: row.reservedIp }
               : {}),
