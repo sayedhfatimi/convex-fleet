@@ -1830,13 +1830,19 @@ export async function enqueueRemake(
 
 /**
  * The live servers (`created`, then `booted`) that list the missing
- * firewall row `old`; only `server`, when given and it does.
+ * firewall row `old`; when `server` is named, that row alone is read, and
+ * taken only if it is live and lists `old`.
  */
-async function listingServers(
-  ctx: ActionCtx,
+export async function listingServers(
+  ctx: Pick<ActionCtx, "runQuery">,
   old: Doc<"resources">,
   server: Id<"resources"> | undefined,
 ): Promise<Id<"resources">[]> {
+  if (server !== undefined) {
+    const row = await ctx.runQuery(internal.resources.loadRow, { id: server });
+    const live = row?.status === "created" || row?.status === "booted";
+    return live && (row?.firewalls ?? []).includes(old._id) ? [server] : [];
+  }
   const servers: Id<"resources">[] = [];
   for (const status of ["created", "booted"] as const) {
     let cursor: string | null = null;
@@ -1851,9 +1857,7 @@ async function listingServers(
         status,
         cursor,
       });
-      servers.push(
-        ...page.ids.filter((id) => server === undefined || id === server),
-      );
+      servers.push(...page.ids);
       if (page.isDone) break;
       cursor = page.continueCursor;
     }

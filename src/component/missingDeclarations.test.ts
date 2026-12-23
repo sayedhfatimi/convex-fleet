@@ -1,5 +1,6 @@
 /// <reference types="vite/client" />
 import { setImmediate as realImmediate } from "node:timers";
+import { getFunctionName } from "convex/server";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
 import { MINUTE, NOW, setup } from "../../test/harness.js";
@@ -9,6 +10,7 @@ import type { AdapterContext, ProviderFirewall } from "../providers/types.js";
 import type { FirewallDecl } from "../shared/types.js";
 import { MAX_BATCH } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
+import { listingServers } from "./calls.js";
 import { missingBatch } from "./sweep.js";
 
 // Each test drives whole pools through fake time.
@@ -936,3 +938,30 @@ function stripped(row: Record<string, unknown> | null) {
   const { _id, _creationTime, ...rest } = row ?? {};
   return rest as Record<string, unknown>;
 }
+
+describe("the servers a re-make looks at", () => {
+  test("a named server is read on its own, not found by paging the account", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    const old = (await s.row(m.firewall)) as never;
+    const server = (await s.row(m.server)) as Record<string, unknown>;
+    const asked: string[] = [];
+    const ctx = {
+      runQuery: async (ref: unknown, args: Record<string, unknown>) => {
+        asked.push(getFunctionName(ref as never));
+        if ("id" in args) return server;
+        return { ids: [m.server], isDone: true, continueCursor: "" };
+      },
+    } as never;
+    expect(await listingServers(ctx, old, m.server as never)).toEqual([
+      m.server,
+    ]);
+    expect(asked).toEqual(["resources:loadRow"]);
+    // One that no longer lists the row, or isn't live, is not taken.
+    server.status = "deleting";
+    expect(await listingServers(ctx, old, m.server as never)).toEqual([]);
+    server.status = "created";
+    server.firewalls = [];
+    expect(await listingServers(ctx, old, m.server as never)).toEqual([]);
+  });
+});
