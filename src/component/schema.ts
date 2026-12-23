@@ -424,7 +424,8 @@ export default defineSchema({
     account: v.string(),
     holder: v.string(),
     until: v.number(),
-  }).index("by_account", ["account"]),
+    // By holder within the account, so a release reads only its own slot.
+  }).index("by_account_holder", ["account", "holder"]),
 
   /** Every distinct config the app has passed; the newest is the current one. */
   config: defineTable({
