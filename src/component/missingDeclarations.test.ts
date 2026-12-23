@@ -32,6 +32,7 @@ const WEB: FirewallDecl = {
   inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
 };
 const KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeyA ops@a";
+const KEY_B = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeyB ops@b";
 const DECLARED = {
   firewalls: [WEB],
   keySets: [{ name: "ops", publicKeys: [KEY] }],
@@ -134,6 +135,35 @@ describe("a declared firewall or key set the sweep finds missing", () => {
     expect(missingBatch("firewall") * 8).toBeLessThanOrEqual(MAX_BATCH - 100);
     expect(missingBatch("sshKey") * 8).toBeLessThanOrEqual(MAX_BATCH - 100);
     expect(missingBatch("server") * 5).toBeLessThanOrEqual(MAX_BATCH - 100);
+  });
+
+  test("a firewall or key no longer declared is only reported, never moved or made again", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    // The app drops `web`, and moves `ops` to another key.
+    const now = s.makeFleet({
+      firewalls: [],
+      keySets: [{ name: "ops", publicKeys: [KEY_B] }],
+    });
+    await s.t.run((ctx) => now.tick(ctx));
+    await s.settle();
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    await s.fake.sshKeys?.delete(NOTHING, m.keyId);
+    await s.t.run((ctx) => now.sweep(ctx));
+    await s.settle();
+    for (const id of [m.firewall, m.key]) {
+      const row = await s.row(id);
+      expect(row).toMatchObject({
+        status: "created",
+        observed: { missing: true },
+      });
+      expect(row?.failure).toBeUndefined();
+    }
+    expect(callsOf(s, "firewalls.create")).toHaveLength(1);
+    expect(
+      script.events.filter((e) => e.type === "firewallAttachFailed"),
+    ).toEqual([]);
+    expect((await s.row(m.server))?.failure).toBeUndefined();
   });
 
   test("a protected row goes deleted too", async () => {
@@ -249,6 +279,22 @@ describe("forgetting a declared row", () => {
       );
     }
     expect(await forget("fw-other")).toBe(false);
+    // Under a config that no longer declares it.
+    const dropped = s.makeFleet({ firewalls: [] });
+    await s.t.run((ctx) => dropped.tick(ctx));
+    const droppedHash = (await s.rows("config")).find(
+      (c) => (c.config as { firewalls?: unknown[] }).firewalls?.length === 0,
+    )?.hash as string;
+    expect(
+      await s.inComponent((ctx) =>
+        ctx.runMutation(internal.resources.forgetMissing, {
+          rowId: m.firewall,
+          configHash: droppedHash,
+          providerId: m.firewallId,
+          reason: "notFound: gone",
+        }),
+      ),
+    ).toBe(false);
     expect((await s.row(m.firewall))?.status).toBe("created");
     // A server row is never forgotten.
     const server = await s.row(m.server);
@@ -802,6 +848,38 @@ describe("servers re-attached to a firewall made again", () => {
     expect(row?.firewalls).not.toEqual([m.firewall]);
     expect(row?.failure).toBeUndefined();
     expect(fwEvents()).toEqual([]);
+  });
+
+  test("a re-make under a config that no longer declares the firewall makes nothing and raises nothing", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.inComponent((ctx) =>
+      ctx.db.patch(m.firewall, {
+        status: "deleted",
+        observed: { state: "missing", at: Date.now(), missing: true },
+      }),
+    );
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    await s.t.run((ctx) => s.makeFleet({ firewalls: [] }).tick(ctx));
+    const dropped = (await s.rows("config")).find(
+      (c) => (c.config as { firewalls?: unknown[] }).firewalls?.length === 0,
+    )?.hash as string;
+    await s.inComponent((ctx) =>
+      (
+        ctx as unknown as {
+          scheduler: {
+            runAfter(ms: number, ref: unknown, args: unknown): Promise<unknown>;
+          };
+        }
+      ).scheduler.runAfter(0, internal.calls.remakeFirewall, {
+        rowId: m.firewall,
+        configHash: dropped,
+      }),
+    );
+    await s.settle();
+    expect(callsOf(s, "firewalls.create")).toHaveLength(1);
+    expect(fwEvents()).toEqual([]);
+    expect((await s.row(m.server))?.failure).toBeUndefined();
   });
 
   test("a server whose create was in flight when the row went is re-attached once created", async () => {

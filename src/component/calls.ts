@@ -52,7 +52,7 @@ import { capOf } from "./leases.js";
 // inside functions. (A cycle through resources.ts once had it read
 // calls.ts's job validator while calls.ts was still loading, which broke
 // every function when the sweep was the first module loaded.)
-import { ensure } from "./materialise.js";
+import { ensure, keyHash } from "./materialise.js";
 import { failsOver } from "./regions.js";
 
 // ---------------------------------------------------------------------------
@@ -1413,23 +1413,36 @@ export const read = internalAction({
 // ---------------------------------------------------------------------------
 
 /**
- * A row `ensure` reuses (`claim`'s ready rows): a declared firewall or key
- * row of fleet `fleetId`, not adopted, `created` with a provider id. Only
- * such a row is forgotten when its object is confirmed gone
- * (`forgetMissing`); a protected one too, as the object is gone either way.
+ * A row `ensure` reuses (`claim`'s ready rows) under `config`: a firewall
+ * or key row of its fleet, not adopted, `created` with a provider id, whose
+ * declaration `config` still holds (the firewall by name; the key in its
+ * set). Only such a row is forgotten when its object is confirmed gone
+ * (`forgetMissing`), a protected one too, as the object is gone either
+ * way; one no longer declared is only reported, as it would never be made
+ * again.
  */
-export function reusedDeclared(
+export async function reusedDeclared(
   row: Doc<"resources">,
-  fleetId: string,
-): boolean {
-  return (
-    (row.kind === "firewall" || row.kind === "sshKey") &&
-    row.group !== undefined &&
-    !row.adopted &&
-    row.fleetId === fleetId &&
-    row.status === "created" &&
-    row.providerId !== undefined
-  );
+  config: Pick<FleetConfig, "fleetId" | "firewalls" | "keySets">,
+): Promise<boolean> {
+  if (
+    (row.kind !== "firewall" && row.kind !== "sshKey") ||
+    row.group === undefined ||
+    row.adopted ||
+    row.fleetId !== config.fleetId ||
+    row.status !== "created" ||
+    row.providerId === undefined
+  ) {
+    return false;
+  }
+  if (row.kind === "firewall") {
+    return (config.firewalls ?? []).some((f) => f.name === row.group);
+  }
+  const set = (config.keySets ?? []).find((k) => k.name === row.group);
+  for (const key of set?.publicKeys ?? []) {
+    if ((await keyHash(key)) === row.declHash) return true;
+  }
+  return false;
 }
 
 /**
@@ -1480,7 +1493,7 @@ async function forgetGone(
   const rows: Doc<"resources">[] = [];
   for (const id of ids) {
     const row = await ctx.runQuery(internal.resources.loadRow, { id });
-    if (row !== null && reusedDeclared(row, config.fleetId)) rows.push(row);
+    if (row !== null && (await reusedDeclared(row, config))) rows.push(row);
   }
   for (const row of await goneAtProvider(adapter, actx, rows, secrets)) {
     await ctx.runMutation(internal.resources.forgetMissing, {
@@ -1525,7 +1538,7 @@ export const confirmMissing = internalAction({
     const loaded = await ctx.runQuery(internal.resources.load, job);
     if (loaded === null) return null;
     const { row, config } = loaded;
-    if (!reusedDeclared(row, config.fleetId) || row.providerId !== providerId) {
+    if (!(await reusedDeclared(row, config)) || row.providerId !== providerId) {
       return null;
     }
     await runOwned(
@@ -1891,7 +1904,14 @@ export const remakeFirewall = internalAction({
     if (loaded === null) return null;
     const { row: old, config } = loaded;
     const name = old.group;
-    if (old.kind !== "firewall" || old.status !== "deleted" || !name) {
+    // No longer declared under this config: nothing to make (it is never
+    // forgotten so, but a server's own create config may lag).
+    if (
+      old.kind !== "firewall" ||
+      old.status !== "deleted" ||
+      !name ||
+      !(config.firewalls ?? []).some((f) => f.name === name)
+    ) {
       return null;
     }
     const servers = await listingServers(ctx, old, server);
