@@ -71,6 +71,20 @@ A row as the register holds it. [`get`](register.md#get) and [`list`](register.m
 
 **See also:** [`vResourceInfo`](#vresourceinfo), [The register](../the-register.md#what-a-row-holds).
 
+### `RefreshOutcome`
+
+```ts
+export type RefreshOutcome =
+  | "queued"
+  | "alreadyQueued"
+  | "nothingToRead"
+  | "otherFleet";
+```
+
+What [`refresh`](register.md#refresh) did: `queued` a read; or nothing, because the row's status has nothing to read (`nothingToRead`: `requested`, `creating`, `deleting`, `deleted`, `failed`), because a refresh of the row is already queued (`alreadyQueued`), or because the row is another fleet's (`otherFleet`). Where more than one applies, `otherFleet` wins, then `nothingToRead`.
+
+**See also:** [`vRefreshOutcome`](#vrefreshoutcome).
+
 ### `ResourceKind`
 
 ```ts
@@ -646,6 +660,8 @@ export type FleetEvent =
   | { type: "bootMissed"; id: string; attemptOf?: string }
   /** A reserved IP (`reservedIp`, its row id) failed to attach to a created server. */
   | { type: "attachFailed"; id: string; reservedIp: string; reason: string }
+  /** A declared firewall failed to attach to a server (`id`, its row). */
+  | { type: "firewallAttachFailed"; id: string; reason: string }
   /** A delete was refused (another fleet's resource, say); the row is back to its previous status. */
   | { type: "deleteRefused"; id: string; reason: string }
   /** A delete ran out of retries; it is rechecked slowly. */
@@ -1150,6 +1166,19 @@ export const vResourceInfo = v.object({
 
 Validates a [`ResourceInfo`](#resourceinfo).
 
+### `vRefreshOutcome`
+
+```ts
+export const vRefreshOutcome = v.union(
+  v.literal("queued"),
+  v.literal("alreadyQueued"),
+  v.literal("nothingToRead"),
+  v.literal("otherFleet"),
+);
+```
+
+Validates a [`RefreshOutcome`](#refreshoutcome).
+
 ### `vSweepReport`
 
 ```ts
@@ -1283,6 +1312,11 @@ export const vFleetEvent = v.union(
     type: v.literal("attachFailed"),
     id: v.string(),
     reservedIp: v.string(),
+    reason: v.string(),
+  }),
+  v.object({
+    type: v.literal("firewallAttachFailed"),
+    id: v.string(),
     reason: v.string(),
   }),
   v.object({

@@ -479,6 +479,19 @@ export type ResourceInfo = {
 };
 
 /**
+ * What `refresh` did: `queued` a read; nothing, as the row's status has
+ * nothing to read (`nothingToRead`: `requested`, `creating`, `deleting`,
+ * `deleted`, `failed`); nothing, as a refresh of the row is already queued
+ * (`alreadyQueued`); or nothing, as the row is another fleet's
+ * (`otherFleet`).
+ */
+export type RefreshOutcome =
+  | "queued"
+  | "alreadyQueued"
+  | "nothingToRead"
+  | "otherFleet";
+
+/**
  * What a sweep run did with one provider resource: `deleted` it,
  * `wouldDelete` it (dry run), or `reported` it, and why (`reason` starts
  * with a word naming the case: `orphan`, `expired`, `unlabelled`,
@@ -796,6 +809,8 @@ export type FleetEvent =
   | { type: "bootMissed"; id: string; attemptOf?: string }
   /** A reserved IP (`reservedIp`, its row id) failed to attach to a created server. */
   | { type: "attachFailed"; id: string; reservedIp: string; reason: string }
+  /** A declared firewall failed to attach to a server (`id`, its row). */
+  | { type: "firewallAttachFailed"; id: string; reason: string }
   /** A delete was refused (another fleet's resource, say); the row is back to its previous status. */
   | { type: "deleteRefused"; id: string; reason: string }
   /** A delete ran out of retries; it is rechecked slowly. */

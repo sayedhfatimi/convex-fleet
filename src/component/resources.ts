@@ -20,6 +20,7 @@ import {
   FleetError,
   type KeySetDecl,
   MAX_BATCH,
+  type RefreshOutcome,
   type RegionDecl,
   type ResourceInfo,
 } from "../shared/types.js";
@@ -28,6 +29,7 @@ import {
   vBootParams,
   vFleetConfig,
   vImageArg,
+  vRefreshOutcome,
   vResourceInfo,
   vResourceKind,
   vResourceStatus,
@@ -1948,41 +1950,38 @@ export const REFRESH_STALE_MS = 5 * 60_000;
  */
 export const refresh = mutation({
   args: { config: vFleetConfig, id: v.string() },
-  returns: v.null(),
-  handler: async (ctx, { config, id }) => {
+  returns: vRefreshOutcome,
+  handler: async (ctx, { config, id }): Promise<RefreshOutcome> => {
     assertFleetId(config.fleetId);
     const row = await rowOf(ctx, id);
     kindOps(adapterFor(row.provider), row.kind);
     await record(ctx, config);
-    if (row.fleetId !== config.fleetId) return null;
+    if (row.fleetId !== config.fleetId) return "otherFleet";
+    const resolve =
+      row.status === "unknown" ||
+      (row.status === "booted" && row.providerId === undefined);
+    const read =
+      (row.status === "created" || row.status === "booted") &&
+      row.providerId !== undefined;
+    if (!resolve && !read) return "nothingToRead";
     const now = Date.now();
     if (
       row.refreshQueuedAt !== undefined &&
       now < row.refreshQueuedAt + REFRESH_STALE_MS
     ) {
-      return null;
+      return "alreadyQueued";
     }
     const job = { rowId: row._id, configHash: config.hash };
     const stamp = { queuedAt: now };
-    if (
-      row.status === "unknown" ||
-      (row.status === "booted" && row.providerId === undefined)
-    ) {
+    if (resolve) {
       await enqueueResolve(ctx, row.provider, job, undefined, stamp);
-    } else if (
-      (row.status === "created" || row.status === "booted") &&
-      row.providerId !== undefined
-    ) {
-      if (row.kind === "image") {
-        await enqueueRefresh(ctx, row.provider, job, undefined, stamp);
-      } else {
-        await enqueueRead(ctx, row.provider, { ...job, ...stamp });
-      }
+    } else if (row.kind === "image") {
+      await enqueueRefresh(ctx, row.provider, job, undefined, stamp);
     } else {
-      return null;
+      await enqueueRead(ctx, row.provider, { ...job, ...stamp });
     }
     await ctx.db.patch(row._id, { refreshQueuedAt: now });
-    return null;
+    return "queued";
   },
 });
 

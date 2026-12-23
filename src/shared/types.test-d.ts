@@ -8,6 +8,7 @@ import {
 } from "convex/server";
 import type { Infer } from "convex/values";
 import { describe, expectTypeOf, test } from "vitest";
+import type { Fleet as FleetClient } from "../client/index.js";
 import type {
   AdapterContext,
   CatalogLocation,
@@ -33,6 +34,7 @@ import type {
   IdCarrier,
   ProviderCredentials,
   ProviderName,
+  RefreshOutcome,
   ResourceInfo,
   ResourceKind,
   ResourceStatus,
@@ -53,6 +55,7 @@ import {
   type vCost,
   type vFleetConfig,
   type vFleetEvent,
+  type vRefreshOutcome,
   type vResourceInfo,
   type vSweepReport,
   type vUsagePage,
@@ -258,6 +261,17 @@ describe("FleetOptions", () => {
   });
 });
 
+describe("refresh", () => {
+  test("says what it did", () => {
+    expectTypeOf<RefreshOutcome>().toEqualTypeOf<
+      "queued" | "alreadyQueued" | "nothingToRead" | "otherFleet"
+    >();
+    expectTypeOf<ReturnType<FleetClient["refresh"]>>().toEqualTypeOf<
+      Promise<RefreshOutcome>
+    >();
+  });
+});
+
 describe("unconfigured accounts", () => {
   test("an account with no credentials has its own error code", () => {
     expectTypeOf<"NOT_CONFIGURED">().toExtend<ErrorCode>();
@@ -278,6 +292,13 @@ describe("unconfigured accounts", () => {
 });
 
 describe("events", () => {
+  test("a firewall attach that failed is an event, naming the server", () => {
+    expectTypeOf<{
+      type: "firewallAttachFailed";
+      id: string;
+      reason: string;
+    }>().toExtend<FleetEvent>();
+  });
   test("a firewall rules update refused for good is an event", () => {
     expectTypeOf<{
       type: "updateRefused";
@@ -293,6 +314,9 @@ describe("validators mirror the types", () => {
     expectTypeOf<Infer<typeof vResourceInfo>>().toEqualTypeOf<ResourceInfo>();
     expectTypeOf<Infer<typeof vSweepReport>>().toEqualTypeOf<SweepReport>();
     expectTypeOf<Infer<typeof vAccountStatus>>().toEqualTypeOf<AccountStatus>();
+    expectTypeOf<
+      Infer<typeof vRefreshOutcome>
+    >().toEqualTypeOf<RefreshOutcome>();
     expectTypeOf<Infer<typeof vAdoptReport>>().toEqualTypeOf<AdoptReport>();
     expectTypeOf<Infer<typeof vUsageReport>>().toEqualTypeOf<UsageReport>();
     expectTypeOf<Infer<typeof vUsagePage>>().toEqualTypeOf<UsagePage>();

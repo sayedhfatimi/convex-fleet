@@ -223,6 +223,13 @@ export const vResourceInfo = v.object({
   observed: v.optional(vObserved),
 });
 
+export const vRefreshOutcome = v.union(
+  v.literal("queued"),
+  v.literal("alreadyQueued"),
+  v.literal("nothingToRead"),
+  v.literal("otherFleet"),
+);
+
 export const vUsageLine = v.object({
   tenant: v.optional(v.string()),
   account: v.string(),
@@ -369,6 +376,11 @@ export const vFleetEvent = v.union(
     type: v.literal("attachFailed"),
     id: v.string(),
     reservedIp: v.string(),
+    reason: v.string(),
+  }),
+  v.object({
+    type: v.literal("firewallAttachFailed"),
+    id: v.string(),
     reason: v.string(),
   }),
   v.object({

@@ -68,6 +68,8 @@ function summary(event: FleetEvent): string {
       return `${event.id} never called its booted URL`;
     case "attachFailed":
       return `${event.id}: reserved IP ${event.reservedIp} not attached: ${event.reason}`;
+    case "firewallAttachFailed":
+      return `${event.id}: firewall not attached: ${event.reason}`;
     case "deleteRefused":
       return `${event.id}: delete refused: ${event.reason}`;
     case "deleteStuck":
