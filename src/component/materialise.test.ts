@@ -15,8 +15,10 @@ import type {
 import { internal } from "./_generated/api.js";
 import { LEASE_MS } from "./leases.js";
 import {
+  busyWait,
   firewallHash,
   UPDATE_BACKOFF_MAX_MS,
+  UPDATE_BUSY_WAIT_MS,
   UPDATE_FAILURES_STALE_MS,
   UPDATE_GUARD_MS,
 } from "./materialise.js";
@@ -727,12 +729,53 @@ describe("declared firewalls and key sets", () => {
     );
     const gets = callsOf(s.fake, "firewalls.get").length;
     await s.t.run((ctx) => s.makeFleet({ firewalls: [SSH_AS_WEB] }).tick(ctx));
-    await s.advance(5 * MINUTE);
+    // Each look (one run of the update job) asks for credentials once:
+    // about one look in 30 s, neither a spin nor a sleep through the whole
+    // hold.
+    script.calls = [];
+    await s.advance(30 * SECOND);
+    expect(script.calls.length).toBeLessThanOrEqual(3);
+    await s.advance(90 * SECOND);
+    expect(script.calls.length).toBeGreaterThanOrEqual(3);
+    expect(script.calls.length).toBeLessThanOrEqual(8);
+    await s.advance(3 * MINUTE);
     expect(callsOf(s.fake, "firewalls.get")).toHaveLength(gets);
     expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
     await s.advance(LEASE_MS);
     expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
     expect((await s.row(id))?.declHash).toEqual(await firewallHash(SSH_AS_WEB));
+  });
+
+  test("a busy update waits what is left of the hold, at most UPDATE_BUSY_WAIT_MS", () => {
+    const now = Date.now();
+    expect(busyWait(now + LEASE_MS)).toBe(UPDATE_BUSY_WAIT_MS);
+    expect(busyWait(now + 10 * SECOND)).toBe(10 * SECOND);
+    // A hold just ending: still the short requeue, never zero.
+    expect(busyWait(now)).toBeGreaterThanOrEqual(SECOND);
+  });
+
+  test("an update whose read throws or misses gives the firewall back", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    await s.advance(2 * MINUTE);
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    // The read refused.
+    s.fake.fail("firewalls.get", 1, FAKE_ERRORS.credentials);
+    await s.t.run((ctx) => s.makeFleet({ firewalls: [SSH_AS_WEB] }).tick(ctx));
+    await s.settle();
+    let row = await s.row(id);
+    expect(row?.updateFailures).toBe(1);
+    expect(row?.updateLease).toBeUndefined();
+    // The read misses: the firewall is gone at the provider.
+    await s.fake.firewalls?.delete({} as never, fw?.providerId as string);
+    await s.advance(UPDATE_GUARD_MS);
+    await s.t.run((ctx) => s.makeFleet({ firewalls: [SSH_AS_WEB] }).tick(ctx));
+    await s.settle();
+    row = await s.row(id);
+    expect(row?.updateFailures).toBe(2);
+    expect(row?.failure).toContain("gone at the provider");
+    expect(row?.updateLease).toBeUndefined();
   });
 
   test("an update whose hold was taken over records nothing; one refused gives the firewall back", async () => {

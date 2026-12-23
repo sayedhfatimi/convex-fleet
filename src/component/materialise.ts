@@ -760,7 +760,7 @@ export const UPDATE_BUSY_WAIT_MS = 30_000;
  * at least `requeueDelay()` and at most `UPDATE_BUSY_WAIT_MS` (a live
  * holder lets go within seconds, a dead one only at `until`).
  */
-function busyWait(until: number): number {
+export function busyWait(until: number): number {
   return Math.min(
     UPDATE_BUSY_WAIT_MS,
     Math.max(requeueDelay(), until - Date.now()),
