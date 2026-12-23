@@ -19,22 +19,54 @@ afterEach(() => {
 
 type Lease = { account: string; holder: string; until: number };
 
+/** An index range read: the index, and each bound as `[op, field, value]`. */
+type Range = { index: string; bounds: [string, string, unknown][] };
+
 /**
- * Records every document `fn`'s handler reads through `ctx.db.query`
- * (what a concurrent write to it would conflict with).
+ * Records what `fn`'s handler reads through `ctx.db.query`: each index
+ * range (what a concurrent write into it conflicts with, whatever a later
+ * `filter` drops) and each document returned.
  */
-function recordReads(fn: unknown): Lease[] {
-  const read: Lease[] = [];
+function recordReads(fn: unknown): { ranges: Range[]; docs: Lease[] } {
+  const ranges: Range[] = [];
+  const docs: Lease[] = [];
   const note = (x: unknown) => {
     for (const d of Array.isArray(x) ? x : [x]) {
-      if (d !== null && typeof d === "object") read.push(d as Lease);
+      if (d !== null && typeof d === "object") docs.push(d as Lease);
     }
   };
+  /** The range builder, recording each bound it is given. */
+  const bounding = (q: object, range: Range): object =>
+    new Proxy(q, {
+      get(target, prop) {
+        const value = Reflect.get(target, prop);
+        if (typeof value !== "function") return value;
+        return (field: string, v: unknown) => {
+          range.bounds.push([String(prop), field, v]);
+          return bounding(value.call(target, field, v), range);
+        };
+      },
+    });
   const wrap = (q: object): object =>
     new Proxy(q, {
       get(target, prop) {
         const value = Reflect.get(target, prop);
         if (typeof value !== "function") return value;
+        if (prop === "withIndex") {
+          return (index: string, build?: (r: object) => object) => {
+            const range: Range = { index, bounds: [] };
+            ranges.push(range);
+            return wrap(
+              value.call(
+                target,
+                index,
+                build === undefined
+                  ? undefined
+                  : (r: object) => build(bounding(r, range)),
+              ),
+            );
+          };
+        }
         return (...args: unknown[]) => {
           const out = value.apply(target, args);
           if (out instanceof Promise) {
@@ -65,7 +97,7 @@ function recordReads(fn: unknown): Lease[] {
     });
     return original({ ...ctx, db }, args);
   });
-  return read;
+  return { ranges, docs };
 }
 
 describe("leases", () => {
@@ -98,10 +130,17 @@ describe("leases", () => {
     await s.inComponent((ctx) =>
       ctx.runMutation(internal.leases.release, { account, holder: "a" }),
     );
-    expect(read.length).toBeGreaterThan(0);
-    expect(read.every((l) => l.account === account && l.holder === "a")).toBe(
-      true,
-    );
+    // Every range it reads is bounded to the holder (a range over the
+    // account, filtered after, would still conflict with every acquire).
+    expect(read.ranges.length).toBeGreaterThan(0);
+    for (const range of read.ranges) {
+      expect(range.bounds).toContainEqual(["eq", "account", account]);
+      expect(range.bounds).toContainEqual(["eq", "holder", "a"]);
+    }
+    expect(read.docs.length).toBeGreaterThan(0);
+    expect(
+      read.docs.every((l) => l.account === account && l.holder === "a"),
+    ).toBe(true);
     const left = (await s.rows("leases")) as unknown as Lease[];
     expect(left.map((l) => `${l.account}/${l.holder}`).sort()).toEqual([
       "main/b",
