@@ -340,6 +340,17 @@ export type AccountDecl = {
    * provider's account.
    */
   gcp?: { network: string; subnetworks?: Record<string, string> };
+  /**
+   * An AWS account's instance metadata options for the servers it
+   * creates. By default a create requires IMDSv2 tokens
+   * (`tokens: "required"`) with a hop limit of 1 (`hopLimit`, 1 to 64), so
+   * a container behind a bridge network can't read the server's user data;
+   * each field set replaces only its own default. Refused on another
+   * provider's account.
+   */
+  aws?: {
+    metadata?: { tokens?: "required" | "optional"; hopLimit?: number };
+  };
 };
 ```
 

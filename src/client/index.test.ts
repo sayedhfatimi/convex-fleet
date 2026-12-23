@@ -159,6 +159,85 @@ describe("Fleet options", () => {
     ).toThrow('account "g": gcp options are { network, subnetworks? }');
   });
 
+  test("aws options are for an AWS account, with known keys and EC2's values", () => {
+    const aws = (value: unknown) =>
+      build({
+        accounts: [{ id: "a", provider: "aws", aws: value as never }],
+        regions: [],
+      });
+    expect(() =>
+      build({
+        accounts: [
+          { id: "hz", provider: "hetzner", aws: { metadata: { hopLimit: 2 } } },
+        ],
+        regions: [],
+      }),
+    ).toThrow('account "hz": aws options are only for an AWS account');
+    // Every field is optional.
+    for (const ok of [
+      {},
+      { metadata: {} },
+      { metadata: { tokens: "required" } },
+      { metadata: { tokens: "optional" } },
+      { metadata: { hopLimit: 1 } },
+      { metadata: { hopLimit: 64 } },
+      { metadata: { tokens: "optional", hopLimit: 2 } },
+    ]) {
+      expect(() => aws(ok)).not.toThrow();
+    }
+    // A simulated AWS account takes them too.
+    expect(() =>
+      build({
+        accounts: [
+          {
+            id: "s",
+            provider: "aws",
+            simulated: true,
+            endpoint: "http://127.0.0.1:9000",
+            aws: { metadata: { hopLimit: 2 } },
+          },
+        ],
+        regions: [],
+      }),
+    ).not.toThrow();
+    // Untyped callers: no object, unknown keys, values EC2 refuses.
+    expect(() => aws(null)).toThrow(
+      'account "a": aws options are { metadata? }',
+    );
+    expect(() => aws("x")).toThrow(
+      'account "a": aws options are { metadata? }',
+    );
+    expect(() => aws({ metadata: null })).toThrow(
+      'account "a": aws.metadata is { tokens?, hopLimit? }',
+    );
+    expect(() => aws({ metadata: [] })).toThrow(
+      'account "a": aws.metadata is { tokens?, hopLimit? }',
+    );
+    expect(() => aws({ metdata: {} })).toThrow(
+      'account "a": aws has no option "metdata"',
+    );
+    expect(() => aws({ metadata: { hoplimit: 2 } })).toThrow(
+      'account "a": aws.metadata has no option "hoplimit"',
+    );
+    for (const tokens of ["Required", "v2", "", null, true]) {
+      expect(() => aws({ metadata: { tokens } })).toThrow(
+        `account "a": aws.metadata.tokens ${JSON.stringify(tokens)} must be "required" or "optional"`,
+      );
+    }
+    // A bigint (Convex's int64) is named, not a JSON.stringify crash.
+    expect(() => aws({ metadata: { hopLimit: 2n } })).toThrow(
+      'account "a": aws.metadata.hopLimit 2n must be an integer from 1 to 64',
+    );
+    expect(() => aws({ metadata: { tokens: 1n } })).toThrow(
+      'account "a": aws.metadata.tokens 1n must be "required" or "optional"',
+    );
+    for (const hopLimit of [0, 65, 1.5, Number.NaN, "2", null, -1]) {
+      expect(() => aws({ metadata: { hopLimit } })).toThrow(
+        `account "a": aws.metadata.hopLimit ${JSON.stringify(hopLimit)} must be an integer from 1 to 64`,
+      );
+    }
+  });
+
   test("the booted URL base is an http(s) URL without a query", () => {
     for (const bootUrlBase of [
       "not a url",

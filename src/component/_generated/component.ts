@@ -31,6 +31,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           account: string;
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -137,6 +143,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -288,6 +300,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -346,6 +364,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -401,6 +425,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -457,6 +487,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           account: string;
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -516,6 +552,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           bootParams?: Record<string, any>;
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -581,6 +623,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -779,6 +827,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           action: "on" | "off" | "reboot";
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -833,6 +887,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -887,6 +947,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
@@ -976,6 +1042,12 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
         {
           config: {
             accounts: Array<{
+              aws?: {
+                metadata?: {
+                  hopLimit?: number;
+                  tokens?: "required" | "optional";
+                };
+              };
               catalog?: { locations?: Array<string>; types?: Array<string> };
               concurrency?: number;
               endpoint?: string;
