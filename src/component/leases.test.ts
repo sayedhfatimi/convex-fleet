@@ -25,7 +25,8 @@ type Range = { index: string; bounds: [string, string, unknown][] };
 /**
  * Records what `fn`'s handler reads through `ctx.db.query`: each index
  * range (what a concurrent write into it conflicts with, whatever a later
- * `filter` drops) and each document returned.
+ * `filter` drops), a query that never names an index as an unbounded
+ * range over the whole table, and each document returned.
  */
 function recordReads(fn: unknown): { ranges: Range[]; docs: Lease[] } {
   const ranges: Range[] = [];
@@ -47,13 +48,16 @@ function recordReads(fn: unknown): { ranges: Range[]; docs: Lease[] } {
         };
       },
     });
-  const wrap = (q: object): object =>
+  /** One `ctx.db.query` chain: whether it has named an index yet. */
+  type Chain = { indexed: boolean; read: boolean };
+  const wrap = (q: object, chain: Chain): object =>
     new Proxy(q, {
       get(target, prop) {
         const value = Reflect.get(target, prop);
         if (typeof value !== "function") return value;
         if (prop === "withIndex") {
           return (index: string, build?: (r: object) => object) => {
+            chain.indexed = true;
             const range: Range = { index, bounds: [] };
             ranges.push(range);
             return wrap(
@@ -64,19 +68,25 @@ function recordReads(fn: unknown): { ranges: Range[]; docs: Lease[] } {
                   ? undefined
                   : (r: object) => build(bounding(r, range)),
               ),
+              chain,
             );
           };
         }
         return (...args: unknown[]) => {
           const out = value.apply(target, args);
           if (out instanceof Promise) {
+            // A chain read without an index scans the whole table.
+            if (!chain.indexed && !chain.read) {
+              chain.read = true;
+              ranges.push({ index: "(none)", bounds: [] });
+            }
             return out.then((x) => {
               note(x);
               return x;
             });
           }
           return out !== null && typeof out === "object" && out !== target
-            ? wrap(out)
+            ? wrap(out, chain)
             : out;
         };
       },
@@ -92,7 +102,8 @@ function recordReads(fn: unknown): { ranges: Range[]; docs: Lease[] } {
         if (prop !== "query" || typeof value !== "function") {
           return typeof value === "function" ? value.bind(target) : value;
         }
-        return (table: string) => wrap(value.call(target, table));
+        return (table: string) =>
+          wrap(value.call(target, table), { indexed: false, read: false });
       },
     });
     return original({ ...ctx, db }, args);
