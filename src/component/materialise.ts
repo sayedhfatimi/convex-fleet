@@ -7,7 +7,7 @@ import type {
   FleetAdapter,
 } from "../providers/types.js";
 import { RETRY_BEHAVIOR } from "../shared/classify.js";
-import { canonical, sha256Hex } from "../shared/hash.js";
+import { base64url, canonical, sha256Hex } from "../shared/hash.js";
 import { newRowToken } from "../shared/tokens.js";
 import {
   type FirewallDecl,
@@ -35,11 +35,13 @@ import {
   createOutcome,
   fresh,
   poolFor,
+  requeueDelay,
   runOwned,
 } from "./calls.js";
 import { accountOf, configByHash, recordConfig } from "./config.js";
 import { describeError } from "./credentials.js";
 import { emit } from "./events.js";
+import { LEASE_MS } from "./leases.js";
 import { lacking } from "./pinning.js";
 
 /**
@@ -751,20 +753,63 @@ export async function recheckFirewall(
 }
 
 /**
- * The rules a firewall row now carries: its `declHash`. A refusal for good
- * of a later declaration (an update that landed after it was refused)
- * stays on the row.
+ * Takes a firewall row for one rules update's call (`updateLease`), so no
+ * other update's call is in flight beside it: two in flight could land at
+ * the provider in one order and be recorded in the other, leaving the row
+ * naming rules the provider doesn't hold. `busy` while another update
+ * holds it (the job queues itself again), `gone` once the row isn't
+ * `created`. A lease past its `until` (its action died) is taken over.
+ */
+export const beginUpdate = internalMutation({
+  args: { ...vJob, holder: v.string() },
+  returns: v.union(v.literal("held"), v.literal("busy"), v.literal("gone")),
+  handler: async (ctx, { rowId, holder }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "created") return "gone";
+    const now = Date.now();
+    const lease = row.updateLease;
+    if (lease !== undefined && lease.holder !== holder && lease.until > now) {
+      return "busy";
+    }
+    await ctx.db.patch(rowId, {
+      updateLease: { holder, until: now + LEASE_MS },
+    });
+    return "held";
+  },
+});
+
+/** Gives a rules update's hold on its row back, its call refused or lost. */
+export const endUpdate = internalMutation({
+  args: { ...vJob, holder: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { rowId, holder }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.updateLease?.holder === holder) {
+      await ctx.db.patch(rowId, { updateLease: undefined });
+    }
+    return null;
+  },
+});
+
+/**
+ * The rules a firewall row now carries: its `declHash`, written by the
+ * update that holds the row (`beginUpdate`), which gives it back. One
+ * whose hold was taken over (it outlived its lease) records nothing: the
+ * update that took it records its own rules. A refusal for good of a
+ * later declaration (an update that landed after it was refused) stays
+ * on the row.
  */
 export const setDeclHash = internalMutation({
-  args: { ...vJob, declHash: v.string() },
+  args: { ...vJob, declHash: v.string(), holder: v.string() },
   returns: v.null(),
-  handler: async (ctx, { rowId, declHash }) => {
+  handler: async (ctx, { rowId, declHash, holder }) => {
     const row = await ctx.db.get(rowId);
-    if (row === null) return null;
+    if (row === null || row.updateLease?.holder !== holder) return null;
     const refused =
       row.refusedDeclHash !== undefined && row.refusedDeclHash !== declHash;
     await ctx.db.patch(rowId, {
       declHash,
+      updateLease: undefined,
       nextCheckAt: undefined,
       updateFailures: undefined,
       updateFailedAt: undefined,
@@ -897,10 +942,31 @@ export const update = internalAction({
           { fleetId: config.fleetId, rowFleetId: row.fleetId },
           "updated",
         );
-        await group.update(actx, providerId, rulesOf(decl), row.location);
+        // One update's call at a time per firewall: what lands last is
+        // what is recorded last.
+        const holder = `${row._id}:${base64url(crypto.getRandomValues(new Uint8Array(9)))}`;
+        const begun = await ctx.runMutation(internal.materialise.beginUpdate, {
+          ...job,
+          holder,
+        });
+        if (begun === "busy") {
+          await requeue(requeueDelay());
+          return;
+        }
+        if (begun === "gone") return;
+        try {
+          await group.update(actx, providerId, rulesOf(decl), row.location);
+        } catch (e) {
+          await ctx.runMutation(internal.materialise.endUpdate, {
+            ...job,
+            holder,
+          });
+          throw e;
+        }
         await ctx.runMutation(internal.materialise.setDeclHash, {
           ...job,
           declHash,
+          holder,
         });
       },
     );
