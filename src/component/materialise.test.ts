@@ -394,7 +394,7 @@ describe("reserved IPs", () => {
     });
   });
 
-  test("an IP attach whose retries run out raises attachFailed; a firewall's does not", async () => {
+  test("an IP attach whose retries run out raises attachFailed; a firewall's raises firewallAttachFailed", async () => {
     // Workpool logs each retried error.
     for (const level of ["log", "info", "warn", "error"] as const) {
       vi.spyOn(console, level).mockImplementation(() => {});
@@ -409,6 +409,16 @@ describe("reserved IPs", () => {
     await s.advance(10 * MINUTE);
     expect((await s.row(id))?.failure).toMatch(/^attach: /);
     expect(script.events.filter((e) => e.type === "attachFailed")).toEqual([]);
+    const fwEvents = script.events.filter(
+      (e) => e.type === "firewallAttachFailed",
+    );
+    expect(fwEvents).toEqual([
+      {
+        type: "firewallAttachFailed",
+        id,
+        reason: expect.stringMatching(/^the attach ran out of retries: /),
+      },
+    ]);
     // The IP step never ran: it follows the firewall step.
     expect(callsOf(s.fake, "reservedIps.attach")).toEqual([]);
 
@@ -424,6 +434,55 @@ describe("reserved IPs", () => {
         reservedIp: ip2,
       }),
     );
+    expect(
+      script.events.filter((e) => e.type === "firewallAttachFailed"),
+    ).toHaveLength(1);
+  });
+
+  test("a firewall attach the provider refuses raises firewallAttachFailed once, and no attachFailed", async () => {
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: { firewalls: [WEB] },
+    });
+    s.fake.fail("firewalls.attach", 1, FAKE_ERRORS.invalid);
+    const id = await s.created({ firewalls: ["web"] });
+    await s.advance(MINUTE);
+    const row = await s.row(id);
+    expect(row?.status).toBe("created");
+    expect(row?.failure).toMatch(/^attach: /);
+    const events = script.events.filter(
+      (e) => e.type === "firewallAttachFailed" || e.type === "attachFailed",
+    );
+    expect(events).toEqual([
+      {
+        type: "firewallAttachFailed",
+        id,
+        reason: String(row?.failure).slice("attach: ".length),
+      },
+    ]);
+  });
+
+  test("a firewall attach canceled raises firewallAttachFailed", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    const id = await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.resources.attachDone, {
+        workId: "w" as never,
+        context: {
+          rowId: id,
+          configHash: fw?.configHash as string,
+          step: "firewalls",
+        },
+        result: { kind: "canceled" },
+      }),
+    );
+    await s.settle();
+    expect(script.events).toContainEqual({
+      type: "firewallAttachFailed",
+      id,
+      reason: "the attach was canceled",
+    });
   });
 });
 

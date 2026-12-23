@@ -51,6 +51,7 @@ import {
 // every function when the sweep was the first module loaded.)
 import { armDeadline, lookUpBooted } from "./boot.js";
 import {
+  type AttachStep,
   CREATING_STUCK_MS,
   enqueueAttach,
   enqueueCopy,
@@ -65,6 +66,7 @@ import {
   fresh,
   ipAfterReady,
   vAttachJob,
+  vAttachStep,
   vCopyJob,
   vJob,
   vPowerAction,
@@ -1049,17 +1051,20 @@ export const markAttached = internalMutation({
 
 /**
  * What a server couldn't take after its create was refused: the server
- * stays `created`, with the reason on its `failure`; a reserved IP's
- * refusal raises `attachFailed`.
+ * stays `created`, with the reason on its `failure`. The step says which
+ * event: a reserved IP's refusal raises `attachFailed`, a firewall's
+ * `firewallAttachFailed`. Without a step (a job queued before 0.6.0), a
+ * reserved IP's row id names the IP's step.
  */
 export const attachFailed = internalMutation({
   args: {
     ...vJob,
     reason: v.string(),
+    step: v.optional(vAttachStep),
     reservedIp: v.optional(v.id("resources")),
   },
   returns: v.null(),
-  handler: async (ctx, { rowId, configHash, reason, reservedIp }) => {
+  handler: async (ctx, { rowId, configHash, reason, step, reservedIp }) => {
     const row = await ctx.db.get(rowId);
     if (row === null) return null;
     await ctx.db.patch(rowId, {
@@ -1067,22 +1072,51 @@ export const attachFailed = internalMutation({
       readFailure: undefined,
     });
     console.warn(`[convex-fleet] attaching to ${rowId} failed: ${reason}`);
-    if (reservedIp !== undefined) {
-      await emit(ctx, await configByHash(ctx, configHash), {
-        type: "attachFailed",
-        id: rowId,
-        reservedIp,
-        reason,
-      });
-    }
+    await emitAttachFailed(
+      ctx,
+      configHash,
+      rowId,
+      step ?? (reservedIp === undefined ? undefined : "reservedIp"),
+      reservedIp,
+      reason,
+    );
     return null;
   },
 });
 
 /**
- * The pool's verdict on an attach: retries that ran out are recorded on
- * the server, never lost, and raise `attachFailed` for the reserved IP's
- * step only.
+ * The event for an attach step that failed on server `id`: a firewall's
+ * raises `firewallAttachFailed`, a reserved IP's `attachFailed` (when the
+ * server still has one).
+ */
+async function emitAttachFailed(
+  ctx: MutationCtx,
+  configHash: string,
+  id: Id<"resources">,
+  step: AttachStep | undefined,
+  reservedIp: Id<"resources"> | undefined,
+  reason: string,
+): Promise<void> {
+  if (step === "firewalls") {
+    await emit(ctx, await configByHash(ctx, configHash), {
+      type: "firewallAttachFailed",
+      id,
+      reason,
+    });
+  } else if (step === "reservedIp" && reservedIp !== undefined) {
+    await emit(ctx, await configByHash(ctx, configHash), {
+      type: "attachFailed",
+      id,
+      reservedIp,
+      reason,
+    });
+  }
+}
+
+/**
+ * The pool's verdict on an attach: retries that ran out (or a cancel) are
+ * recorded on the server, never lost, and raise the step's event
+ * (`emitAttachFailed`).
  */
 export const attachDone = internalMutation({
   args: vOnCompleteArgs(v.object(vAttachJob)),
@@ -1100,14 +1134,14 @@ export const attachDone = internalMutation({
       readFailure: undefined,
     });
     console.warn(`[convex-fleet] attaching to ${row._id} failed: ${reason}`);
-    if (context.step === "reservedIp" && row.reservedIp !== undefined) {
-      await emit(ctx, await configByHash(ctx, context.configHash), {
-        type: "attachFailed",
-        id: row._id,
-        reservedIp: row.reservedIp,
-        reason,
-      });
-    }
+    await emitAttachFailed(
+      ctx,
+      context.configHash,
+      row._id,
+      context.step,
+      row.reservedIp,
+      reason,
+    );
     return null;
   },
 });
