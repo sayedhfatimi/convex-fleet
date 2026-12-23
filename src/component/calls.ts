@@ -1367,6 +1367,137 @@ export const read = internalAction({
 });
 
 // ---------------------------------------------------------------------------
+// Declared objects deleted at the provider
+// ---------------------------------------------------------------------------
+
+/**
+ * A row `ensure` reuses (`claim`'s ready rows): a declared firewall or key
+ * row of fleet `fleetId`, not adopted, `created` with a provider id. Only
+ * such a row is forgotten when its object is confirmed gone
+ * (`forgetMissing`); a protected one too, as the object is gone either way.
+ */
+export function reusedDeclared(
+  row: Doc<"resources">,
+  fleetId: string,
+): boolean {
+  return (
+    (row.kind === "firewall" || row.kind === "sshKey") &&
+    row.group !== undefined &&
+    !row.adopted &&
+    row.fleetId === fleetId &&
+    row.status === "created" &&
+    row.providerId !== undefined
+  );
+}
+
+/**
+ * Reads each declared row's object at the provider; returns the rows the
+ * provider answers `null` for. A row made within `CONSISTENCY_WINDOW_MS`
+ * is not looked up (the provider may not show it yet), and a read that
+ * throws confirms nothing (warned, never rethrown).
+ */
+export async function goneAtProvider(
+  adapter: FleetAdapter,
+  actx: AdapterContext,
+  rows: Doc<"resources">[],
+  secrets: string[],
+): Promise<Doc<"resources">[]> {
+  const gone: Doc<"resources">[] = [];
+  for (const row of rows) {
+    if (row.providerId === undefined || fresh(row)) continue;
+    try {
+      const found = await kindOps(adapter, row.kind).get(
+        actx,
+        row.providerId,
+        row.location,
+      );
+      if (found === null) gone.push(row);
+    } catch (e) {
+      console.warn(
+        `[convex-fleet] looking up ${row.kind} ${row._id} failed, so it is not taken as gone: ${describeError(e, secrets)}`,
+      );
+    }
+  }
+  return gone;
+}
+
+/** Queues the read that confirms a declared row's object is gone (`confirmMissing`). */
+export async function enqueueConfirmMissing(
+  ctx: MutationCtx,
+  row: Doc<"resources">,
+  configHash: string,
+  reason: string,
+): Promise<void> {
+  await poolFor(row.provider).enqueueAction(
+    ctx,
+    internal.calls.confirmMissing,
+    {
+      rowId: row._id,
+      configHash,
+      providerId: row.providerId as string,
+      reason,
+    },
+    { retry: RETRY_BEHAVIOR.read },
+  );
+}
+
+/**
+ * The sweep found a declared firewall or key row's object missing from a
+ * complete listing, which can briefly leave out one that exists: it is
+ * read by its id, and forgotten (`forgetMissing`) only if the provider
+ * answers `null`. A refused read confirms nothing.
+ */
+export const confirmMissing = internalAction({
+  args: { ...vJob, providerId: v.string(), reason: v.string() },
+  returns: v.null(),
+  handler: async (ctx, { providerId, reason, ...job }) => {
+    const loaded = await ctx.runQuery(internal.resources.load, job);
+    if (loaded === null) return null;
+    const { row, config } = loaded;
+    if (!reusedDeclared(row, config.fleetId) || row.providerId !== providerId) {
+      return null;
+    }
+    await runOwned(
+      ctx,
+      config,
+      row,
+      {
+        purpose: "read",
+        op: "read",
+        requeue: (runAfter) =>
+          poolFor(row.provider).enqueueAction(
+            ctx,
+            internal.calls.confirmMissing,
+            { ...job, providerId, reason },
+            { retry: RETRY_BEHAVIOR.read, runAfter },
+          ),
+        onFailure: async (failure) => {
+          console.warn(
+            `[convex-fleet] looking up ${row.kind} ${row._id} failed, so it is not taken as gone: ${failure}`,
+          );
+        },
+      },
+      async (actx, secrets) => {
+        const gone = await goneAtProvider(
+          adapterFor(row.provider),
+          actx,
+          [row],
+          secrets,
+        );
+        if (gone.length > 0) {
+          await ctx.runMutation(internal.resources.forgetMissing, {
+            ...job,
+            providerId,
+            reason,
+          });
+        }
+      },
+    );
+    return null;
+  },
+});
+
+// ---------------------------------------------------------------------------
 // Attach after create
 // ---------------------------------------------------------------------------
 
