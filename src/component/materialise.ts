@@ -797,6 +797,33 @@ export const beginUpdate = internalMutation({
   },
 });
 
+/** Expired update leases one `tick` clears at most; the rest go on later ticks. */
+export const EXPIRED_LEASE_BATCH = 100;
+
+/**
+ * Clears update leases past their `until`, at most `EXPIRED_LEASE_BATCH`,
+ * whatever the row's status or declaration: one left by an update whose
+ * action died (between `beginUpdate` and giving it back) otherwise stays
+ * until a later update of that firewall, and for good on a row none
+ * reaches. Its holder is past an action's time limit, so it records
+ * nothing (`setDeclHash`) whether the lease is cleared or taken over. A
+ * live lease is left to its update.
+ */
+export async function clearExpiredUpdateLeases(
+  ctx: MutationCtx,
+  now: number,
+): Promise<void> {
+  const expired = await ctx.db
+    .query("resources")
+    .withIndex("by_update_lease", (q) =>
+      q.gte("updateLease.until", 0).lte("updateLease.until", now),
+    )
+    .take(EXPIRED_LEASE_BATCH);
+  for (const row of expired) {
+    await ctx.db.patch(row._id, { updateLease: undefined });
+  }
+}
+
 /** Gives a rules update's hold on its row back, its call refused or lost. */
 export const endUpdate = internalMutation({
   args: { ...vJob, holder: v.string() },

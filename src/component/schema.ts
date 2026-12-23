@@ -230,7 +230,9 @@ export default defineSchema({
     // Retention: rows that ended before 0.1.1, which have no clock yet.
     .index("by_status_retained", ["status", "retainedSince"])
     // The sweep: ended rows whose resource it last listed, by when.
-    .index("by_present", ["account", "kind", "presentAt"]),
+    .index("by_present", ["account", "kind", "presentAt"])
+    // `tick`: firewall update leases by when they run out.
+    .index("by_update_lease", ["updateLease.until"]),
 
   /** Synced locations per account. `baseImages`: resolved base images by reference (the per-region AMI cache). */
   catalogLocations: defineTable({
