@@ -110,6 +110,7 @@ Live test: hel1, `cpx02`.
 | A second key with the same public key refused      |            | proven live      |
 | `423 locked` on a delete retried                   |            | unit-tested only |
 | `422 resource_in_use` for a firewall still applied |            | unit-tested only |
+| `422 firewall_already_applied` taken as attached   |            | unit-tested only |
 | A server's `ipv6` as its `/64` network             |            | unit-tested only |
 | The booted URL called by a real server             |            | proven live      |
 | A lost create reply reconciled by token            |            | proven live      |

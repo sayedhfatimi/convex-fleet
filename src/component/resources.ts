@@ -61,10 +61,12 @@ import {
   enqueuePower,
   enqueueRead,
   enqueueRefresh,
+  enqueueRemake,
   enqueueResolve,
   firewallsAfterCreate,
   fresh,
   ipAfterReady,
+  REMAKE_FAILED,
   reusedDeclared,
   vAttachJob,
   vAttachStep,
@@ -1010,6 +1012,23 @@ export async function recordCreated(
     await enqueueUpdate(ctx, after, configHash, true);
   }
   if (row.kind === "server") {
+    // A firewall it lists that went missing while its create was in
+    // flight (a create naming it by tag isn't refused): made again, and
+    // re-attached here too.
+    for (const id of row.firewalls ?? []) {
+      const fw = await ctx.db.get(id);
+      if (
+        fw?.kind === "firewall" &&
+        fw.status === "deleted" &&
+        fw.observed?.missing === true
+      ) {
+        await enqueueRemake(ctx, fw.provider, {
+          rowId: fw._id,
+          configHash,
+          server: rowId,
+        });
+      }
+    }
     const ips = adapterFor(row.provider).capabilities.reservedIps;
     if (row.reservedIp !== undefined && ips && ips.attach === "atCreate") {
       await observeIp(ctx, row.reservedIp, "attached");
@@ -1063,11 +1082,19 @@ export const attachFailed = internalMutation({
     reason: v.string(),
     step: v.optional(vAttachStep),
     reservedIp: v.optional(v.id("resources")),
+    firewall: v.optional(v.id("resources")),
+    replaces: v.optional(v.id("resources")),
   },
   returns: v.null(),
-  handler: async (ctx, { rowId, configHash, reason, step, reservedIp }) => {
+  handler: async (
+    ctx,
+    { rowId, configHash, reason, step, reservedIp, firewall, replaces },
+  ) => {
     const row = await ctx.db.get(rowId);
     if (row === null) return null;
+    if (step === "firewall" && !reattachPending(row, firewall, replaces)) {
+      return null;
+    }
     await ctx.db.patch(rowId, {
       failure: `attach: ${reason}`,
       readFailure: undefined,
@@ -1086,6 +1113,25 @@ export const attachFailed = internalMutation({
 });
 
 /**
+ * Whether a `firewall` step's failure still means something for a server:
+ * it is live, it still lists the missing row (`replaces`, when known), and
+ * doesn't list the firewall made again already (another job's attach of
+ * it landed).
+ */
+function reattachPending(
+  row: Row,
+  firewall: Id<"resources"> | undefined,
+  replaces: Id<"resources"> | undefined,
+) {
+  const listed = row.firewalls ?? [];
+  return (
+    (row.status === "created" || row.status === "booted") &&
+    (replaces === undefined || listed.includes(replaces)) &&
+    (firewall === undefined || !listed.includes(firewall))
+  );
+}
+
+/**
  * The event for an attach step that failed on server `id`: a firewall's
  * raises `firewallAttachFailed`, a reserved IP's `attachFailed` (when the
  * server still has one).
@@ -1098,7 +1144,7 @@ async function emitAttachFailed(
   reservedIp: Id<"resources"> | undefined,
   reason: string,
 ): Promise<void> {
-  if (step === "firewalls") {
+  if (step === "firewalls" || step === "firewall") {
     await emit(ctx, await configByHash(ctx, configHash), {
       type: "firewallAttachFailed",
       id,
@@ -1126,6 +1172,12 @@ export const attachDone = internalMutation({
     if (result.kind === "success") return null;
     const row = await ctx.db.get(context.rowId);
     if (row === null) return null;
+    if (
+      context.step === "firewall" &&
+      !reattachPending(row, context.firewall, context.replaces)
+    ) {
+      return null;
+    }
     const reason =
       result.kind === "failed"
         ? `the attach ran out of retries: ${result.error}`.slice(0, 1000)
@@ -1493,7 +1545,76 @@ export const forgetMissing = internalMutation({
       },
       config,
     );
+    // Servers that list a firewall get it made again and re-attached.
+    if (row.kind === "firewall") {
+      await enqueueRemake(ctx, row.provider, { rowId, configHash });
+    }
     return true;
+  },
+});
+
+/**
+ * One page of an account's servers in `status` whose `firewalls` list
+ * `firewall`: ids only (nothing indexes `firewalls`, so it pages the
+ * account's servers and filters).
+ */
+export const serversListing = internalQuery({
+  args: {
+    account: v.string(),
+    firewall: v.id("resources"),
+    status: v.union(v.literal("created"), v.literal("booted")),
+    cursor: v.union(v.string(), v.null()),
+  },
+  handler: async (ctx, { account, firewall, status, cursor }) => {
+    const page = await ctx.db
+      .query("resources")
+      .withIndex("by_account_kind_status", (q) =>
+        q.eq("account", account).eq("kind", "server").eq("status", status),
+      )
+      .paginate({ numItems: SERVERS_PAGE, cursor });
+    return {
+      ids: page.page
+        .filter((r) => (r.firewalls ?? []).includes(firewall))
+        .map((r) => r._id),
+      isDone: page.isDone,
+      continueCursor: page.continueCursor,
+    };
+  },
+});
+
+/** Servers read per page when finding the ones that list a firewall. */
+const SERVERS_PAGE = 200;
+
+/**
+ * A firewall made again is attached to a server: its row replaces the
+ * missing one in the server's `firewalls`, while the server is still
+ * `created` or `booted`.
+ */
+export const firewallReattached = internalMutation({
+  args: {
+    rowId: v.id("resources"),
+    firewall: v.id("resources"),
+    replaces: v.id("resources"),
+  },
+  returns: v.null(),
+  handler: async (ctx, { rowId, firewall, replaces }) => {
+    const row = await ctx.db.get(rowId);
+    if (row?.status !== "created" && row?.status !== "booted") return null;
+    const listed = row.firewalls ?? [];
+    if (!listed.includes(replaces)) return null;
+    const firewalls: Id<"resources">[] = [];
+    for (const id of listed) {
+      const next = id === replaces ? firewall : id;
+      if (!firewalls.includes(next)) firewalls.push(next);
+    }
+    // A failed re-make's failure goes; any other attach's stays.
+    await ctx.db.patch(rowId, {
+      firewalls,
+      ...(row.failure?.startsWith(`attach: ${REMAKE_FAILED}`)
+        ? { failure: undefined, readFailure: undefined }
+        : {}),
+    });
+    return null;
   },
 });
 

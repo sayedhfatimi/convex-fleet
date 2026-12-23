@@ -1,3 +1,4 @@
+import { isProviderCallError } from "../../shared/classify.js";
 import { carrierFromLabels, nameWithCarrier } from "../../shared/tokens.js";
 import { FleetError } from "../../shared/types.js";
 import type {
@@ -103,9 +104,20 @@ export const firewalls: NonNullable<FleetAdapter["firewalls"]> = {
   },
   async attach(ctx, id, serverId) {
     const body = { apply_to: serverRef(serverId) };
-    await call(ctx, "POST", `${fwPath(id)}/actions/apply_to_resources`, {
-      body,
-    });
+    try {
+      await call(ctx, "POST", `${fwPath(id)}/actions/apply_to_resources`, {
+        body,
+      });
+    } catch (e) {
+      // Documented for this action (API reference, Firewall Actions,
+      // "Apply to Resources"): 422 `firewall_already_applied`, "Firewall is
+      // already applied to resource". An attach retried after its reply
+      // was lost lands here: it is done. Unverified live.
+      if (isProviderCallError(e) && e.code === "firewall_already_applied") {
+        return;
+      }
+      throw e;
+    }
   },
   async detach(ctx, id, serverId) {
     const body = { remove_from: serverRef(serverId) };
