@@ -1,7 +1,8 @@
 /// <reference types="vite/client" />
+import { setImmediate as realImmediate } from "node:timers";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script } from "../../test/app/script.js";
-import { HOUR, MINUTE, NOW, setup } from "../../test/harness.js";
+import { HOUR, MINUTE, NOW, SECOND, setup } from "../../test/harness.js";
 import type { Fleet } from "../client/index.js";
 import { FAKE_ERRORS, type FakeCall } from "../providers/fake.js";
 import { GCP_CAPABILITIES } from "../providers/gcp/capabilities.js";
@@ -12,7 +13,9 @@ import type {
   FleetOptions,
 } from "../shared/types.js";
 import { internal } from "./_generated/api.js";
+import { LEASE_MS } from "./leases.js";
 import {
+  firewallHash,
   UPDATE_BACKOFF_MAX_MS,
   UPDATE_FAILURES_STALE_MS,
   UPDATE_GUARD_MS,
@@ -66,6 +69,12 @@ const WEB: FirewallDecl = {
   inbound: [{ protocol: "tcp", ports: "22", sources: ["0.0.0.0/0"] }],
 };
 
+/** Other rules under WEB's name. */
+const SSH_AS_WEB: FirewallDecl = {
+  name: "web",
+  inbound: [{ protocol: "tcp", ports: "22", sources: ["10.0.0.0/8"] }],
+};
+
 const SSH: FirewallDecl = {
   name: "ssh",
   inbound: [{ protocol: "tcp", ports: "22", sources: ["10.0.0.0/8"] }],
@@ -110,6 +119,44 @@ const HETZNER_FIREWALLS = {
     denyAllOutbound: false,
   },
 };
+
+type FirewallUpdate = NonNullable<Setup["fake"]["firewalls"]>["update"];
+type UpdateArgs = Parameters<FirewallUpdate>;
+
+/**
+ * Wraps the fake's `firewalls.update` for one test: `before` runs as the
+ * call reaches the fake, `after` once it has taken effect, before it
+ * returns. Both are awaited, so a test can hold one update in flight
+ * while another runs.
+ */
+function holdUpdates(
+  s: Setup,
+  hooks: {
+    before?: (...args: UpdateArgs) => Promise<void>;
+    after?: (...args: UpdateArgs) => Promise<void>;
+  },
+) {
+  const group = s.fake.firewalls;
+  if (!group) throw new Error("the fake has no firewalls");
+  const update = group.update;
+  group.update = async (...args) => {
+    await hooks.before?.(...args);
+    await update(...args);
+    await hooks.after?.(...args);
+  };
+}
+
+/**
+ * Waits for `done`, giving the other jobs in flight a turn between checks
+ * (a real macrotask: the fake timers would not let them run), up to
+ * `turns` times; then goes on whether it is done or not, as another job
+ * may never get there (it queued itself again instead).
+ */
+async function waitUntil(done: () => boolean | Promise<boolean>, turns = 100) {
+  for (let i = 0; i < turns && !(await done()); i++) {
+    await new Promise((r) => realImmediate(r));
+  }
+}
 
 const KEY_A = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeyA ops@a";
 const KEY_B = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIkeyB ops@b";
@@ -518,6 +565,134 @@ describe("declared firewalls and key sets", () => {
     await s.t.run((ctx) => third.tick(ctx));
     await s.settle();
     expect(sent()).toEqual(["443", "8443"]);
+  });
+
+  test("two updates in flight at once never leave the row claiming rules the provider doesn't hold", async () => {
+    // The first refusal of outbound [] drops the egress update's guard
+    // while that update is still queued, so the next rules pushed queue a
+    // second update beside it.
+    const s = setup({
+      capabilities: HETZNER_FIREWALLS,
+      options: { firewalls: [WEB] },
+    });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    const egress: FirewallDecl = {
+      ...WEB,
+      outbound: [{ protocol: "tcp", ports: "443", sources: ["0.0.0.0/0"] }],
+    };
+    const latest: FirewallDecl = {
+      name: "web",
+      inbound: [{ protocol: "tcp", ports: "8443", sources: ["0.0.0.0/0"] }],
+    };
+    const latestFleet = s.makeFleet({ firewalls: [latest] });
+    await s.t.run((ctx) => s.makeFleet({ firewalls: [egress] }).tick(ctx));
+    await s.t.run((ctx) =>
+      s.makeFleet({ firewalls: [{ ...WEB, outbound: [] }] }).tick(ctx),
+    );
+    await s.t.run((ctx) => latestFleet.tick(ctx));
+    const egressHash = await firewallHash(egress);
+    // The worst order: the latest rules land at the provider, then the
+    // egress rules land over them and are recorded, then the latest
+    // rules are recorded.
+    let latestLanded = false;
+    const isEgress = (rules: UpdateArgs[2]) => rules.outbound !== undefined;
+    holdUpdates(s, {
+      before: async (_ctx, _id, rules) => {
+        if (isEgress(rules)) await waitUntil(() => latestLanded);
+      },
+      after: async (_ctx, _id, rules) => {
+        if (isEgress(rules)) return;
+        latestLanded = true;
+        await waitUntil(async () => (await s.row(id))?.declHash === egressHash);
+      },
+    });
+    await s.settle();
+    const held = () => s.fake.resources("firewall")[0];
+    const rulesOfRow = async () => {
+      const declHash = (await s.row(id))?.declHash;
+      return declHash === egressHash ? egress.inbound : latest.inbound;
+    };
+    // Whatever order they ran in, the row names the rules the provider
+    // holds.
+    expect(held()?.inbound).toEqual(await rulesOfRow());
+    // And the rules the app goes on pushing end up at the provider.
+    for (let i = 0; i < 3; i++) {
+      await s.advance(MINUTE);
+      await s.t.run((ctx) => latestFleet.tick(ctx));
+      await s.settle();
+    }
+    expect(held()?.inbound).toEqual(latest.inbound);
+    expect(held()?.outbound).toBeUndefined();
+    const after = await s.row(id);
+    expect(after?.declHash).toEqual(await firewallHash(latest));
+  });
+
+  test("an update waits while another holds the firewall, and takes it over once that one's lease is past", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    // An update whose action died mid-call still holds the row, for ten
+    // more seconds.
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        updateLease: { holder: "dead", until: Date.now() + 10 * SECOND },
+      }),
+    );
+    const next = s.makeFleet({ firewalls: [SSH_AS_WEB] });
+    await s.t.run((ctx) => next.tick(ctx));
+    await s.settle(5 * SECOND);
+    expect(callsOf(s.fake, "firewalls.update")).toEqual([]);
+    expect((await s.row(id))?.declHash).toEqual(fw?.declHash);
+    await s.advance(10 * SECOND);
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(1);
+    expect(s.fake.resources("firewall")[0]?.inbound).toEqual(
+      SSH_AS_WEB.inbound,
+    );
+    const after = await s.row(id);
+    expect(after?.declHash).toEqual(await firewallHash(SSH_AS_WEB));
+    expect(after?.updateLease).toBeUndefined();
+  });
+
+  test("an update whose hold was taken over records nothing; one refused gives the firewall back", async () => {
+    const s = setup({ options: { firewalls: [WEB] } });
+    await s.created({ firewalls: ["web"] });
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    const id = fw?._id as string;
+    const job = { rowId: id, configHash: fw?.configHash as string };
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, {
+        updateLease: { holder: "later", until: Date.now() + LEASE_MS },
+      }),
+    );
+    await s.inComponent((ctx) =>
+      ctx.runMutation(internal.materialise.setDeclHash, {
+        ...job,
+        declHash: "outlived",
+        holder: "earlier",
+      }),
+    );
+    expect(await s.row(id)).toMatchObject({
+      declHash: fw?.declHash,
+      updateLease: { holder: "later" },
+    });
+    await s.inComponent((ctx) => ctx.db.patch(id, { updateLease: undefined }));
+    // A refused call gives the row back: the next update goes out as
+    // soon as its backoff is over, not once the lease runs out.
+    s.fake.fail("firewalls.update", 1, FAKE_ERRORS.credentials);
+    const next = s.makeFleet({ firewalls: [SSH_AS_WEB] });
+    await s.t.run((ctx) => next.tick(ctx));
+    await s.settle();
+    const refused = await s.row(id);
+    expect(refused?.updateFailures).toBe(1);
+    expect(refused?.updateLease).toBeUndefined();
+    await s.advance(UPDATE_GUARD_MS);
+    await s.t.run((ctx) => next.tick(ctx));
+    await s.settle();
+    expect(callsOf(s.fake, "firewalls.update")).toHaveLength(2);
+    expect((await s.row(id))?.declHash).toEqual(await firewallHash(SSH_AS_WEB));
   });
 
   test("a firewall resolved from unknown gets the declared rules", async () => {

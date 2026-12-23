@@ -60,6 +60,15 @@ export default defineSchema({
      * declaration came between (two app versions ticking in a rollout).
      */
     reportedDeclHashes: v.optional(v.array(v.string())),
+    /**
+     * The firewall rules update whose call is in flight (`beginUpdate`):
+     * one at a time, so the rules the row records (`declHash`) are the
+     * ones the provider took last. Held until `until`, past an action's
+     * time limit, so one whose action died holds it no longer.
+     */
+    updateLease: v.optional(
+      v.object({ holder: v.string(), until: v.number() }),
+    ),
     region: v.optional(v.string()),
     providerId: v.optional(v.string()),
     ip: v.optional(v.string()),
