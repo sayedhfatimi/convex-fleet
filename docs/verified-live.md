@@ -52,7 +52,9 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - Canonical's image names for Ubuntu 22.04, and `DescribeImages` paging;
   - the catalog for a key limited to one region (a 0.1.x follow-up: read in the account's region);
   - an Elastic IP listing only a network interface, whose refusal now comes back once the retries run out (unit-tested; live retest pending);
-  - the instance metadata options every create sends since 0.7.0 (`HttpTokens=required`, hop limit 1, `HttpEndpoint=enabled`, or the account's `aws.metadata`), and the boot script running under them, cloud-init reading user data with a token and the server reaching `booted`: unit-tested only. So is a create with `tokens: "optional"` refused by IMDSv2 enforcement (`UnsupportedOperation`, classed `validation` from AWS's documentation).
+  - the instance metadata options every create sends since 0.7.0 (`HttpTokens=required`, hop limit 1, `HttpEndpoint=enabled`, or the account's `aws.metadata`): unit-tested only, the tests showing only that the three parameters are sent;
+  - the boot script running under them, cloud-init reading user data with a token and the server reaching `booted`: untested until a live run;
+  - a create with `tokens: "optional"` refused by IMDSv2 enforcement (`UnsupportedOperation`): classed `validation` on the assumption that EC2 answers it with a 400 (the status fallback; AWS documents no status for it), unverified.
 - **Vultr:**
   - the stock signal (`stock`) and prices against the pricing page (`prices`: the page refused an automated read);
   - the reserved IP and image carriers (`carriers.reservedIp`, `carriers.image`), not checked live;
