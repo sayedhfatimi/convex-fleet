@@ -231,11 +231,39 @@ describe("Fleet options", () => {
     expect(() => aws({ metadata: { tokens: 1n } })).toThrow(
       'account "a": aws.metadata.tokens 1n must be "required" or "optional"',
     );
-    for (const hopLimit of [0, 65, 1.5, Number.NaN, "2", null, -1]) {
+    for (const [hopLimit, shown] of [
+      [0, "0"],
+      [65, "65"],
+      [1.5, "1.5"],
+      ["2", '"2"'],
+      [null, "null"],
+      [-1, "-1"],
+      // Values JSON can't show are named as they are.
+      [Number.NaN, "NaN"],
+      [Number.POSITIVE_INFINITY, "Infinity"],
+    ] as const) {
       expect(() => aws({ metadata: { hopLimit } })).toThrow(
-        `account "a": aws.metadata.hopLimit ${JSON.stringify(hopLimit)} must be an integer from 1 to 64`,
+        `account "a": aws.metadata.hopLimit ${shown} must be an integer from 1 to 64`,
       );
     }
+    expect(() => aws({ metadata: { tokens: Symbol("v2") } })).toThrow(
+      'account "a": aws.metadata.tokens Symbol(v2) must be "required" or "optional"',
+    );
+    expect(() => aws({ metadata: { tokens: () => "required" } })).toThrow(
+      'account "a": aws.metadata.tokens a function must be "required" or "optional"',
+    );
+    // Only plain objects: anything else would pass here and fail later, at
+    // the component's first call.
+    for (const value of [new Date(0), new Map(), Object.create({})]) {
+      expect(() => aws(value)).toThrow(
+        'account "a": aws options are { metadata? }',
+      );
+      expect(() => aws({ metadata: value })).toThrow(
+        'account "a": aws.metadata is { tokens?, hopLimit? }',
+      );
+    }
+    const bare = Object.assign(Object.create(null), { hopLimit: 2 });
+    expect(() => aws({ metadata: bare })).not.toThrow();
   });
 
   test("the booted URL base is an http(s) URL without a query", () => {

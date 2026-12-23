@@ -413,8 +413,13 @@ function validateAws(
   if (a.provider !== "aws") {
     invalid(`account "${a.id}": aws options are only for an AWS account`);
   }
-  const plain = (x: unknown) =>
-    typeof x === "object" && x !== null && !Array.isArray(x);
+  // A plain object only: a Date or a Map would pass here and be refused
+  // later, at the component's first call.
+  const plain = (x: unknown) => {
+    if (typeof x !== "object" || x === null) return false;
+    const proto = Object.getPrototypeOf(x);
+    return proto === Object.prototype || proto === null;
+  };
   const onlyKeys = (x: object, where: string, keys: string[]) => {
     for (const key of Object.keys(x)) {
       if (!keys.includes(key)) {
@@ -422,9 +427,15 @@ function validateAws(
       }
     }
   };
-  // A value as the message shows it: a bigint can't go through JSON.
-  const shown = (x: unknown) =>
-    typeof x === "bigint" ? `${x}n` : JSON.stringify(x);
+  // A value as the message shows it: JSON where it shows the value
+  // faithfully, as written otherwise (a bigint, NaN, a symbol).
+  const shown = (x: unknown) => {
+    if (typeof x === "bigint") return `${x}n`;
+    if (typeof x === "function") return "a function";
+    if (typeof x === "number" && !Number.isFinite(x)) return String(x);
+    if (typeof x === "symbol") return String(x);
+    return JSON.stringify(x);
+  };
   if (!plain(aws)) invalid(`account "${a.id}": aws options are { metadata? }`);
   onlyKeys(aws, "aws", ["metadata"]);
   const metadata: unknown = aws.metadata;
