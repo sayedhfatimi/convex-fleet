@@ -37,6 +37,7 @@ import {
   type ProviderCredentials,
   type ProviderName,
   type QueryOrAction,
+  type RefreshOutcome,
   type ResourceInfo,
   type ResourceKind,
   type ResourceStatus,
@@ -81,6 +82,7 @@ export type {
   ProviderName,
   QueryOrAction,
   QuotaHeadroom,
+  RefreshOutcome,
   RegionCandidate,
   RegionDecl,
   ResourceInfo,
@@ -113,6 +115,7 @@ export {
   vAvailability,
   vCatalogView,
   vFleetEvent,
+  vRefreshOutcome,
   vResourceInfo,
   vSweepReport,
   vUsagePage,
@@ -659,8 +662,8 @@ export class Fleet {
    * Throws `NOT_FOUND` for an unknown id, and `CAPABILITY` where the row's
    * adapter can't read its kind (never on a built-in adapter).
    */
-  async refresh(ctx: RunMutationCtx, id: string): Promise<void> {
-    await asMutation(ctx).runMutation(this.component.resources.refresh, {
+  async refresh(ctx: RunMutationCtx, id: string): Promise<RefreshOutcome> {
+    return await asMutation(ctx).runMutation(this.component.resources.refresh, {
       config: await this.config(),
       id,
     });

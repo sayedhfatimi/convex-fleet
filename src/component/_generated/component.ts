@@ -878,7 +878,7 @@ export type ComponentApi<Name extends string | undefined = string | undefined> =
           };
           id: string;
         },
-        null,
+        "queued" | "alreadyQueued" | "nothingToRead" | "otherFleet",
         Name
       >;
       snapshot: FunctionReference<

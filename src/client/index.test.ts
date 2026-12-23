@@ -795,6 +795,7 @@ describe("the client's exports", () => {
         "vAvailability",
         "vCatalogView",
         "vFleetEvent",
+        "vRefreshOutcome",
         "vResourceInfo",
         "vSweepReport",
         "vUsagePage",

@@ -102,7 +102,7 @@ export const euServers = internalQuery({
 ## `refresh`
 
 ```ts
-refresh(ctx: MutationCtx | ActionCtx, id: string): Promise<void>;
+refresh(ctx: MutationCtx | ActionCtx, id: string): Promise<RefreshOutcome>;
 ```
 
 Queues a provider read of one resource and returns at once: a "refresh" button, or a resync after the app's backend slept. It works from a mutation or an action.
@@ -112,7 +112,7 @@ Queues a provider read of one resource and returns at once: a "refresh" button, 
 - `ctx` (`MutationCtx | ActionCtx`), required.
 - `id` (`string`), required. Any row's id; a region create's first id is followed to its latest attempt.
 
-**Returns:** `Promise<void>`, once the read is queued (or nothing is due).
+**Returns:** `Promise<RefreshOutcome>` ([`RefreshOutcome`](types.md#refreshoutcome)), once the read is queued or nothing is due: what it did.
 
 **Errors:**
 

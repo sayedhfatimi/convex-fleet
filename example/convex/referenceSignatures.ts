@@ -19,6 +19,7 @@ import type {
   ProviderCredentials,
   ProviderName,
   QueryOrAction,
+  RefreshOutcome,
   ResourceInfo,
   SnapshotInput,
   SweepReport,
@@ -48,7 +49,7 @@ interface FleetMethods {
   copy(ctx: MutationCtx | ActionCtx, input: { image: string; location: string }): Promise<string>;
   get(ctx: QueryCtx | MutationCtx | ActionCtx, id: string): Promise<ResourceInfo | null>;
   list(ctx: QueryCtx | MutationCtx | ActionCtx, input: ListInput): Promise<ListResult>;
-  refresh(ctx: MutationCtx | ActionCtx, id: string): Promise<void>;
+  refresh(ctx: MutationCtx | ActionCtx, id: string): Promise<RefreshOutcome>;
   usage(ctx: ActionCtx, input: UsageQuery): Promise<UsageReport>;
   usagePage(ctx: QueryCtx | MutationCtx | ActionCtx, input: UsageQuery & { cursor?: UsageCursor }): Promise<UsagePage>;
   bootedHandler(): PublicHttpAction;
