@@ -52,8 +52,7 @@ What the live tests of 2026-12-10 left to the suites, for the next round. It cov
   - Canonical's image names for Ubuntu 22.04, and `DescribeImages` paging;
   - the catalog for a key limited to one region (a 0.1.x follow-up: read in the account's region);
   - an Elastic IP listing only a network interface, whose refusal now comes back once the retries run out (unit-tested; live retest pending);
-  - the instance metadata options every create sends since 0.7.0 (`HttpTokens=required`, hop limit 1, `HttpEndpoint=enabled`, or the account's `aws.metadata`): unit-tested only, the tests showing only that the three parameters are sent;
-  - the boot script running under them, cloud-init reading user data with a token and the server reaching `booted`: untested until a live run;
+  - an account's `aws.metadata` opt-outs (`tokens: "optional"`, a `hopLimit` above 1): unit-tested only, the tests showing only that the parameters are sent (the defaults were [proven live](#aws-results-eu-central-1-t4gnano) on 2026-12-23);
   - a create with `tokens: "optional"` refused by IMDSv2 enforcement (`UnsupportedOperation`): classed `validation` on the assumption that EC2 answers it with a 400 (the status fallback; AWS documents no status for it), unverified.
 - **Vultr:**
   - the stock signal (`stock`) and prices against the pricing page (`prices`: the page refused an automated read);
@@ -226,11 +225,15 @@ Found:
 | `CreateImage`, then `DeregisterImage` with its snapshots |              | proven live      | no AMI and no EBS snapshot left in either region                                                                                                                                                                        |
 | The catalog sync, with its us-east-1 reads allowed       |              | proven live      | `DescribeRegions` and `DescribeInstanceTypes` read in us-east-1, then offerings and the Price List                                                                                                                      |
 | The booted URL called by a real server                   |              | proven live      | the boot script ran and the row moved to `booted`                                                                                                                                                                       |
+| The instance metadata defaults (0.7.0)                   |              | proven live      | 2026-12-23, an account with no `aws` field: `HttpTokens: required`, hop limit 1, `HttpEndpoint: enabled` on the instance, over the image's `ImdsSupport: v2.0`                                                          |
+| The boot script under them                               |              | proven live      | 2026-12-23: cloud-init on Ubuntu 24.04 (arm64) read its user data under IMDSv2 at hop limit 1, and the row reached `booted` 22 s after the create                                                                       |
 | A lost create reply reconciled by token                  |              | proven live      | an `unknown` row found its server by token on the next `tick`, then was deleted                                                                                                                                         |
 | The sweep keeps to its own fleet                         |              | proven live      | planted orphans deleted; another fleet's firewall and other apps' objects only reported                                                                                                                                 |
 | Adoption                                                 |              | unit-tested only | never run live                                                                                                                                                                                                          |
 | Protection                                               |              | unit-tested only | never run live                                                                                                                                                                                                          |
 | Usage against real billing                               |              | unit-tested only | never run live                                                                                                                                                                                                          |
+
+The two instance metadata rows ran on 2026-12-23, on the same deployment and AWS account, with a throwaway IAM user limited to eu-central-1; their evidence is [`test/live/results/2026-12-23-aws-0.7.0.md`](https://github.com/sayedhfatimi/convex-fleet/blob/main/test/live/results/2026-12-23-aws-0.7.0.md).
 
 Also not proven live:
 
