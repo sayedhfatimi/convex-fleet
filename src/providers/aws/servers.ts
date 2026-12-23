@@ -126,13 +126,29 @@ export async function describeInstance(
   return instanceItems(doc).find((i) => xmlChildText(i, "instanceId") === id);
 }
 
+/** A create's instance metadata options, as EC2 names their values. */
+type Metadata = { tokens: "required" | "optional"; hopLimit: number };
+
+/**
+ * The instance metadata options a create sends: the account's, each field
+ * it leaves out at its default (IMDSv2 tokens required, a hop limit of 1),
+ * and the defaults where the context declares no account.
+ */
+function metadataOptions(ctx: AdapterContext): Metadata {
+  const m = ctx.account?.aws?.metadata;
+  return { tokens: m?.tokens ?? "required", hopLimit: m?.hopLimit ?? 1 };
+}
+
 /**
  * The validated RunInstances parameters. Everything that can be refused is
  * refused here, before any request: what the adapter does not declare
  * (`CAPABILITY`), more than one key pair or a bad carrier (`VALIDATION`),
  * and a boot script over 16 KB (`BOOT_SCRIPT_TOO_LARGE`).
  */
-function runParams(i: CreateServerInput): {
+function runParams(
+  i: CreateServerInput,
+  metadata: Metadata,
+): {
   params: Params;
   secrets: string[];
   tags: Record<string, string>;
@@ -159,6 +175,13 @@ function runParams(i: CreateServerInput): {
   const [keyName] = i.sshKeys.providerIds;
   if (keyName !== undefined) params.push(["KeyName", keyName]);
   params.push(...listParams("SecurityGroupId", i.firewallIds));
+  // Sent every time, so neither the account's defaults nor the image's
+  // decide; the endpoint stays on, as the boot script is read through it.
+  params.push(
+    ["MetadataOptions.HttpTokens", metadata.tokens],
+    ["MetadataOptions.HttpPutResponseHopLimit", String(metadata.hopLimit)],
+    ["MetadataOptions.HttpEndpoint", "enabled"],
+  );
   const secrets: string[] = [];
   if (i.bootScript !== undefined) {
     const encoded = encodeBootScript(i.bootScript, AWS_CAPABILITIES.bootScript);
@@ -196,7 +219,7 @@ export async function createCarrierTags(
 export const servers: FleetAdapter["servers"] = {
   async create(ctx, i) {
     const region = regionOf(i.location, "servers");
-    const { params, secrets, tags } = runParams(i);
+    const { params, secrets, tags } = runParams(i, metadataOptions(ctx));
     const doc = await ec2(ctx, region, "RunInstances", params, secrets);
     const [item] = xmlItems(doc, "instancesSet");
     const server = item === undefined ? null : parseInstance(item, region);
