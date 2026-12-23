@@ -71,6 +71,18 @@ export const vAccountDecl = v.object({
       subnetworks: v.optional(v.record(v.string(), v.string())),
     }),
   ),
+  aws: v.optional(
+    v.object({
+      metadata: v.optional(
+        v.object({
+          tokens: v.optional(
+            v.union(v.literal("required"), v.literal("optional")),
+          ),
+          hopLimit: v.optional(v.number()),
+        }),
+      ),
+    }),
+  ),
 });
 
 export const vRegionCandidate = v.object({

@@ -333,6 +333,18 @@ describe("validators mirror the types", () => {
     expectTypeOf<AccountDecl["gcp"]>().toEqualTypeOf<
       { network: string; subnetworks?: Record<string, string> } | undefined
     >();
+    expectTypeOf<AccountDecl["aws"]>().toEqualTypeOf<
+      | {
+          metadata?: { tokens?: "required" | "optional"; hopLimit?: number };
+        }
+      | undefined
+    >();
+    // AWS's options are optional, so a 0.6.x declaration still fits.
+    expectTypeOf({
+      id: "a",
+      provider: "aws",
+      concurrency: 2,
+    } as const).toExtend<AccountDecl>();
     // GCP's options are optional, so a 0.2.x declaration still fits.
     expectTypeOf({
       id: "g",

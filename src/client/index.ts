@@ -401,6 +401,59 @@ function validateGcp(
   }
 }
 
+/**
+ * An account's `aws` options: an AWS account's only, no key but
+ * `metadata` (and in it, `tokens` and `hopLimit`), `tokens` one of EC2's
+ * two values and `hopLimit` an integer in EC2's range, 1 to 64.
+ */
+function validateAws(
+  a: FleetOptions["accounts"][number],
+  aws: NonNullable<FleetOptions["accounts"][number]["aws"]>,
+): void {
+  if (a.provider !== "aws") {
+    invalid(`account "${a.id}": aws options are only for an AWS account`);
+  }
+  const plain = (x: unknown) =>
+    typeof x === "object" && x !== null && !Array.isArray(x);
+  const onlyKeys = (x: object, where: string, keys: string[]) => {
+    for (const key of Object.keys(x)) {
+      if (!keys.includes(key)) {
+        invalid(`account "${a.id}": ${where} has no option "${key}"`);
+      }
+    }
+  };
+  // A value as the message shows it: a bigint can't go through JSON.
+  const shown = (x: unknown) =>
+    typeof x === "bigint" ? `${x}n` : JSON.stringify(x);
+  if (!plain(aws)) invalid(`account "${a.id}": aws options are { metadata? }`);
+  onlyKeys(aws, "aws", ["metadata"]);
+  const metadata: unknown = aws.metadata;
+  if (metadata === undefined) return;
+  if (!plain(metadata)) {
+    invalid(`account "${a.id}": aws.metadata is { tokens?, hopLimit? }`);
+  }
+  const m = metadata as Record<string, unknown>;
+  onlyKeys(m, "aws.metadata", ["tokens", "hopLimit"]);
+  if (
+    m.tokens !== undefined &&
+    m.tokens !== "required" &&
+    m.tokens !== "optional"
+  ) {
+    invalid(
+      `account "${a.id}": aws.metadata.tokens ${shown(m.tokens)} must be "required" or "optional"`,
+    );
+  }
+  const hop = m.hopLimit;
+  if (
+    hop !== undefined &&
+    !(typeof hop === "number" && Number.isInteger(hop) && hop >= 1 && hop <= 64)
+  ) {
+    invalid(
+      `account "${a.id}": aws.metadata.hopLimit ${shown(hop)} must be an integer from 1 to 64`,
+    );
+  }
+}
+
 /** A type filter entry: a name, or a prefix ending in one `*`. */
 const TYPE_FILTER = /^[^*]+\*?$/;
 
@@ -408,7 +461,7 @@ const TYPE_FILTER = /^[^*]+\*?$/;
  * Checks the app's options once, at construction: the fleet id's format
  * (an empty one is left for the component to refuse at create and delete),
  * unique names, region candidates naming declared accounts, catalog filters,
- * concurrency caps, GCP options, the booted URL base and durations.
+ * concurrency caps, GCP and AWS options, the booted URL base and durations.
  */
 function validateOptions(o: FleetOptions): void {
   if (o.fleetId !== "") assertFleetId(o.fleetId);
@@ -441,6 +494,7 @@ function validateOptions(o: FleetOptions): void {
     const problem = accountEndpointProblem(a);
     if (problem !== null) invalid(`account "${a.id}": ${problem}`);
     if (a.gcp !== undefined) validateGcp(a, a.gcp);
+    if (a.aws !== undefined) validateAws(a, a.aws);
   }
   const accounts = new Set(o.accounts.map((a) => a.id));
   for (const [id, url] of Object.entries(o.testEndpoints ?? {})) {
