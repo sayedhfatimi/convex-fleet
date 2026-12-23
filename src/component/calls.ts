@@ -821,6 +821,29 @@ async function create(
     } else {
       await fail(outcome.failed);
     }
+    if (!("ambiguous" in outcome) && outcome.cls === "notFound") {
+      // A declared firewall or key the create named may be gone at the
+      // provider: each is looked up, and one it answers `null` for is
+      // forgotten, so the next create makes it afresh. Only once the
+      // refusal is recorded (a not-found never fails over), so nothing
+      // here can leave the create to be taken as ambiguous.
+      const named = [
+        ...(caps.firewalls && caps.firewalls.attach !== "afterCreate"
+          ? prepared.firewallRows
+          : []),
+        ...prepared.keyRows,
+      ];
+      try {
+        await forgetGone(ctx, config, adapter, actx, secrets, named, {
+          configHash: job.configHash,
+          reason: outcome.failed,
+        });
+      } catch (err) {
+        console.warn(
+          `[convex-fleet] looking up the declared objects of ${row._id} failed: ${describeError(err, secrets)}`,
+        );
+      }
+    }
     return;
   }
 
@@ -1419,6 +1442,35 @@ export async function goneAtProvider(
     }
   }
   return gone;
+}
+
+/**
+ * Of the declared rows `ids` (a create's firewalls and keys), forgets each
+ * whose object the provider no longer has (`goneAtProvider`, then
+ * `forgetMissing`), with `reason` on its `failure`.
+ */
+async function forgetGone(
+  ctx: ActionCtx,
+  config: FleetConfig,
+  adapter: FleetAdapter,
+  actx: AdapterContext,
+  secrets: string[],
+  ids: Id<"resources">[],
+  a: { configHash: string; reason: string },
+): Promise<void> {
+  const rows: Doc<"resources">[] = [];
+  for (const id of ids) {
+    const row = await ctx.runQuery(internal.resources.loadRow, { id });
+    if (row !== null && reusedDeclared(row, config.fleetId)) rows.push(row);
+  }
+  for (const row of await goneAtProvider(adapter, actx, rows, secrets)) {
+    await ctx.runMutation(internal.resources.forgetMissing, {
+      rowId: row._id,
+      configHash: a.configHash,
+      providerId: row.providerId as string,
+      reason: a.reason,
+    });
+  }
 }
 
 /** Queues the read that confirms a declared row's object is gone (`confirmMissing`). */

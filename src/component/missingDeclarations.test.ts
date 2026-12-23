@@ -271,3 +271,162 @@ describe("forgetting a declared row", () => {
     expect(statusEvents(m.firewall)).toHaveLength(1);
   });
 });
+
+describe("a create refused because a declared firewall or key is gone", () => {
+  test("the dead rows go deleted; the create fails; the next one makes them afresh", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    await s.fake.sshKeys?.delete(NOTHING, m.keyId);
+    const refused = await s.created({
+      name: "web-2",
+      firewalls: ["web"],
+      keySets: ["ops"],
+    });
+    const failed = await s.row(refused);
+    expect(failed?.status).toBe("failed");
+    expect(failed?.failure).toMatch(/^notFound: /);
+    for (const id of [m.firewall, m.key]) {
+      expect(await s.row(id)).toMatchObject({
+        status: "deleted",
+        failure: failed?.failure,
+        observed: { missing: true },
+      });
+      expect(statusEvents(id)).toContainEqual({
+        type: "status",
+        id,
+        status: "deleted",
+        previous: "created",
+      });
+    }
+    const next = await s.created({
+      name: "web-3",
+      firewalls: ["web"],
+      keySets: ["ops"],
+    });
+    expect((await s.row(next))?.status).toBe("created");
+    expect(s.fake.resources("firewall")).toHaveLength(1);
+    expect(s.fake.resources("sshKey")).toHaveLength(1);
+  });
+
+  test("the create is failed before anything is looked up", async () => {
+    // So a lookup or a forget that throws (or the action's time limit)
+    // can't leave a refused create to be taken as ambiguous.
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.sshKeys?.delete(NOTHING, m.keyId);
+    const seen: unknown[] = [];
+    s.fake.onCall = async (call) => {
+      if (call.method === "sshKeys.get") {
+        const rows = await s.rows("resources");
+        seen.push(rows.find((r) => r.name === "web-2")?.status);
+      }
+    };
+    await s.created({ name: "web-2", firewalls: ["web"], keySets: ["ops"] });
+    expect(seen).toEqual(["failed"]);
+    expect((await s.row(m.key))?.status).toBe("deleted");
+  });
+
+  test("only the row the provider no longer has goes", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    await s.fake.sshKeys?.delete(NOTHING, m.keyId);
+    await s.created({ name: "web-2", firewalls: ["web"], keySets: ["ops"] });
+    expect((await s.row(m.key))?.status).toBe("deleted");
+    expect((await s.row(m.firewall))?.status).toBe("created");
+  });
+
+  test("a row made within the consistency window is not looked up", async () => {
+    const s = setup({ options: DECLARED });
+    const server = await s.created({ firewalls: ["web"], keySets: ["ops"] });
+    expect((await s.row(server))?.status).toBe("created");
+    const fw = (await s.rows("resources")).find((r) => r.kind === "firewall");
+    await s.fake.firewalls?.delete(NOTHING, fw?.providerId as string);
+    const gets = callsOf(s, "firewalls.get").length;
+    await s.created({ name: "web-2", firewalls: ["web"], keySets: ["ops"] });
+    expect(callsOf(s, "firewalls.get")).toHaveLength(gets);
+    expect((await s.row(fw?._id as string))?.status).toBe("created");
+  });
+
+  test("a lookup that is refused, or finds the object, moves nothing", async () => {
+    const s = setup({ options: DECLARED });
+    const m = await made(s);
+    // Refused for not found with both objects still there.
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.notFound);
+    await s.created({ name: "web-2", firewalls: ["web"], keySets: ["ops"] });
+    expect(
+      callsOf(s, "firewalls.get").filter((c) => c.args[0] === m.firewallId),
+    ).toHaveLength(1);
+    expect((await s.row(m.firewall))?.status).toBe("created");
+    expect((await s.row(m.key))?.status).toBe("created");
+    // Gone, but the lookup is refused.
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    s.fake.fail("firewalls.get", 1, FAKE_ERRORS.credentials);
+    const refused = await s.created({
+      name: "web-3",
+      firewalls: ["web"],
+      keySets: ["ops"],
+    });
+    expect((await s.row(refused))?.status).toBe("failed");
+    expect((await s.row(m.firewall))?.status).toBe("created");
+  });
+
+  test("a refusal of another class looks nothing up", async () => {
+    const s = setup({ options: DECLARED });
+    await made(s);
+    const gets = callsOf(s, "firewalls.get").length;
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.invalid);
+    await s.created({ name: "web-2", firewalls: ["web"], keySets: ["ops"] });
+    expect(callsOf(s, "firewalls.get")).toHaveLength(gets);
+    expect(callsOf(s, "sshKeys.get")).toEqual([]);
+  });
+
+  test("a region create refused so fails without failing over", async () => {
+    const s = setup({
+      options: {
+        ...DECLARED,
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "main", location: "loc-a", serverType: "small" },
+              { account: "main", location: "loc-b", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    const m = await made(s);
+    await s.fake.firewalls?.delete(NOTHING, m.firewallId);
+    const creates = callsOf(s, "servers.create").length;
+    const id = await s.t.run((ctx) =>
+      s.fleet.createServer(ctx, {
+        region: "eu",
+        image: { base: "debian" },
+        name: "web-2",
+        firewalls: ["web"],
+      }),
+    );
+    await s.settle();
+    expect(callsOf(s, "servers.create")).toHaveLength(creates + 1);
+    expect((await s.row(id))?.status).toBe("failed");
+    expect(
+      (await s.rows("resources")).filter((r) => r.attemptOf === id),
+    ).toEqual([]);
+    expect((await s.row(m.firewall))?.status).toBe("deleted");
+  });
+
+  test("an afterCreate firewall is not looked up", async () => {
+    const s = setup({
+      capabilities: { firewalls: { attach: "afterCreate", outbound: true } },
+      options: DECLARED,
+    });
+    const m = await made(s);
+    await s.fake.sshKeys?.delete(NOTHING, m.keyId);
+    const gets = callsOf(s, "firewalls.get").length;
+    await s.created({ name: "web-2", firewalls: ["web"], keySets: ["ops"] });
+    expect(callsOf(s, "firewalls.get")).toHaveLength(gets);
+    expect((await s.row(m.key))?.status).toBe("deleted");
+    expect((await s.row(m.firewall))?.status).toBe("created");
+  });
+});
