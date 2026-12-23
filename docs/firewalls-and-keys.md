@@ -69,7 +69,29 @@ While two deployed versions of the app with different rules for one firewall bot
 
 The component never deletes a firewall or key that a live row registers, even when its declaration is removed or a key leaves its set: a server elsewhere may still use it. The one exception is the [sweep](the-sweep.md): an object carrying this deployment's fleet id whose row `failed` or was `deleted` (say, a create whose reply was lost and that appeared after its row was given up on) is an orphan, and the sweep removes it once it is past the grace. Delete such a row yourself with [`delete`](reference/resources.md#delete), which deletes the provider object once it shows this deployment's fleet id. A firewall still attached to a server the fleet doesn't own is refused by Hetzner (`resource_in_use`): the delete is retried, then raises `deleteStuck`; detach the firewall from that server, or delete the server, and it lands.
 
-A `created` firewall or key row whose provider object was deleted outside the fleet is still reused, and the next server create that names it fails at the provider. Delete the row, and the next create makes a new object.
+## Deleted outside the fleet
+
+A firewall or key deleted at the provider (by hand, or by another tool) leaves its row `created`, and every create naming it would be handed the dead id. The component notices it two ways, and acts only once the provider confirms the object is gone (a read of it by its id answers that there is none), never on a row made in the last minute, when a provider may not show it yet:
+
+- **The sweep** finds it missing from a complete listing and reads it again ([The sweep](the-sweep.md#what-it-only-reports)); a dry run reads and moves nothing.
+- **A server create the provider refuses as not found** looks up the firewalls and keys it named. That create still fails (a not-found never fails over); the next one goes through.
+
+The row then goes `deleted` with no provider call: a `status` event (`created` → `deleted`), `failure` saying why (`missing: the provider no longer lists it`, or the create's `notFound: …`) and `observed.missing`. The next create that names the declaration makes a new object, as on first need. Adopted rows, other fleets' rows, and servers, reserved IPs and images are only reported, as before.
+
+A firewall is also made again at once when live servers (`created` or `booted`) list the deleted one, and attached to each of them; each server's `firewalls` then lists the new row in place of the old. An attach that fails raises [`firewallAttachFailed`](events.md#every-event) naming the server, with `attach: <reason>` on its `failure`, and the server keeps the old row. A re-make that fails, or waits too long for another create making the same firewall, raises it on each of those servers, its reason starting `the firewall could not be made again: `; nothing retries them, and the app's next create makes the firewall afresh. A server whose create was in flight when the firewall went is re-attached once it is `created`. Key sets need no re-attach: keys matter only at create.
+
+Which trigger applies depends on the provider:
+
+| Provider     | A create naming a deleted firewall or key                                             | So the trigger is       |
+| ------------ | ------------------------------------------------------------------------------------- | ----------------------- |
+| Hetzner      | a key: refused as not found (`not_found`, seen by an adopter); a firewall: unverified | the create or the sweep |
+| AWS          | refused as not found (`InvalidGroup.NotFound`, `InvalidKeyPair.NotFound`)             | the create or the sweep |
+| DigitalOcean | a firewall: refused as not found (the create reads it first); a key: unverified       | the create or the sweep |
+| Vultr        | unverified (a `400` is classed `validation`)                                          | the sweep               |
+| Linode       | unverified (a `400` is classed `validation`); keys go inline                          | the sweep               |
+| GCP          | never refused: a firewall is a network tag the create sets anyway, and keys go inline | the sweep alone         |
+
+On Hetzner and AWS a firewall can't be deleted while applied to a server (`resource_in_use`, `DependencyViolation`), so there one that went missing had no servers or was detached first; the re-attach matters most on GCP and DigitalOcean, where a server made meanwhile carries a tag nothing selects until it is re-attached.
 
 ## GCP rule groups and inline keys
 
