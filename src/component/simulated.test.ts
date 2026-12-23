@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { resetScript, script, TEST_TOKEN } from "../../test/app/script.js";
 import { NOW, setup } from "../../test/harness.js";
 import type { FakeAdapter } from "../providers/fake.js";
+import { FAKE_ERRORS } from "../providers/fake.js";
 import { registerAdapter, resetAdapters } from "../providers/registry.js";
 import type { AdapterContext, FleetAdapter } from "../providers/types.js";
 import { ProviderCallError } from "../shared/classify.js";
@@ -402,4 +403,46 @@ describe("GCP credentials from the app's handle", () => {
       expect(s.fake.calls).toEqual([]);
     });
   }
+});
+
+describe("an AWS account's metadata options", () => {
+  test("each attempt of a region create is given its own account's aws options", async () => {
+    const s = setup({
+      provider: "aws",
+      options: {
+        accounts: [
+          { id: "a", provider: "aws", aws: { metadata: { hopLimit: 2 } } },
+          {
+            id: "b",
+            provider: "aws",
+            aws: { metadata: { tokens: "optional" } },
+          },
+        ],
+        regions: [
+          {
+            name: "eu",
+            candidates: [
+              { account: "a", location: "loc-a", serverType: "small" },
+              { account: "b", location: "loc-b", serverType: "small" },
+            ],
+          },
+        ],
+      },
+    });
+    const seen = recordContexts("aws", s.fake);
+    s.fake.fail("servers.create", 1, FAKE_ERRORS.capacity);
+    await s.t.run((ctx) =>
+      s.fleet.createServer(ctx, {
+        region: "eu",
+        image: { base: "debian" },
+        name: "web-1",
+      }),
+    );
+    await s.settle();
+    const creates = seen.filter((c) => c.method === "servers.create");
+    expect(creates.map((c) => [c.account?.id, c.account?.aws])).toEqual([
+      ["a", { metadata: { hopLimit: 2 } }],
+      ["b", { metadata: { tokens: "optional" } }],
+    ]);
+  });
 });

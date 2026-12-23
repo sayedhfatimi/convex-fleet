@@ -787,6 +787,10 @@ describe("servers", () => {
           "SecurityGroupId.1": "sg-0a42d66a",
           "SecurityGroupId.2": "sg-1a2b3c4d",
           UserData: btoa("#!/bin/sh\necho hi\n"),
+          // IMDSv2 only, one hop: a bridged container can't read user data.
+          "MetadataOptions.HttpTokens": "required",
+          "MetadataOptions.HttpPutResponseHopLimit": "1",
+          "MetadataOptions.HttpEndpoint": "enabled",
           "TagSpecification.1.ResourceType": "instance",
           "TagSpecification.2.ResourceType": "volume",
         },
@@ -814,6 +818,100 @@ describe("servers", () => {
       createdAt: Date.parse("2026-01-07T12:19:54.000Z"),
     });
     expect(server.ipv4).toBeUndefined();
+  });
+
+  describe("instance metadata options", () => {
+    const metadata = (
+      tokens: string,
+      hopLimit: string,
+    ): Record<string, string> => ({
+      "MetadataOptions.HttpTokens": tokens,
+      "MetadataOptions.HttpPutResponseHopLimit": hopLimit,
+      "MetadataOptions.HttpEndpoint": "enabled",
+    });
+    const sent = async (
+      account: AdapterContext["account"],
+      expected: Record<string, string>,
+    ) => {
+      const s = stub([
+        {
+          action: "RunInstances",
+          region: "eu-west-1",
+          params: expected,
+          absent: [
+            "MetadataOptions.HttpProtocolIpv6",
+            "MetadataOptions.InstanceMetadataTags",
+          ],
+          reply: ok(runInstances),
+        },
+      ]);
+      await servers.create(
+        s.ctx(account === undefined ? {} : { account }),
+        serverInput(),
+      );
+      expect(s.left()).toBe(0);
+    };
+
+    test("the defaults, whatever the account declares of them", async () => {
+      // No account in the context (a hand-built one), none declared, and
+      // empty options all send the defaults.
+      await sent(undefined, metadata("required", "1"));
+      await sent({ id: "a", provider: "aws" }, metadata("required", "1"));
+      await sent(
+        { id: "a", provider: "aws", aws: {} },
+        metadata("required", "1"),
+      );
+      await sent(
+        { id: "a", provider: "aws", aws: { metadata: {} } },
+        metadata("required", "1"),
+      );
+    });
+
+    test("each field the account sets replaces only its own default", async () => {
+      await sent(
+        { id: "a", provider: "aws", aws: { metadata: { tokens: "optional" } } },
+        metadata("optional", "1"),
+      );
+      await sent(
+        { id: "a", provider: "aws", aws: { metadata: { hopLimit: 2 } } },
+        metadata("required", "2"),
+      );
+      await sent(
+        {
+          id: "a",
+          provider: "aws",
+          aws: { metadata: { tokens: "optional", hopLimit: 64 } },
+        },
+        metadata("optional", "64"),
+      );
+    });
+
+    test("a launch IMDSv2 enforcement refuses is validation, and doesn't fail over", async () => {
+      const s = stub([
+        {
+          action: "RunInstances",
+          region: "eu-west-1",
+          reply: {
+            status: 400,
+            body: "<Response><Errors><Error><Code>UnsupportedOperation</Code><Message>You can't launch instances with IMDSv1 because httpTokensEnforced is enabled for this account.</Message></Error></Errors></Response>",
+          },
+        },
+      ]);
+      const e = (await caught(
+        servers.create(
+          s.ctx({
+            account: {
+              id: "a",
+              provider: "aws",
+              aws: { metadata: { tokens: "optional" } },
+            },
+          }),
+          serverInput(),
+        ),
+      )) as ProviderHttpError;
+      expect(e.code).toBe("UnsupportedOperation");
+      expect(awsAdapter.classify(e)).toBe("validation");
+    });
   });
 
   test("no boot script, no keys, no firewalls: those parameters are absent", async () => {
