@@ -656,11 +656,13 @@ export class Fleet {
    * recorded on the row after it began. Such a read's miss marks
    * `observed.missing` and never changes the status (nothing is written
    * within a minute of the create, when the provider may not show it yet),
-   * and it raises no event. A row with nothing
-   * to read (`requested`, `creating`, `deleting`, `deleted`, `failed`) or
-   * another fleet's is left alone, and so is a repeat while one is queued.
-   * Throws `NOT_FOUND` for an unknown id, and `CAPABILITY` where the row's
-   * adapter can't read its kind (never on a built-in adapter).
+   * and it raises no event. Returns what it did: `queued`; or it left the
+   * row alone, as it is another fleet's (`otherFleet`), as its status has
+   * nothing to read (`nothingToRead`: `requested`, `creating`, `deleting`,
+   * `deleted`, `failed`), or as a refresh of it is already queued
+   * (`alreadyQueued`), checked in that order. Throws `NOT_FOUND` for an
+   * unknown id, and `CAPABILITY` where the row's adapter can't read its
+   * kind (never on a built-in adapter).
    */
   async refresh(ctx: RunMutationCtx, id: string): Promise<RefreshOutcome> {
     return await asMutation(ctx).runMutation(this.component.resources.refresh, {

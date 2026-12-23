@@ -1941,10 +1941,12 @@ export const REFRESH_STALE_MS = 5 * 60_000;
  * provider id isn't known yet) is looked up by its token, as `tick` does;
  * a created image is read as a pending one is polled; any other `created`
  * or `booted` row is read by its provider id (`calls.read`), which records
- * what the provider reports (`observedRead`). A row with nothing to read
- * (`requested`, `creating`, `deleting`, `deleted`, `failed`) or another
- * fleet's queues nothing, and so does a repeat while a refresh of the row
- * is queued. `NOT_FOUND` for an id that is no row; `CAPABILITY`, before
+ * what the provider reports (`observedRead`): `queued`. Another fleet's
+ * row (`otherFleet`), one with nothing to read (`nothingToRead`:
+ * `requested`, `creating`, `deleting`, `deleted`, `failed`) and a repeat
+ * while a refresh of the row is queued (`alreadyQueued`) queue nothing,
+ * checked in that order, so a row that ended while its read was out has
+ * nothing to read. `NOT_FOUND` for an id that is no row; `CAPABILITY`, before
  * anything is written, where the row's adapter has no group for its kind
  * (never on a built-in adapter).
  */

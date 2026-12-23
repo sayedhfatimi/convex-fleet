@@ -746,3 +746,77 @@ describe("refresh", () => {
     expect((await s.row(ipId))?.refreshQueuedAt).toBeUndefined();
   });
 });
+
+describe("refresh's outcome", () => {
+  test("queued, then alreadyQueued while its read is out, then queued again once it ends", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    expect(await refresh(s, id)).toBe("queued");
+    expect(await refresh(s, id)).toBe("alreadyQueued");
+    await s.settle();
+    expect(gets(s)).toBe(1);
+    expect(await refresh(s, id)).toBe("queued");
+  });
+
+  test("queued for an unknown row's lookup and a created image's poll", async () => {
+    const s = setup();
+    s.fake.loseResponse("servers.create");
+    const unknown = await s.created({ name: "web-1" });
+    expect((await s.row(unknown))?.status).toBe("unknown");
+    expect(await refresh(s, unknown)).toBe("queued");
+    await s.settle(10 * SECOND);
+    const { id: server } = await settled(s, "web-2");
+    const image = await s.t.run((ctx) =>
+      s.fleet.snapshot(ctx, { server, name: "golden" }),
+    );
+    await s.settle();
+    await s.advance(2 * MINUTE);
+    expect(await refresh(s, image)).toBe("queued");
+  });
+
+  test("nothingToRead for every status with nothing to read", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    for (const status of [
+      "requested",
+      "creating",
+      "deleting",
+      "deleted",
+      "failed",
+    ] as const) {
+      await s.inComponent((ctx) => ctx.db.patch(id, { status }));
+      expect(await refresh(s, id)).toBe("nothingToRead");
+      expect((await s.row(id))?.refreshQueuedAt).toBeUndefined();
+    }
+  });
+
+  test("a row that ended while its read was out has nothingToRead, not alreadyQueued", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    expect(await refresh(s, id)).toBe("queued");
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "deleting" }));
+    expect((await s.row(id))?.refreshQueuedAt).toBeDefined();
+    expect(await refresh(s, id)).toBe("nothingToRead");
+  });
+
+  test("otherFleet for another fleet's row, before nothingToRead and alreadyQueued", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    await s.inComponent((ctx) => ctx.db.patch(id, { fleetId: "prod" }));
+    expect(await refresh(s, id)).toBe("otherFleet");
+    await s.inComponent((ctx) =>
+      ctx.db.patch(id, { refreshQueuedAt: Date.now() }),
+    );
+    expect(await refresh(s, id)).toBe("otherFleet");
+    await s.inComponent((ctx) => ctx.db.patch(id, { status: "deleted" }));
+    expect(await refresh(s, id)).toBe("otherFleet");
+    await s.settle();
+    expect(gets(s)).toBe(0);
+  });
+
+  test("an action gets the outcome too", async () => {
+    const s = setup();
+    const { id } = await settled(s);
+    expect(await s.act((ctx) => s.fleet.refresh(ctx, id))).toBe("queued");
+  });
+});
