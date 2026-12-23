@@ -57,7 +57,7 @@ export const webFirewalls = internalQuery({
 });
 ```
 
-How a firewall reaches a server is the adapter's business: named in the create on Hetzner, AWS, Vultr and Linode, and on DigitalOcean and GCP by a tag the firewall selects (a network tag on GCP), which the server is created with. An adapter of your own may attach firewalls after the create instead (`firewalls.attach: "afterCreate"`): an attach there that is refused, or whose retries run out, leaves the server `created` with `attach: <reason>` on its `failure`, and raises [`firewallAttachFailed`](events.md) naming the server.
+How a firewall reaches a server is the adapter's business: named in the create on Hetzner, AWS, Vultr and Linode, and on DigitalOcean and GCP by a tag the firewall selects (a network tag on GCP), which the server is created with. An adapter of your own may attach firewalls after the create instead (`firewalls.attach: "afterCreate"`): an attach there that is refused, or whose retries run out, leaves the server `created` with `attach: <reason>` on its `failure`, and raises [`firewallAttachFailed`](events.md) naming the server. The server's reserved IP, if it attaches once the server is ready (`afterReady`), is still attached after it, as when the firewalls attach: its own failure raises `attachFailed` ([Reserved IPs](reserved-ips.md)), and its attach doesn't clear the firewalls' `failure`.
 
 ## Kept to the declared rules
 
