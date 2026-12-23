@@ -35,7 +35,9 @@ import {
 } from "./_generated/server.js";
 import {
   CONSISTENCY_WINDOW_MS,
+  enqueueConfirmMissing,
   poolFor,
+  reusedDeclared,
   runOwned,
   type SlotHolder,
 } from "./calls.js";
@@ -85,8 +87,12 @@ const DECIDE_BATCH = 100;
  * Rows looked at per mutation of the missing pass. Each may write a patch,
  * a finding and an event (a Workpool enqueue): 80 × (2 + 3) = 400 writes,
  * with the run's patch and the next step's schedule, within `MAX_BATCH`.
+ * A declared firewall or key row also queues the read that confirms it is
+ * gone (another enqueue): 50 × (2 + 3 + 3) = 400.
  */
-const MISSING_BATCH = 80;
+export function missingBatch(kind: ResourceKind): number {
+  return kind === "firewall" || kind === "sshKey" ? 50 : 80;
+}
 /** Sightings looked at per mutation of the prune (each at most one delete). */
 const PRUNE_BATCH = 200;
 // ---------------------------------------------------------------------------
@@ -1382,7 +1388,7 @@ export const missing = internalMutation({
       .withIndex("by_account_kind_status", (q) =>
         q.eq("account", run.account).eq("kind", run.kind).eq("status", status),
       )
-      .paginate({ numItems: MISSING_BATCH, cursor });
+      .paginate({ numItems: missingBatch(run.kind), cursor });
     let reported = 0;
     for (const row of page.page) {
       if (row.providerId === undefined) continue;
@@ -1420,6 +1426,16 @@ export const missing = internalMutation({
         reason,
         id: row._id,
       });
+      // A declared firewall or key the next create would reuse: read it by
+      // its id, and forget it if it is gone, so it is made again. Never on a
+      // dry run, which changes nothing.
+      if (
+        config !== null &&
+        !run.dryRun &&
+        reusedDeclared(row, config.fleetId)
+      ) {
+        await enqueueConfirmMissing(ctx, row, configHash, reason);
+      }
       reported++;
     }
     if (reported > 0) {

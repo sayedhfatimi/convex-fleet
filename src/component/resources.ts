@@ -65,6 +65,7 @@ import {
   firewallsAfterCreate,
   fresh,
   ipAfterReady,
+  reusedDeclared,
   vAttachJob,
   vAttachStep,
   vCopyJob,
@@ -1445,6 +1446,54 @@ export const markDeleted = internalMutation({
       await configByHash(ctx, configHash),
     );
     return null;
+  },
+});
+
+/**
+ * A declared firewall or key row whose object the provider confirmed gone
+ * (a read answered `null`): `deleted` with no provider call, raising its
+ * `status` event, with the reason on its `failure` and `observed` marked
+ * missing, so the next `ensure` makes the object afresh. Only while the
+ * row is still one `ensure` reuses (`reusedDeclared`) under the config's
+ * fleet id, with the provider id the read was for, and made at least
+ * `CONSISTENCY_WINDOW_MS` ago (a provider may not show an object made
+ * seconds earlier); otherwise nothing. Two triggers racing for one row
+ * move it once.
+ */
+export const forgetMissing = internalMutation({
+  args: { ...vJob, providerId: v.string(), reason: v.string() },
+  returns: v.boolean(),
+  handler: async (ctx, { rowId, configHash, providerId, reason }) => {
+    const row = await ctx.db.get(rowId);
+    const config = await configByHash(ctx, configHash);
+    if (
+      row === null ||
+      config === null ||
+      !reusedDeclared(row, config.fleetId) ||
+      row.providerId !== providerId ||
+      fresh(row)
+    ) {
+      return false;
+    }
+    const now = Date.now();
+    await transition(
+      ctx,
+      row,
+      {
+        status: "deleted",
+        deletedAt: now,
+        desired: { ...row.desired, present: false },
+        nextCheckAt: undefined,
+        expiresAt: undefined,
+        observed: row.observed?.missing
+          ? row.observed
+          : missingNow(row.observed, now),
+        failure: reason,
+        readFailure: undefined,
+      },
+      config,
+    );
+    return true;
   },
 });
 
