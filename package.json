@@ -43,6 +43,7 @@
     "CHANGELOG.md",
     "docs",
     "!docs/brand",
+    "!docs/nav.json",
     "!dist/**/*.test.*",
     "!dist/**/*.test-d.*",
     "!src/**/*.test.ts",
